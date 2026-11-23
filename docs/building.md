@@ -15,9 +15,9 @@
 
 ## Features
 
-`pty`, the default, spawns shells. Without default features, rune-term is the
-inject harness: it draws what it is fed and spawns nothing, which the window
-and settings tests use.
+The default features are `pty` and the bundled font tiers. `pty` spawns
+shells. Without default features, rune-term is the inject harness: it draws
+what it is fed and spawns nothing, which the window and settings tests use.
 
 ## Tests
 

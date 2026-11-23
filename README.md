@@ -1,7 +1,9 @@
 # rune-term
 
-A terminal emulator built on [Rune](https://github.com/anomalyco/rune). [Rune](https://github.com/anomalyco/rune) owns the window, tabs, splits and compositor.
-`term-vt` owns the terminal host layer over [Rio](https://github.com/raphamorim/rio)'s VT and grid; `term-grid` draws the cell grid on [Rune](https://github.com/anomalyco/rune)'s device.
+A terminal emulator built on [Rune](https://github.com/anomalyco/rune),
+which owns the window, tabs, splits and compositor. `term-vt` owns the terminal
+host layer over [Rio](https://github.com/raphamorim/rio)'s VT and grid;
+`term-grid` draws the cell grid on Rune's device.
 
 ## Features
 
@@ -24,7 +26,8 @@ false`; scrolling after that stays at ASCII speed.
 
 ## Crates
 
-On crates.io: `term-font`, `term-atlas` and the five `term-font-data-*` faces.
+On crates.io: `term-font`, `term-atlas` and the six `term-font-data-*`
+crates.
 In this workspace: `term-vt` (host layer), `term-host` (generic terminal state),
 `term-input` (keys), `term-grid` (wgpu pass), `rune-term-core` (Rune adapter),
 plus the app and helpers. See [`docs/building.md`](./docs/building.md).

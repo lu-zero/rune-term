@@ -307,8 +307,9 @@ takes any 30.x.
       flag before `RenderState::update` (#2053), and `Surface::set_focus`
       reports focus (#2051).
 - [~] **3. Reflow.** `lu-zero/rio` branch `for-rune-term`: Rio main at
-      `e7c05e43` plus our prompt and resize commits, the only rio-vt fixes
-      still needed; neither has an upstream issue or PR. A multi-line bash
+      `d2400983` plus our prompt (`d7f496b2b9`) and resize (`993a7cb3`)
+      commits, the only rio-vt fixes still needed; neither has an upstream
+      issue or PR. A multi-line bash
       prompt survives a width change only with OSC 133 marks, from
       `rune-term shell-integration bash` or `zsh`. `preserve_scrollback` is
       still false on macOS in the plan.

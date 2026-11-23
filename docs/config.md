@@ -63,7 +63,7 @@ program = "/bin/zsh"
 args = ["-l"]
 ```
 
-- `font_family`: default `"Maple Mono NF"`, bundled from the v8 Nerd Font release. `"Cascadia Code NF"` is bundled too, for comparison. Other Nerd Font variants, including Maple Mono NF CN, can be installed and selected from the profile editor. An installed family draws in its regular face; an unknown one draws in the bundled default. A symbol the face lacks comes from the compact CJK fallback, then a system font.
+- `font_family`: default `"Maple Mono NF"`, bundled from the v8 Nerd Font release. `"Cascadia Code NF"` is bundled too, for comparison. Other Nerd Font variants, including Maple Mono NF CN, can be installed and selected from the profile editor. An installed family draws in its regular face; an unknown one draws in the bundled default. A symbol the face lacks comes from the compact CJK fallback, then a system font, then the macOS cascade.
 - `font_size` (optional): overrides `settings.font_size`.
 - `theme` (optional): a theme name. When it is omitted, the profile inherits. With both `adaptive_theme` names set, that is the desktop appearance, and the field reads `Inherit (Appearance)`. Otherwise it is `settings.theme`, and the field reads `Inherit` and that name. A named theme wins over both. The menu lists theme names. Inherit is the empty value.
 - `backend`: `"local"`, a shell here, or `"tmux"` or `"rmux"`, a session whose windows are a group of tabs. For a session:
@@ -72,7 +72,7 @@ args = ["-l"]
   - `session` (optional): the session to attach, created when missing; without one each open starts a new session.
   - `transport` (optional): `"ssh"`, the default, or `"agent"`, through rune-term-agent, which roams. See [`agent.md`](agent.md).
   - `on_close` (optional): `"kill"` or `"detach"`, what closing a tab does to its window; without one, `settings.on_close`.
-- `cwd` (optional): working directory for sessions created with this profile.
+- `cwd` (optional): starting directory for a local shell or a session created with this profile.
 - `option_as_alt` (optional, macOS): `"left"`, `"right"` or `"both"`, the Option keys that send Esc and the key, as Meta, rather than the layout's characters (Option+B as `∫`). Without it, both keys type characters. As in iTerm2, one key can stay for accents.
 - `[shell]` (optional): `program` and `args`. When `program` is empty and `args` is empty, the platform shell is used.
 
