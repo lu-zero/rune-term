@@ -15,25 +15,39 @@ pub struct ProfileDraft {
     saved: Profile,
     /// The name the profile has in the config, before this edit.
     pub original: String,
+    /// Profile name field.
     pub name: TextEdit,
+    /// Font family override field.
     pub font_family: String,
+    /// Font family picker state.
     pub font_picker: ComboboxState,
+    /// Font size field.
     pub font_size: TextEdit,
     /// The theme's name; empty means the global theme.
     pub theme: String,
     /// Whether the theme list is open.
     pub theme_open: bool,
+    /// Starting directory field.
     pub cwd: TextEdit,
+    /// Shell program field.
     pub shell_program: TextEdit,
+    /// Shell arguments field.
     pub shell_args: TextEdit,
     /// `local`, or the multiplexer a session profile attaches.
     pub backend: String,
+    /// Whether the backend list is open.
     pub backend_open: bool,
+    /// Session host field.
     pub host: TextEdit,
+    /// tmux server name field.
     pub server: TextEdit,
+    /// Session name field.
     pub session: TextEdit,
+    /// Close behavior override.
     pub on_close: Option<settings::OnClose>,
+    /// Session transport override.
     pub transport: settings::Transport,
+    /// Option-as-Alt override.
     pub option_as_alt: settings::OptionAsAlt,
 }
 

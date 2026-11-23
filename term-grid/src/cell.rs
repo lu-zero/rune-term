@@ -68,26 +68,39 @@ const _: () = {
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// One cell of terminal content.
 pub struct CellSample {
+    /// Codepoint to draw.
     pub ch: char,
     /// The full grapheme cluster when it spans more than one codepoint, as
     /// with flags and ZWJ emoji. `ch` is its first codepoint.
     pub cluster: Option<Box<str>>,
+    /// Cell width: 0, 1 or 2.
     pub width: u8,
+    /// Straight sRGB foreground.
     pub fg: [u8; 4],
+    /// Straight sRGB background; alpha 0 means default.
     pub bg: [u8; 4],
+    /// Whether to draw an underline.
     pub underline: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Cursor placement and colors.
 pub struct CursorSample {
+    /// Cursor column.
     pub col: u32,
+    /// Cursor row.
     pub row: u32,
+    /// Whether the cursor is drawn.
     pub visible: bool,
+    /// Straight sRGB cursor ink.
     pub color: [f32; 4],
+    /// Straight sRGB cursor background.
     pub bg: [f32; 4],
 }
 
+/// Supplies terminal cells to the grid pass.
 pub trait GridSource {
     /// Grid width in cells.
     fn columns(&self) -> usize;

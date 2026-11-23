@@ -2,16 +2,25 @@
 
 use crate::surfaces::HostSurface;
 
+/// Shortest draggable thumb.
 pub const MIN_THUMB: f32 = 24.0;
+/// Idle time before hiding the bar.
 pub const HIDE_DELAY_SECS: f64 = 0.4;
+/// Fade duration.
 pub const FADE_DUR_SECS: f64 = 0.18;
 
 #[derive(Clone, Copy, Debug)]
+/// Visibility state of the scrollbar.
 pub struct ScrollbarState {
+    /// Whether the pointer is over it.
     pub hover: bool,
+    /// Time it stays visible.
     pub active_until: f64,
+    /// Current opacity.
     pub opacity: f32,
+    /// Start of the current fade.
     pub fade_start: f64,
+    /// Opacity at fade start.
     pub fade_from: f32,
 }
 
@@ -45,8 +54,11 @@ impl ScrollbarState {
     }
 }
 
+/// Thumb position in bar points.
 pub struct Thumb {
+    /// Top edge.
     pub top: f32,
+    /// Height.
     pub height: f32,
 }
 

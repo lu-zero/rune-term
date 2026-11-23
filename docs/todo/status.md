@@ -4,6 +4,9 @@
 has got. `[x]` is in this tree. `[~]` is partial. `[ ]` is not started.
 The numbers are that plan's.
 
+The public-item documentation sweep is recorded in
+[`docs-pass.md`](./docs-pass.md).
+
 ## In this repository
 
 - [x] **1. Foundation.** One window, one surface, a tab strip, and the

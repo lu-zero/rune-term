@@ -109,6 +109,7 @@ pub(crate) fn bundled_emoji() -> (Blob<u8>, u32) {
 }
 
 #[derive(Clone, Debug)]
+/// A font face with its decoded bytes and TTC index.
 pub struct Face {
     family: Arc<str>,
     data: Blob<u8>,

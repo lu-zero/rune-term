@@ -22,6 +22,7 @@ use crate::theme::{self, Palette};
 
 /// The window's size, and the smallest it may be resized to.
 pub const SIZE: (f32, f32) = (880.0, 560.0);
+/// Smallest settings window size.
 pub const MIN_SIZE: (f32, f32) = (620.0, 400.0);
 
 /// The width of the list column.
@@ -69,23 +70,32 @@ pub(crate) fn link(kit: &Kit, url: String) -> El {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// Which settings page is shown.
 pub enum Tab {
     #[default]
+    /// App-wide settings.
     General,
+    /// Profiles and their creation.
     Profiles,
+    /// Themes and palettes.
     Themes,
 }
 
 /// The settings window's state.
 pub struct SettingsModel {
+    /// Config the editor works on.
     pub config: ConfigFile,
+    /// Current page.
     pub tab: Tab,
     /// The row the editor shows, as an index into the current tab's list.
     pub selected: usize,
+    /// Draft profile in the editor.
     pub profile: profiles::ProfileDraft,
+    /// Draft theme in the editor.
     pub theme: themes::ThemeDraft,
     /// Whether a paired theme follows the desktop or is pinned to one variant.
     pub theme_mode: themes::ThemeMode,
+    /// Status line under the editor.
     pub status: Option<String>,
     /// The palette the terminal and this window are showing, while the editor
     /// previews one that is not saved yet.

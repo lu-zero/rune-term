@@ -10,135 +10,254 @@ pub use key::{EncodeContext, Key, KeyAction, KeyEvent, Keypad, KittyFlags, Modif
 /// depend on Rune. `cmd` is not translated onto [`Modifiers`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
+    /// Shift key held.
     pub shift: bool,
+    /// Command key reported by the platform.
     pub cmd: bool,
+    /// Option or Alt key held.
     pub alt: bool,
+    /// Control key held.
     pub ctrl: bool,
+    /// Logo/Super key held.
     pub logo: bool,
 }
 
 /// The physical keys `map_key` names. Anything else is [`PhysicalKeyCode::Unknown`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PhysicalKeyCode {
+    /// A key the platform did not identify.
     #[default]
     Unknown,
+    /// The A key.
     KeyA,
+    /// The B key.
     KeyB,
+    /// The C key.
     KeyC,
+    /// The D key.
     KeyD,
+    /// The E key.
     KeyE,
+    /// The F key.
     KeyF,
+    /// The G key.
     KeyG,
+    /// The H key.
     KeyH,
+    /// The I key.
     KeyI,
+    /// The J key.
     KeyJ,
+    /// The K key.
     KeyK,
+    /// The L key.
     KeyL,
+    /// The M key.
     KeyM,
+    /// The N key.
     KeyN,
+    /// The O key.
     KeyO,
+    /// The P key.
     KeyP,
+    /// The Q key.
     KeyQ,
+    /// The R key.
     KeyR,
+    /// The S key.
     KeyS,
+    /// The T key.
     KeyT,
+    /// The U key.
     KeyU,
+    /// The V key.
     KeyV,
+    /// The W key.
     KeyW,
+    /// The X key.
     KeyX,
+    /// The Y key.
     KeyY,
+    /// The Z key.
     KeyZ,
+    /// The 0 key.
     Digit0,
+    /// The 1 key.
     Digit1,
+    /// The 2 key.
     Digit2,
+    /// The 3 key.
     Digit3,
+    /// The 4 key.
     Digit4,
+    /// The 5 key.
     Digit5,
+    /// The 6 key.
     Digit6,
+    /// The 7 key.
     Digit7,
+    /// The 8 key.
     Digit8,
+    /// The 9 key.
     Digit9,
+    /// The minus key.
     Minus,
+    /// The equal key.
     Equal,
+    /// The left bracket key.
     BracketLeft,
+    /// The right bracket key.
     BracketRight,
+    /// The quote key.
     Quote,
+    /// The comma key.
     Comma,
+    /// The period key.
     Period,
+    /// The slash key.
     Slash,
+    /// The backquote key.
     Backquote,
+    /// The backslash key.
     Backslash,
+    /// The semicolon key.
     Semicolon,
+    /// The space bar.
     Space,
+    /// The return key.
     Enter,
+    /// The tab key.
     Tab,
+    /// The backspace key.
     Backspace,
+    /// The escape key.
     Escape,
+    /// The up arrow.
     ArrowUp,
+    /// The down arrow.
     ArrowDown,
+    /// The left arrow.
     ArrowLeft,
+    /// The right arrow.
     ArrowRight,
+    /// The Home key.
     Home,
+    /// The End key.
     End,
+    /// The Page Up key.
     PageUp,
+    /// The Page Down key.
     PageDown,
+    /// The Insert key.
     Insert,
+    /// The Delete key.
     Delete,
+    /// Function key 1.
     F1,
+    /// Function key 2.
     F2,
+    /// Function key 3.
     F3,
+    /// Function key 4.
     F4,
+    /// Function key 5.
     F5,
+    /// Function key 6.
     F6,
+    /// Function key 7.
     F7,
+    /// Function key 8.
     F8,
+    /// Function key 9.
     F9,
+    /// Function key 10.
     F10,
+    /// Function key 11.
     F11,
+    /// Function key 12.
     F12,
+    /// Function key 13.
     F13,
+    /// Function key 14.
     F14,
+    /// Function key 15.
     F15,
+    /// Function key 16.
     F16,
+    /// Function key 17.
     F17,
+    /// Function key 18.
     F18,
+    /// Function key 19.
     F19,
+    /// Function key 20.
     F20,
+    /// Function key 21.
     F21,
+    /// Function key 22.
     F22,
+    /// Function key 23.
     F23,
+    /// Function key 24.
     F24,
+    /// The left Shift key.
     ShiftLeft,
+    /// The right Shift key.
     ShiftRight,
+    /// The left Control key.
     ControlLeft,
+    /// The right Control key.
     ControlRight,
+    /// The left Option/Alt key.
     AltLeft,
+    /// The right Option/Alt key.
     AltRight,
+    /// The left Super key.
     SuperLeft,
+    /// The right Super key.
     SuperRight,
+    /// The Caps Lock key.
     CapsLock,
+    /// The numpad 0 key.
     Numpad0,
+    /// The numpad 1 key.
     Numpad1,
+    /// The numpad 2 key.
     Numpad2,
+    /// The numpad 3 key.
     Numpad3,
+    /// The numpad 4 key.
     Numpad4,
+    /// The numpad 5 key.
     Numpad5,
+    /// The numpad 6 key.
     Numpad6,
+    /// The numpad 7 key.
     Numpad7,
+    /// The numpad 8 key.
     Numpad8,
+    /// The numpad 9 key.
     Numpad9,
+    /// The numpad decimal point.
     NumpadDecimal,
+    /// The numpad plus key.
     NumpadAdd,
+    /// The numpad minus key.
     NumpadSubtract,
+    /// The numpad multiply key.
     NumpadMultiply,
+    /// The numpad divide key.
     NumpadDivide,
+    /// The numpad return key.
     NumpadEnter,
 }
 
 /// Layout points of the grid's leftover padding, already divided by scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
+    /// Padding on the left edge.
     pub left: f32,
+    /// Padding on the top edge.
     pub top: f32,
 }
 

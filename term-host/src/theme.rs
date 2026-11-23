@@ -12,27 +12,41 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Colors for the window chrome and cells.
 pub struct Palette {
+    /// Palette name.
     pub name: String,
+    /// Window background.
     pub bg: u32,
+    /// Default ink.
     pub fg: u32,
+    /// Bright ink.
     pub fg_bright: u32,
+    /// Muted ink.
     pub muted: u32,
+    /// Tab strip background.
     pub tab_bg: u32,
+    /// Focused pane border.
     pub active_border: u32,
+    /// Accent color.
     pub accent: u32,
+    /// Standard ANSI colors.
     pub ansi16: [[u8; 3]; 16],
     /// Text drawn inside the cursor block.
     pub cursor_fg: u32,
     /// The cursor block.
     pub cursor_bg: u32,
+    /// Selected text ink.
     pub selection_fg: u32,
+    /// Selected cell background.
     pub selection_bg: u32,
     /// Scrollbar thumb. The track is [`Self::tab_bg`].
     pub scrollbar: u32,
     /// Overrides for palette indexes 16–255. Missing indexes use the xterm cube and gray ramp.
     pub indexed: BTreeMap<u8, [u8; 3]>,
+    /// Palette author.
     pub author: String,
+    /// Palette source URL.
     pub url: String,
 }
 

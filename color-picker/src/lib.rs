@@ -41,8 +41,11 @@ pub fn parse_hex(s: &str) -> Option<u32> {
 /// Which RGB channel a slider controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
+    /// Red channel.
     Red,
+    /// Green channel.
     Green,
+    /// Blue channel.
     Blue,
 }
 
@@ -50,10 +53,15 @@ pub enum Channel {
 /// window it draws in.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
+    /// Slider track color.
     pub track: Color,
+    /// Track outline color.
     pub track_border: Color,
+    /// Slider thumb color.
     pub thumb: Color,
+    /// Thumb outline color.
     pub thumb_border: Color,
+    /// Label text color.
     pub label: Color,
 }
 

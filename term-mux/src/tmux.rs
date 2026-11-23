@@ -12,47 +12,72 @@ pub use client::{
     select_layout, send_keys, sizes, split_window, Client, Update, Window, LIST_WINDOWS,
 };
 
+/// A notification or command answer from tmux control mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The answer to one command, in the order the commands were sent.
     /// `client` is false for the block tmux writes for the attach itself.
     Reply {
+        /// Whether the command succeeded.
         ok: bool,
+        /// Whether this answers a command this client sent.
         client: bool,
+        /// Answer lines.
         lines: Vec<Vec<u8>>,
     },
+    /// Pane output, already unescaped.
     Output {
+        /// Pane that wrote it.
         pane: u32,
+        /// Output bytes.
         bytes: Vec<u8>,
     },
+    /// A window was created.
     WindowAdd(u32),
+    /// A window was closed or unlinked.
     WindowClose(u32),
+    /// A window was renamed.
     WindowRenamed {
+        /// Window that changed.
         window: u32,
+        /// New name.
         name: String,
     },
+    /// A window's layout changed.
     Layout {
+        /// Window that changed.
         window: u32,
+        /// New layout.
         layout: Layout,
     },
     /// The active pane of a window.
     WindowPaneChanged {
+        /// Window that changed.
         window: u32,
+        /// New active pane.
         pane: u32,
     },
+    /// A session became current or was renamed.
     SessionChanged {
+        /// Session that changed.
         session: u32,
+        /// Session name.
         name: String,
     },
+    /// A session was renamed.
     SessionRenamed(String),
     /// The active window of a session.
     SessionWindowChanged {
+        /// Session that changed.
         session: u32,
+        /// New active window.
         window: u32,
     },
+    /// The control connection ended, with a reason when tmux sent one.
     Exit(Option<String>),
 }
 
+/// Incremental parser for tmux control-mode lines.
 #[derive(Default)]
 pub struct Parser {
     partial: Vec<u8>,

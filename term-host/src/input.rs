@@ -7,8 +7,11 @@ use crate::surfaces::HostSurface;
 /// Pointer phase, independent of any window toolkit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Pointer pressed.
     Down,
+    /// Pointer moved.
     Move,
+    /// Pointer released.
     Up,
 }
 

@@ -14,20 +14,26 @@ use crate::surfaces::{HostSurface, Surfaces};
 use crate::theme::Palette;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Result of filling the pane grids.
 pub struct RenderReport {
+    /// Whether any pane drew.
     pub drew: bool,
+    /// Number of wakeups rearmed.
     pub rearms: usize,
 }
 
 /// A pane on screen and the grid it draws into.
 pub struct PaneGrid<'a> {
+    /// Surface backing a pane.
     pub surface: SurfaceId,
+    /// Grid renderer for the pane.
     pub grid: &'a mut GridRenderer,
     /// The grid is new, or last drew another surface.
     pub stale: bool,
 }
 
 #[derive(Default)]
+/// Terminal, input state and focus.
 pub struct State {
     surfaces: Surfaces,
     preedit: Option<Preedit>,

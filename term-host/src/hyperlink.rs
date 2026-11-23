@@ -6,17 +6,26 @@ use term_vt::Modifiers;
 use crate::surfaces::HostSurface;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// A link under the pointer.
 pub struct HoverLink {
+    /// Viewport row.
     pub line: usize,
+    /// First column of the link.
     pub start: usize,
+    /// One past its last column.
     pub end: usize,
+    /// URI to open.
     pub uri: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What to do with a link click.
 pub enum OpenDecision {
+    /// Open it directly.
     Open,
+    /// Ask before opening it.
     Confirm,
+    /// Refuse to open it.
     Refuse,
 }
 
@@ -137,6 +146,7 @@ pub fn tint<S: GridSource>(source: S, hover: Option<&HoverLink>, accent: u32) ->
     }
 }
 
+/// Grid source that tints the hovered link.
 pub struct Tint<S> {
     source: S,
     hover: Option<HoverLink>,

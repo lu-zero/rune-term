@@ -23,8 +23,11 @@ const MAGIC: &str = "rune-term-agent";
 /// Where the agent listens, the certificate it answers with, and the token it wants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticket {
+    /// Address the agent listens on.
     pub addr: SocketAddr,
+    /// Digest of the certificate the agent answers with.
     pub fingerprint: [u8; 32],
+    /// Secret the client must present.
     pub token: String,
 }
 

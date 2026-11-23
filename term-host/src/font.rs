@@ -1,6 +1,8 @@
 /// Default terminal font size in points.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+/// Smallest allowed font size.
 pub const MIN_FONT_SIZE: f32 = 6.0;
+/// Largest allowed font size.
 pub const MAX_FONT_SIZE: f32 = 96.0;
 
 /// Clamp a profile font size to the supported range.

@@ -19,6 +19,7 @@ pub fn tint(source: SurfaceGrid<'_>) -> Tint<'_> {
     }
 }
 
+/// Grid source that tints selected cells.
 pub struct Tint<'a> {
     source: SurfaceGrid<'a>,
     selection: Option<ViewportSelection>,

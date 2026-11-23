@@ -16,9 +16,13 @@ use crate::surfaces::HostSurface;
 use crate::theme::Palette;
 
 #[derive(Clone, Debug, Default)]
+/// What one render pass did.
 pub struct SyncResult {
+    /// Whether a pane was drawn.
     pub drew: bool,
+    /// Whether a wakeup was rearmed.
     pub rearmed: bool,
+    /// Cursor position for the pass.
     pub cursor_cell: (u16, u16),
 }
 
@@ -109,12 +113,19 @@ pub fn rearm_background(host: &mut HostSurface) -> bool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// State that forces a grid repack.
 pub struct GridDrawStamp {
+    /// Shown surface id.
     pub shown: Option<SurfaceId>,
+    /// Search pattern.
     pub search: String,
+    /// Hovered link.
     pub hover: Option<HoverLink>,
+    /// Whether the open modifier was held.
     pub hover_active: bool,
+    /// Preedit text.
     pub preedit: Option<Preedit>,
+    /// Palette name.
     pub theme: String,
 }
 

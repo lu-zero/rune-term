@@ -16,11 +16,16 @@
 use std::fmt::Write as _;
 
 bitflags::bitflags! {
+    /// Modifier bits carried by a key event.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct Modifiers: u8 {
+        /// Shift key.
         const SHIFT = 1 << 0;
+        /// Control key.
         const CTRL  = 1 << 1;
+        /// Option or Alt key.
         const ALT   = 1 << 2;
+        /// Command or Windows key, reported as super.
         const SUPER = 1 << 3;
     }
 }
@@ -31,8 +36,11 @@ bitflags::bitflags! {
     /// order, since this crosses a C boundary.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub struct KittyFlags: u8 {
+        /// Distinguish keys legacy encodings would confuse.
         const DISAMBIGUATE      = 1 << 0;
+        /// Report press, repeat and release separately.
         const REPORT_EVENT_TYPES = 1 << 1;
+        /// Encode every key as an escape sequence.
         const REPORT_ALL_AS_ESC = 1 << 2;
         /// `CSI key:shifted u`: the key shift turned it into, so a program
         /// matching on `G` sees `G` and not only `g` plus shift.
@@ -44,31 +52,52 @@ bitflags::bitflags! {
     }
 }
 
+/// Whether a key was pressed, repeated or released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeyAction {
+    /// The key went down.
     #[default]
     Press,
+    /// The key is held and repeated.
     Repeat,
+    /// The key went up.
     Release,
 }
 
+/// A key as the encoder sees it, without the platform's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
+    /// A text key, unshifted.
     Char(char),
+    /// The return key.
     Enter,
+    /// The tab key.
     Tab,
+    /// The backspace key.
     Backspace,
+    /// The escape key.
     Escape,
+    /// The up arrow.
     Up,
+    /// The down arrow.
     Down,
+    /// The left arrow.
     Left,
+    /// The right arrow.
     Right,
+    /// The Home key.
     Home,
+    /// The End key.
     End,
+    /// The Page Up key.
     PageUp,
+    /// The Page Down key.
     PageDown,
+    /// The Insert key.
     Insert,
+    /// The Delete key.
     Delete,
+    /// A function key, numbered from 1.
     F(u8),
     /// A numpad key, apart from the main keys with the same symbols: in
     /// application keypad mode (DECKPAM) and in kitty mode it has codes of
@@ -77,14 +106,23 @@ pub enum Key {
     // Modifier keys as keys, for the kitty protocol's report-all mode
     // (its only consumer: legacy encodings have nothing to send for a
     // bare modifier).
+    /// The Caps Lock key.
     CapsLock,
+    /// The left Shift key.
     ShiftLeft,
+    /// The right Shift key.
     ShiftRight,
+    /// The left Control key.
     ControlLeft,
+    /// The right Control key.
     ControlRight,
+    /// The left Option/Alt key.
     AltLeft,
+    /// The right Option/Alt key.
     AltRight,
+    /// The left Super key.
     SuperLeft,
+    /// The right Super key.
     SuperRight,
 }
 
@@ -93,12 +131,19 @@ pub enum Key {
 pub enum Keypad {
     /// 0 to 9.
     Digit(u8),
+    /// The decimal point.
     Decimal,
+    /// The divide key.
     Divide,
+    /// The multiply key.
     Multiply,
+    /// The subtract key.
     Subtract,
+    /// The add key.
     Add,
+    /// The return key.
     Enter,
+    /// The equal key.
     Equal,
 }
 
@@ -183,12 +228,15 @@ impl Key {
     }
 }
 
+/// A key event after the platform's text and modifiers are paired with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyEvent {
+    /// Whether the key went down, repeated or went up.
     pub action: KeyAction,
     /// The key itself, unshifted: `shift+a` is `Char('a')`, and the `A` the
     /// platform produced belongs in `text`.
     pub key: Option<Key>,
+    /// Modifiers held, including those spent on the text.
     pub mods: Modifiers,
     /// Modifiers the platform already spent producing `text`. On layouts where
     /// a character needs alt (or AltGr), alt must not also be encoded as meta,
@@ -209,6 +257,7 @@ pub struct EncodeContext {
     pub app_cursor: bool,
     /// DECKPAM. Numpad keys send `SS3` codes instead of what they type.
     pub app_keypad: bool,
+    /// Kitty keyboard flags the terminal has enabled.
     pub kitty: KittyFlags,
     /// `CSI > 4 ; n m`, xterm's `modifyOtherKeys`. Level 1 reports only the
     /// chords legacy has no bytes for (ctrl+`;`), so ctrl+a is still `^A`;

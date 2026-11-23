@@ -16,10 +16,13 @@ use crate::surfaces::{HostSurface, Progress};
 static QUEUED_INJECT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 static PUBLISHED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 
+/// Headless hooks and captured output for tests.
 pub struct Harness {
+    /// Pending wakeups not yet delivered.
     pub rearms: usize,
     /// True when a surface flag is still set, or a wakeup arrived before its flag existed.
     pub frame_flag: bool,
+    /// Length of the captured output.
     pub output_len: usize,
 }
 

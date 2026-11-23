@@ -11,16 +11,22 @@ use crate::theme::{self, Palette};
 
 pub use rune_term_core::font::{clamp_font_size, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 
+/// Profile used when none is named.
 pub const DEFAULT_PROFILE: &str = "Default";
+/// Theme used when no profile overrides it.
 pub const DEFAULT_THEME: &str = "Flexoki Black";
 const CONFIG_NAME: &str = "config.toml";
 
 /// `config.toml`, `profiles/`, and `themes/` under one directory.
 #[derive(Clone, Debug)]
 pub struct ConfigFile {
+    /// Config file format version.
     pub version: u32,
+    /// App-wide settings.
     pub settings: Settings,
+    /// Profiles by name.
     pub profiles: BTreeMap<String, Profile>,
+    /// Custom themes by name.
     pub custom_themes: BTreeMap<String, Scheme>,
     /// Set when the directory could not be read. The app runs on defaults, and
     /// saving is refused so the files are not overwritten.
@@ -46,9 +52,13 @@ impl Default for ConfigFile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
+/// App-wide settings from config.toml.
 pub struct Settings {
+    /// Profile used at startup.
     pub default_profile: String,
+    /// Default font size in points.
     pub font_size: f32,
+    /// Theme when the appearance pair is unset.
     pub theme: String,
     /// When both names are set, the system appearance picks one instead of [`Self::theme`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,8 +92,10 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdaptiveTheme {
     #[serde(default)]
+    /// Theme name for dark appearance.
     pub dark: String,
     #[serde(default)]
+    /// Theme name for light appearance.
     pub light: String,
 }
 
@@ -95,6 +107,7 @@ impl AdaptiveTheme {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
+/// Program and arguments for a shell.
 pub struct ShellSpec {
     /// Program to execute. When absent, the platform default shell is used.
     pub program: Option<String>,
@@ -111,13 +124,19 @@ impl ShellSpec {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// A named terminal profile.
 pub struct Profile {
+    /// Font family override.
     pub font_family: String,
+    /// Font size override.
     pub font_size: Option<f32>,
+    /// Theme name override.
     pub theme: Option<String>,
     /// Backend kind: "local", the default, a shell on a PTY; "tmux" or "rmux", a session.
     pub backend: String,
+    /// Shell program and arguments.
     pub shell: Option<ShellSpec>,
+    /// Starting directory.
     pub cwd: Option<String>,
     /// The ssh host a "tmux" or "rmux" session runs on; without one it runs here.
     pub host: Option<String>,
@@ -135,11 +154,13 @@ pub struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_close: Option<OnClose>,
     #[serde(skip_serializing_if = "OptionAsAlt::is_none")]
+    /// Which Option keys act as Alt on macOS.
     pub option_as_alt: OptionAsAlt,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// What closing a session tab does.
 pub enum OnClose {
     /// The window or pane ends, as iTerm2 and WezTerm close one.
     #[default]
@@ -150,6 +171,7 @@ pub enum OnClose {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// How a session reaches its backend.
 pub enum Transport {
     /// Control mode over ssh, for as long as ssh's connection lasts.
     #[default]
@@ -163,9 +185,13 @@ pub enum Transport {
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsAlt {
     #[default]
+    /// Neither Option key acts as Alt.
     None,
+    /// Only the left Option key.
     Left,
+    /// Only the right Option key.
     Right,
+    /// Both Option keys act as Alt.
     Both,
 }
 
@@ -201,12 +227,19 @@ impl Default for Profile {
 }
 
 #[derive(Clone, Debug)]
+/// Settings after applying a profile.
 pub struct Resolved {
+    /// Resolved font family.
     pub font_family: String,
+    /// Resolved font size.
     pub font_size: f32,
+    /// Resolved theme.
     pub theme: String,
+    /// Backend kind.
     pub backend: String,
+    /// Resolved shell program and arguments.
     pub shell: Option<ShellSpec>,
+    /// Resolved starting directory.
     pub cwd: Option<String>,
 }
 

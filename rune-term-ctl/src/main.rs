@@ -1,3 +1,4 @@
+//! Control CLI for rune-term.
 use std::path::PathBuf;
 use std::process::ExitCode;
 

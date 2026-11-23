@@ -16,34 +16,55 @@ pub const DEFAULT_PANE_MARK: u32 = 1;
 pub const SHOWN_PANE: u32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// OSC 9;4 progress state.
 pub struct Progress {
+    /// Progress state code.
     pub state: u8,
+    /// Progress value.
     pub value: u8,
 }
 
+/// A surface and everything drawn for it.
 pub struct HostSurface {
+    /// Terminal surface.
     pub surface: Arc<Surface>,
+    /// Rendered snapshot.
     pub render: RenderState,
+    /// Effect mark.
     pub mark: u32,
+    /// Window title.
     pub title: String,
+    /// Bell pending.
     pub bell: bool,
+    /// Progress indicator.
     pub progress: Option<Progress>,
+    /// Cursor blink pending.
     pub blink: bool,
+    /// Damage flag for the compositor.
     pub frame_flag: Arc<AtomicBool>,
+    /// Whether a layout resize changed the grid.
     pub resized: AtomicBool,
+    /// Grid columns.
     pub cols: u16,
+    /// Grid rows.
     pub rows: u16,
+    /// Cell size in device pixels.
     pub cell_px: (u16, u16),
+    /// Unconsumed wheel motion.
     pub wheel_remainder: f32,
     /// Button held for a drag: 0 left, 1 middle, 2 right. `None` is bare motion.
     pub pointer_button: Option<u8>,
     /// A local selection is tracking the pointer. The program did not take the press.
     pub selecting: bool,
+    /// Scrollbar state.
     pub scrollbar: ScrollbarState,
+    /// Hovered link.
     pub hover_link: Option<HoverLink>,
+    /// Last hit-tested cell and link.
     pub hover_probe: Option<(usize, usize, Option<HoverLink>)>,
 }
 
+/// Surfaces and their focus state.
 pub struct Surfaces {
     inner: HashMap<SurfaceId, HostSurface>,
     /// The shell the pane follows. A new tab replaces it.

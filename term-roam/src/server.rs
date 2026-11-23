@@ -26,6 +26,7 @@ const UNREACHED_LINGER: Duration = Duration::from_secs(2 * 60);
 /// What a connection runs: the multiplexer, given the client's arguments.
 pub type Spawn = dyn Fn(&[String]) -> Command + Send + Sync;
 
+/// The agent's QUIC listener and runtime.
 pub struct Server {
     runtime: tokio::runtime::Runtime,
     endpoint: quinn::Endpoint,

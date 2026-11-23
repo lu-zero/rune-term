@@ -24,8 +24,11 @@ pub(crate) fn transport() -> Arc<quinn::TransportConfig> {
     Arc::new(transport)
 }
 
+/// A connected agent and its two byte streams.
 pub struct Client {
+    /// Bytes from the agent's multiplexer.
     pub reader: Reader,
+    /// Bytes to the agent's multiplexer.
     pub writer: Writer,
     endpoint: quinn::Endpoint,
     runtime: tokio::runtime::Handle,

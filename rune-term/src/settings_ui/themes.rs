@@ -48,9 +48,13 @@ pub struct ThemeDraft {
     saved: Option<Scheme>,
     /// The name the theme has in the config, before this edit.
     pub original: String,
+    /// Theme name field.
     pub name: TextEdit,
+    /// Author field.
     pub author: TextEdit,
+    /// Source URL field.
     pub url: TextEdit,
+    /// Color scheme in the editor.
     pub scheme: Scheme,
     /// The color the editor is changing.
     pub slot: Slot,
@@ -191,8 +195,11 @@ pub fn names(config: &ConfigFile) -> Vec<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     #[default]
+    /// Follow the desktop appearance.
     Adaptive,
+    /// Use the dark variant.
     Dark,
+    /// Use the light variant.
     Light,
 }
 
@@ -211,8 +218,11 @@ impl ThemeMode {
 /// name share the row so both variants can be edited in one place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeEntry {
+    /// Theme name.
     pub name: String,
+    /// Dark variant name, if any.
     pub dark: Option<String>,
+    /// Light variant name, if any.
     pub light: Option<String>,
 }
 

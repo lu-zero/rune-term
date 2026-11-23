@@ -12,8 +12,11 @@ const MAX_MATCHES: usize = 4096;
 /// One visible run. `end` is the last column of the match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
+    /// Viewport row of a hit.
     pub row: usize,
+    /// First column.
     pub start: usize,
+    /// One past the last column.
     pub end: usize,
 }
 
@@ -92,6 +95,7 @@ pub fn tint<'a, S>(source: S, hits: &'a [Hit], palette: Arc<Palette>) -> Tint<'a
     }
 }
 
+/// Grid source that tints search hits.
 pub struct Tint<'a, S> {
     source: S,
     hits: &'a [Hit],

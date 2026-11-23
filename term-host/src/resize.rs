@@ -8,17 +8,26 @@ use crate::surfaces::HostSurface;
 /// What the caller, which has `Tx`, must do. `apply` does not take `Tx`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridMetrics {
+    /// Grid columns.
     pub cols: u16,
+    /// Grid rows.
     pub rows: u16,
+    /// Cell size in device pixels.
     pub cell_px: (u16, u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Cell and pixel sizes from a resize.
 pub struct ResizeEffect {
+    /// New columns.
     pub cols: u16,
+    /// New rows.
     pub rows: u16,
+    /// Winsize width.
     pub pixel_width: u16,
+    /// Winsize height.
     pub pixel_height: u16,
+    /// Cell size in device pixels.
     pub cell_px: (u16, u16),
     /// Caller calls `Surface::resize` and stores true in `HostSurface::resized`.
     pub resize_surface: bool,
@@ -30,25 +39,42 @@ pub struct ResizeEffect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// What changed to trigger a resize.
 pub enum ResizeRequest {
+    /// A slot or DPI change that refits the grid to whole cells.
     Layout {
+        /// Slot size in points.
         slot_points: (f32, f32),
+        /// Display scale.
         scale: f32,
+        /// Cell size in points.
         cell_points: (f32, f32),
+        /// Grid size before the resize.
         current: GridMetrics,
     },
+    /// A font-size change that snaps the window to whole cells.
     Font {
+        /// Window size in points.
         chrome_points: (f32, f32),
+        /// Requested columns.
         cols: u16,
+        /// Requested rows.
         rows: u16,
+        /// Cell size in points.
         cell_points: (f32, f32),
+        /// Display scale.
         scale: f32,
     },
     #[cfg_attr(not(test), allow(dead_code))]
+    /// A DPI change that refits the same point slot.
     PlainDpi {
+        /// Slot size in points.
         slot_points: (f32, f32),
+        /// Display scale.
         scale: f32,
+        /// Cell size in points.
         cell_points: (f32, f32),
+        /// Grid size before the resize.
         current: GridMetrics,
     },
 }

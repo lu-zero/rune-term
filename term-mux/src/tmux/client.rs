@@ -10,35 +10,47 @@ const WINDOW: &str = "rune-window ";
 /// Announces the `capture-pane` reply that follows it on the same line.
 const CAPTURE: &str = "rune-capture ";
 
+/// Command listing every window with the fields [`Window`] carries.
 pub const LIST_WINDOWS: &str =
     "list-windows -F \"rune-window #{window_id} #{window_index} #{window_active} \
                                 #{pane_id} #{window_layout} #{window_name}\"\n";
 
+/// One window from a tmux listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
+    /// tmux's window id.
     pub id: u32,
     /// The number tmux shows for the window, which the user can change.
     pub index: u32,
+    /// Window name.
     pub name: String,
     /// The session's current window.
     pub active: bool,
+    /// The active pane's id.
     pub active_pane: u32,
+    /// Panes and dividers in tmux's order.
     pub layout: Layout,
 }
 
+/// What the control client learned from tmux.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Update {
     /// Bytes for a pane's terminal, in the order tmux wrote them.
     Output {
+        /// Pane that wrote it.
         pane: u32,
+        /// Output bytes.
         bytes: Vec<u8>,
     },
     /// Every window of the attached session, in tmux's order.
     Windows(Vec<Window>),
+    /// The session became current or was renamed.
     Session(String),
+    /// The control link ended, with a reason when tmux sent one.
     Exit(Option<String>),
 }
 
+/// Turns control-mode events into updates and commands to write back.
 #[derive(Default)]
 pub struct Client {
     parser: Parser,

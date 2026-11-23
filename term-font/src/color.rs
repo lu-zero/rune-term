@@ -10,8 +10,11 @@
 
 /// Premultiplied RGBA pixels and their placement in a cell.
 pub struct RgbaImage {
+    /// Rasterized image width.
     pub width: u32,
+    /// Rasterized image height.
     pub height: u32,
+    /// Premultiplied RGBA pixels.
     pub rgba: Vec<u8>,
 }
 

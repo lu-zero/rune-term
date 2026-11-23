@@ -8,17 +8,24 @@ use crate::surfaces::HostSurface;
 use term_vt::Modifiers;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// What to do after a link was clicked.
 pub enum LinkAction {
+    /// No link action was taken.
     None,
     /// A web or mail link, for `Tx::open_url`.
     Open(String),
+    /// Open link was refused.
     Refused,
+    /// Open this URI after confirmation.
     Confirm(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Outcome of a pointer move.
 pub struct PointerMoveOutcome {
+    /// Whether the hovered link changed.
     pub changed_hover: bool,
+    /// Whether the view needs to redraw.
     pub moved: bool,
 }
 

@@ -3,8 +3,11 @@
 use term_grid::{CellSample, CursorSample, GridSource};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Text being composed.
 pub struct Preedit {
+    /// Preedit text.
     pub text: String,
+    /// Selection range inside the preedit, if any.
     pub cursor: Option<(usize, usize)>,
 }
 
@@ -22,6 +25,7 @@ pub fn overlay<S: GridSource>(
     }
 }
 
+/// Grid source with preedit drawn in place of cells.
 pub struct PreeditOverlay<S> {
     source: S,
     preedit: Option<Preedit>,
@@ -207,10 +211,15 @@ mod tests {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Caret rectangle in window points.
 pub struct CaretRect {
+    /// Left edge.
     pub x: f32,
+    /// Top edge.
     pub y: f32,
+    /// Width.
     pub w: f32,
+    /// Height.
     pub h: f32,
 }
 

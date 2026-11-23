@@ -4,6 +4,7 @@ use term_grid::images::{ImageBucket, ImageInfo, ImagePass, ImagePlacement, Image
 use term_vt::RenderState;
 use wgpu::{Device, Queue, RenderPass, TextureFormat};
 
+/// Decoded terminal images by stamp.
 pub struct Images {
     pass: ImagePass,
     placements: Vec<ImagePlacement>,

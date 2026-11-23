@@ -4,6 +4,7 @@
 
 /// The bracketed paste (mode 2004) frame written around the text.
 pub const BRACKETED_START: &[u8] = b"\x1b[200~";
+/// The marker ending a bracketed paste.
 pub const BRACKETED_END: &[u8] = b"\x1b[201~";
 
 /// Bytes replaced by a space in any paste, bracketed or not, as xterm
@@ -45,9 +46,9 @@ fn replaces(b: u8) -> bool {
     hit
 }
 
-/// Turn `bytes` into what xterm sends for them, in place: control bytes
-/// (see [`REPLACED`]) become spaces either way, so the paste can't end
-/// its bracket or act as tty input; a space keeps the words around them
+/// Turn `bytes` into what xterm sends for them, in place: the control bytes
+/// listed above become spaces either way, so the paste can't end its
+/// bracket or act as tty input; a space keeps the words around them
 /// apart. Bracketed, the line endings stay as they are: the program asked
 /// for the paste as text. Otherwise the program can't tell it from typing,
 /// so LF becomes CR, what Enter sends; CRLF becomes two CRs.
@@ -80,8 +81,11 @@ pub fn encode_in_place(bytes: &mut [u8], bracketed: bool) {
 /// A paste as written to the program, in order: the bracketed paste start
 /// marker (empty unless bracketed), the text, and the end marker.
 pub struct Encoded {
+    /// Start marker, empty when unbracketed.
     pub start: &'static [u8],
+    /// Encoded text.
     pub text: Vec<u8>,
+    /// End marker, empty when unbracketed.
     pub end: &'static [u8],
 }
 

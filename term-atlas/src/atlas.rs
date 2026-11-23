@@ -14,6 +14,7 @@ use swash::{FontRef, NormalizedCoord};
 
 use crate::face::Face;
 
+/// Side length of the gray atlas texture.
 pub const ATLAS_SIZE: u32 = 2048;
 
 /// Colour glyphs are sparse, so their atlas is a quarter of the gray one.
@@ -76,10 +77,15 @@ fn regular_coords_into(font: &FontRef<'_>, out: &mut Vec<NormalizedCoord>) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A rasterized glyph in the atlas.
 pub struct GlyphRect {
+    /// Atlas column.
     pub x: u32,
+    /// Atlas row.
     pub y: u32,
+    /// Glyph width.
     pub w: u32,
+    /// Glyph height.
     pub h: u32,
     /// `0` is the grayscale atlas. `1` is the color atlas.
     pub atlas: u32,
@@ -112,6 +118,7 @@ struct FallbackScale {
 /// Past every char, so the underline's slot never collides with a glyph's.
 const UNDERLINE: u32 = u32::MAX;
 
+/// CPU glyph atlas and its caches.
 pub struct Atlas {
     pixels: Vec<u8>,
     ascii: [Option<GlyphRect>; 95],

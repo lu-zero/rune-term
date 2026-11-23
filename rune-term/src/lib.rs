@@ -27,6 +27,7 @@ mod scheme;
 mod scrollback;
 mod search;
 mod selection;
+/// TOML configuration loading and resolution.
 pub mod settings;
 pub mod settings_ui;
 mod split;

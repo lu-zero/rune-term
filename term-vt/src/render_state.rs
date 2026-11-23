@@ -27,12 +27,18 @@ use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Selection bounds in viewport cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewportSelection {
+    /// First row.
     pub start_line: u16,
+    /// First column.
     pub start_col: u16,
+    /// Last row.
     pub end_line: u16,
+    /// Last column.
     pub end_col: u16,
+    /// Whether the selection is a rectangle.
     pub is_block: bool,
 }
 
@@ -101,8 +107,11 @@ pub enum ImageProtocol {
 /// lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageLayer {
+    /// Under the cell backgrounds.
     BelowBackground,
+    /// Over the backgrounds, under the text.
     BelowText,
+    /// Over the text.
     AboveText,
 }
 
@@ -126,14 +135,19 @@ impl ImageLayer {
 /// (pixels from the grid origin) and in which order (layer, then z).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImagePlacement {
+    /// Protocol the image came from.
     pub protocol: ImageProtocol,
+    /// Image id within that protocol.
     pub image_id: u64,
     /// Changes whenever the image's pixels change, so a texture cached
     /// by (protocol, id, stamp) never goes stale. Never 0 while the
     /// pixels are available, so 0 can stand for "no texture yet".
     pub image_stamp: u64,
+    /// Draw layer relative to the text.
     pub layer: ImageLayer,
+    /// Draw order within the layer.
     pub z_index: i32,
+    /// Destination rectangle and source crop.
     pub geometry: KittyOverlayGeometry,
 }
 
@@ -204,6 +218,7 @@ struct VirtualRunInputs {
     images: FxHashMap<u32, (usize, usize, u64)>,
 }
 
+/// Snapshot of the visible grid and its images.
 pub struct RenderState {
     terminal: Arc<TerminalLock<Crosswords<Listener>>>,
     rows: Vec<Row<Square>>,
@@ -296,7 +311,7 @@ impl RenderState {
         self.update_inner(None);
     }
 
-    /// Same snapshot as [`update`]. Clears `frame_flag` while the terminal
+    /// Same snapshot as [`Self::update`]. Clears `frame_flag` while the terminal
     /// mutex is still held, after `damage_event_in_flight` is cleared, and
     /// also on an unexpired synchronized-output hold. The store stays inside
     /// the lock so a PTY wakeup, which sets the flag from `notify_damage`

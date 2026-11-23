@@ -9,24 +9,36 @@ use crate::sixel;
 const IMAGE_SHADER: &str = include_str!("image.wgsl");
 
 #[derive(Clone, Copy, Debug)]
+/// Where one image quad goes.
 pub struct ImagePlacement {
+    /// Image identity.
     pub image_id: u32,
+    /// Draw order; negative is under text.
     pub z_index: i32,
+    /// Left edge in cell pixels.
     pub x: f32,
+    /// Top edge in cell pixels.
     pub y: f32,
+    /// Width in cell pixels.
     pub width: f32,
+    /// Height in cell pixels.
     pub height: f32,
     /// Normalized [u0, v0, u1, v1].
     pub source_rect: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
+/// Decoded image metadata.
 pub struct ImageInfo {
+    /// Image width in pixels.
     pub width: usize,
+    /// Image height in pixels.
     pub height: usize,
+    /// Stamp of the decoded bytes.
     pub stamp: u64,
 }
 
+/// Supplies image pixels to the compositor.
 pub trait ImageProvider {
     /// Placement and size metadata for an image.
     fn image_info(&self, image_id: u32) -> Option<ImageInfo>;
@@ -35,8 +47,11 @@ pub trait ImageProvider {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Draw order around the text.
 pub enum ImageBucket {
+    /// Behind the text.
     UnderText,
+    /// Above the text.
     OverText,
 }
 
@@ -61,6 +76,7 @@ struct CachedImage {
     bind: wgpu::BindGroup,
 }
 
+/// Compositor pass for terminal images.
 pub struct ImagePass {
     pipeline: wgpu::RenderPipeline,
     _uniform_layout: wgpu::BindGroupLayout,

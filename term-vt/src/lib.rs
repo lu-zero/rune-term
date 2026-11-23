@@ -52,13 +52,19 @@ use teletypewriter::create_pty;
 #[cfg(all(feature = "pty", not(target_os = "windows")))]
 use teletypewriter::create_pty_with_spawn;
 
+/// Identity of a surface within an [`Engine`].
 pub type SurfaceId = usize;
 
+/// Granularity of a terminal selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionKind {
+    /// Character-by-character selection.
     Simple,
+    /// Select a whole word.
     Word,
+    /// Select a whole line.
     Line,
+    /// Select a rectangle of cells.
     Block,
 }
 
@@ -123,19 +129,27 @@ impl rio_vt::crosswords::grid::Dimensions for GridSize {
     }
 }
 
+/// Terminal facts the host must react to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// OSC title, with an optional subtitle.
     SetTitle {
+        /// Window title.
         title: String,
+        /// Subtitle, when the program sent one.
         subtitle: Option<String>,
     },
+    /// OSC bell.
     RingBell,
+    /// The cursor's blink mode changed.
     CursorBlinkingChange,
     /// OSC 9;4 progress (ConEmu numbering): 0 remove, 1 set, 2 error,
     /// 3 indeterminate, 4 paused. `value` is 0-100 where the state
     /// carries one.
     Progress {
+        /// Progress state code.
         state: u8,
+        /// Completion percentage when the state carries one.
         value: u8,
     },
     /// OSC 7501 program status: a validated report, or a lifecycle event
@@ -146,7 +160,9 @@ pub enum Action {
     /// is `None` when the shell sent none; `duration` runs from the
     /// start of the command's output.
     CommandFinished {
+        /// Exit code the shell reported.
         exit_status: Option<i32>,
+        /// Time from the command's output to its end.
         duration: std::time::Duration,
     },
 }
@@ -163,6 +179,7 @@ pub trait MaybeSendSync {}
 #[cfg(target_arch = "wasm32")]
 impl<T> MaybeSendSync for T {}
 
+/// Host callbacks for one surface.
 pub trait SurfaceDelegate: MaybeSendSync + 'static {
     /// The surface changed, and a [`RenderState::update`] would show it.
     ///
@@ -451,15 +468,24 @@ impl EventListener for Listener {
     }
 }
 
+/// How to create a surface.
 #[derive(Debug, Clone)]
 pub struct SurfaceDesc {
+    /// Shell program, or the platform default.
     pub shell: Option<String>,
+    /// Arguments passed to the shell.
     pub args: Vec<String>,
+    /// Starting directory.
     pub working_dir: Option<String>,
+    /// Initial grid columns.
     pub cols: u16,
+    /// Initial grid rows.
     pub rows: u16,
+    /// Initial winsize width.
     pub pixel_width: u16,
+    /// Initial winsize height.
     pub pixel_height: u16,
+    /// Lines of history to keep.
     pub scrollback: usize,
 }
 
@@ -478,6 +504,7 @@ impl Default for SurfaceDesc {
     }
 }
 
+/// Creates surfaces and shares their delegate.
 pub struct Engine {
     delegate: Arc<dyn SurfaceDelegate>,
     next_surface_id: AtomicUsize,
@@ -581,6 +608,7 @@ fn trailing_url_punctuation(text: &str) -> usize {
     trimmed
 }
 
+/// One terminal surface and its transport.
 pub struct Surface {
     id: SurfaceId,
     /// The terminal's glyph registry, when the delegate draws glyphs;

@@ -21,6 +21,7 @@ pub struct DrawSlot {
     pub pass_origin: [f32; 2],
 }
 
+/// Cell grid renderer for one wgpu device.
 pub struct GridRenderer {
     bg_pipeline: wgpu::RenderPipeline,
     text_pipeline: wgpu::RenderPipeline,
@@ -238,7 +239,7 @@ impl GridRenderer {
         self.bg.is_empty()
     }
 
-    /// Write this frame's copy. Call before the render pass that [`draw`]s it.
+    /// Write this frame's copy before the render pass draws it.
     pub fn publish(
         &mut self,
         queue: &wgpu::Queue,

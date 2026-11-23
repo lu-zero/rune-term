@@ -2,7 +2,9 @@
 /// uses the same words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
+    /// Side by side.
     Horizontal,
+    /// Stacked.
     Vertical,
 }
 
@@ -10,15 +12,24 @@ pub enum Axis {
 /// are divided by one cell, as rune-term's split tree is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Layout {
+    /// One pane.
     Pane {
+        /// Pane id.
         id: u32,
+        /// Width in cells.
         cols: u16,
+        /// Height in cells.
         rows: u16,
     },
+    /// Children separated by one-cell dividers.
     Split {
+        /// Which way the children are divided.
         axis: Axis,
+        /// Width in cells.
         cols: u16,
+        /// Height in cells.
         rows: u16,
+        /// Children in layout order.
         children: Vec<Layout>,
     },
 }

@@ -1,6 +1,7 @@
 //! Reusable terminal host state: surfaces, grid sync, scrollback, selection,
 //! search and input delivery. No Rune frontend and no rendering backend.
 
+/// Font size clamping and cell metrics.
 pub mod font;
 pub mod grid_source;
 pub mod hyperlink;

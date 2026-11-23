@@ -16,7 +16,9 @@ pub mod data;
 /// A system font that covers a codepoint, with the face index inside its file.
 #[derive(Clone)]
 pub struct FallbackFont {
+    /// Decoded font bytes.
     pub data: Blob<u8>,
+    /// Face index in the font file.
     pub index: u32,
 }
 

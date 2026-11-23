@@ -3,6 +3,7 @@
 
 const SHADER: &str = include_str!("solid.wgsl");
 
+/// Solid-fill pass for a compositor slot.
 pub struct SolidSlot {
     pipeline: wgpu::RenderPipeline,
     color: wgpu::Buffer,

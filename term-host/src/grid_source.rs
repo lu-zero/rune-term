@@ -1,4 +1,4 @@
-//! `RenderState` as a [`GridSource`](term_grid::GridSource). Straight sRGB.
+//! `RenderState` as a [`GridSource`]. Straight sRGB.
 
 use std::sync::Arc;
 
@@ -7,8 +7,11 @@ use term_vt::{AnsiColor, NamedColor, Square, Style, StyleFlags, TermColors};
 
 use crate::theme::Palette;
 
+/// A surface rendered as a grid.
 pub struct SurfaceGrid<'a> {
+    /// Snapshot of the surface.
     pub render: &'a mut term_vt::RenderState,
+    /// Palette the cells resolve against.
     pub palette: Arc<Palette>,
 }
 
