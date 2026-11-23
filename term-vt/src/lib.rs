@@ -26,7 +26,9 @@ pub use rio_vt::crosswords::style::{Style, StyleFlags};
 pub use rio_vt::event::{BlockedKind, ProgramState, ProgramStatus, ProgramStatusEvent};
 pub use rio_vt::grapheme_lut::cluster_width;
 pub use rio_vt::selection::SelectionRange;
-pub use term_input::{EncodeContext, Key, KeyAction, KeyEvent, KittyFlags, Modifiers};
+pub use term_input::{
+    EncodeContext, Key, KeyAction, KeyEvent, Keypad, KittyFlags, Modifiers, NamedKey,
+};
 
 pub use rio_vt::ansi::CursorShape;
 pub use rio_vt::crosswords::pos::Side;

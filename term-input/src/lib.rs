@@ -4,7 +4,7 @@
 
 pub mod key;
 
-pub use key::{EncodeContext, Key, KeyAction, KeyEvent, Keypad, KittyFlags, Modifiers};
+pub use key::{EncodeContext, Key, KeyAction, KeyEvent, Keypad, KittyFlags, Modifiers, NamedKey};
 
 /// Same fields as Rune's `Mods`. The app copies them; this crate does not
 /// depend on Rune. `cmd` is not translated onto [`Modifiers`].
@@ -250,6 +250,36 @@ pub enum PhysicalKeyCode {
     NumpadDivide,
     /// The numpad return key.
     NumpadEnter,
+    /// The numpad separator key.
+    NumpadComma,
+    /// The numpad equal key.
+    NumpadEqual,
+    /// The numpad clear/begin key.
+    NumpadClear,
+    /// The application/context-menu key.
+    ContextMenu,
+    /// Pause or Break.
+    Pause,
+    /// Print Screen.
+    PrintScreen,
+    /// Scroll Lock.
+    ScrollLock,
+    /// Num Lock.
+    NumLock,
+    /// Volume down.
+    AudioVolumeDown,
+    /// Mute.
+    AudioVolumeMute,
+    /// Volume up.
+    AudioVolumeUp,
+    /// Play or pause media.
+    MediaPlayPause,
+    /// Stop media.
+    MediaStop,
+    /// Next track.
+    MediaTrackNext,
+    /// Previous track.
+    MediaTrackPrevious,
 }
 
 /// Layout points of the grid's leftover padding, already divided by scale.
@@ -494,6 +524,21 @@ fn identify(code: PhysicalKeyCode) -> Option<Key> {
         NumpadSubtract => Key::Keypad(Keypad::Subtract),
         NumpadMultiply => Key::Keypad(Keypad::Multiply),
         NumpadDivide => Key::Keypad(Keypad::Divide),
+        NumpadComma => Key::Keypad(Keypad::Separator),
+        NumpadEqual => Key::Keypad(Keypad::Equal),
+        NumpadClear => Key::Keypad(Keypad::Begin),
+        ContextMenu => Key::Named(NamedKey::ContextMenu),
+        Pause => Key::Named(NamedKey::Pause),
+        PrintScreen => Key::Named(NamedKey::PrintScreen),
+        ScrollLock => Key::Named(NamedKey::ScrollLock),
+        NumLock => Key::Named(NamedKey::NumLock),
+        AudioVolumeDown => Key::Named(NamedKey::AudioVolumeDown),
+        AudioVolumeMute => Key::Named(NamedKey::AudioVolumeMute),
+        AudioVolumeUp => Key::Named(NamedKey::AudioVolumeUp),
+        MediaPlayPause => Key::Named(NamedKey::MediaPlayPause),
+        MediaStop => Key::Named(NamedKey::MediaStop),
+        MediaTrackNext => Key::Named(NamedKey::MediaTrackNext),
+        MediaTrackPrevious => Key::Named(NamedKey::MediaTrackPrevious),
         Unknown => return None,
     })
 }

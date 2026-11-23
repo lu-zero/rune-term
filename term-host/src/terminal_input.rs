@@ -310,6 +310,7 @@ fn key(key: term_input::Key) -> term_vt::Key {
         K::AltRight => term_vt::Key::AltRight,
         K::SuperLeft => term_vt::Key::SuperLeft,
         K::SuperRight => term_vt::Key::SuperRight,
+        K::Named(named) => term_vt::Key::Named(named),
     }
 }
 

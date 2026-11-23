@@ -124,6 +124,66 @@ pub enum Key {
     SuperLeft,
     /// The right Super key.
     SuperRight,
+    /// A key with no legacy sequence, encoded as a kitty private-use code.
+    Named(NamedKey),
+}
+
+/// Keys that have no legacy escape sequence but do have a kitty code.
+///
+/// They are sent as `CSI {code} u` even in legacy mode, as kitty does, so a
+/// program that does not speak the keyboard protocol still sees them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKey {
+    /// Scroll Lock.
+    ScrollLock,
+    /// Num Lock.
+    NumLock,
+    /// Print Screen.
+    PrintScreen,
+    /// Pause or Break.
+    Pause,
+    /// The application/context-menu key (kitty's MENU).
+    ContextMenu,
+    /// Play media.
+    MediaPlay,
+    /// Pause media.
+    MediaPause,
+    /// Toggle play and pause.
+    MediaPlayPause,
+    /// Stop media.
+    MediaStop,
+    /// Next track.
+    MediaTrackNext,
+    /// Previous track.
+    MediaTrackPrevious,
+    /// Lower the volume.
+    AudioVolumeDown,
+    /// Mute the volume.
+    AudioVolumeMute,
+    /// Raise the volume.
+    AudioVolumeUp,
+}
+
+impl NamedKey {
+    /// The kitty protocol's private-use code for this key.
+    pub fn code(self) -> u32 {
+        match self {
+            Self::ScrollLock => 57359,
+            Self::NumLock => 57360,
+            Self::PrintScreen => 57361,
+            Self::Pause => 57362,
+            Self::ContextMenu => 57363,
+            Self::MediaPlay => 57428,
+            Self::MediaPause => 57429,
+            Self::MediaPlayPause => 57430,
+            Self::MediaStop => 57432,
+            Self::MediaTrackNext => 57435,
+            Self::MediaTrackPrevious => 57436,
+            Self::AudioVolumeDown => 57438,
+            Self::AudioVolumeMute => 57440,
+            Self::AudioVolumeUp => 57439,
+        }
+    }
 }
 
 /// The numpad keys a terminal encodes apart from the main keyboard.
@@ -145,11 +205,15 @@ pub enum Keypad {
     Enter,
     /// The equal key.
     Equal,
+    /// The separator key (a comma on layouts that have one).
+    Separator,
+    /// The numpad's central key with Num Lock off (kitty's KP_BEGIN).
+    Begin,
 }
 
 impl Keypad {
     /// The key from the symbol on it, as the C API carries it: `'0'` to
-    /// `'9'`, `.`, `/`, `*`, `-`, `+`, `=`, and `'\r'` for Enter.
+    /// `'9'`, `.`, `/`, `*`, `-`, `+`, `=`, `,`, and `'\r'` for Enter.
     pub fn from_symbol(symbol: char) -> Option<Self> {
         let key = match symbol {
             '0'..='9' => Keypad::Digit(symbol as u8 - b'0'),
@@ -159,6 +223,7 @@ impl Keypad {
             '-' => Keypad::Subtract,
             '+' => Keypad::Add,
             '=' => Keypad::Equal,
+            ',' => Keypad::Separator,
             '\r' => Keypad::Enter,
             _ => return None,
         };
@@ -176,11 +241,13 @@ impl Keypad {
             Keypad::Add => '+',
             Keypad::Equal => '=',
             Keypad::Enter => '\r',
+            Keypad::Separator => ',',
+            Keypad::Begin => '5',
         }
     }
 
     /// The final byte of its `SS3` form in application keypad mode, as
-    /// xterm and ghostty send it. Equal has none there and types `=`.
+    /// xterm and ghostty send it. Equal and the kitty-only keys have none.
     fn ss3_final(self) -> Option<char> {
         let final_byte = match self {
             Keypad::Digit(digit) => char::from(b'p' + digit.min(9)),
@@ -190,7 +257,7 @@ impl Keypad {
             Keypad::Subtract => 'm',
             Keypad::Add => 'k',
             Keypad::Enter => 'M',
-            Keypad::Equal => return None,
+            Keypad::Equal | Keypad::Separator | Keypad::Begin => return None,
         };
         Some(final_byte)
     }
@@ -206,6 +273,8 @@ impl Keypad {
             Keypad::Add => 57413,
             Keypad::Enter => 57414,
             Keypad::Equal => 57415,
+            Keypad::Separator => 57416,
+            Keypad::Begin => 57427,
         }
     }
 }
@@ -397,8 +466,11 @@ fn kitty_codepoint(key: Key) -> u32 {
         Key::PageDown => 57422,
         Key::Home => 57423,
         Key::End => 57424,
-        Key::F(n) => 57363 + n as u32 - 1,
+        // F1..F12 have no PUA code of their own; they use the legacy forms
+        // above. F13 onwards start at 57376 (57363 is MENU).
+        Key::F(n) => 57363 + u32::from(n),
         Key::Keypad(key) => key.kitty_code(),
+        Key::Named(key) => key.code(),
         Key::CapsLock => 57358,
         Key::ShiftLeft => 57441,
         Key::ControlLeft => 57442,
@@ -566,6 +638,11 @@ fn encode_keypad(key: Keypad, mods: Modifiers, text: Option<&str>, ctx: &EncodeC
     if key == Keypad::Enter {
         return b"\r".to_vec();
     }
+    // Separator and Begin have no SS3 form and no unambiguous text of their
+    // own, so use their kitty code as kitty does in legacy mode.
+    if matches!(key, Keypad::Separator | Keypad::Begin) {
+        return format!("\x1b[{}u", key.kitty_code()).into_bytes();
+    }
     match text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control)) {
         Some(text) => text.as_bytes().to_vec(),
         None => key.symbol().to_string().into_bytes(),
@@ -627,10 +704,24 @@ fn modify_other_keys_editing(key: Key, level: u8, mods: Modifiers) -> Option<Vec
 /// The legacy encoding: what terminals send with no keyboard protocol active.
 fn encode_legacy(
     key: Key,
-    mods: Modifiers,
+    mut mods: Modifiers,
     text: Option<&str>,
     ctx: &EncodeContext,
 ) -> Option<Vec<u8>> {
+    // xterm's F13..F24 are shift plus F1..F12, including in their terminfo
+    // entries. Reuse those forms rather than giving them new sequences.
+    let key = match key {
+        Key::F(n) if (13..=24).contains(&n) => {
+            mods |= Modifiers::SHIFT;
+            Key::F(n - 12)
+        }
+        other => other,
+    };
+    // Kitty sends keys with no legacy form as CSI u even in legacy mode.
+    if let Key::Named(named) = key {
+        return Some(format!("\x1b[{}u", named.code()).into_bytes());
+    }
+
     // Any modifier at all takes the parameterised CSI form for keys that have
     // one, which is also what unmodified keys use outside application mode.
     if let Some((final_byte, ss3)) = csi_final(key) {
@@ -715,7 +806,8 @@ fn encode_legacy(
         | Key::PageUp
         | Key::PageDown
         | Key::F(_)
-        | Key::Keypad(_) => return None,
+        | Key::Keypad(_)
+        | Key::Named(_) => return None,
     };
 
     if alt && ctx.alt_is_meta {
@@ -1190,6 +1282,82 @@ mod tests {
     fn shift_tab_is_back_tab() {
         let event = with_mods(Key::Tab, Modifiers::SHIFT);
         assert_eq!(encode(&event, &legacy()), Some(b"\x1b[Z".to_vec()));
+    }
+
+    #[test]
+    fn edit_keys_send_their_tilde_sequences() {
+        for (key, expected) in [
+            (Key::Insert, b"\x1b[2~".as_slice()),
+            (Key::Delete, b"\x1b[3~".as_slice()),
+            (Key::PageUp, b"\x1b[5~".as_slice()),
+            (Key::PageDown, b"\x1b[6~".as_slice()),
+        ] {
+            assert_eq!(
+                encode(&press(key), &legacy()).as_deref(),
+                Some(expected),
+                "{key:?}"
+            );
+        }
+        let shifted = with_mods(Key::Insert, Modifiers::SHIFT);
+        assert_eq!(
+            encode(&shifted, &legacy()).as_deref(),
+            Some(b"\x1b[2;2~".as_slice())
+        );
+    }
+
+    #[test]
+    fn f13_to_f24_are_shifted_f1_to_f12() {
+        for (n, expected) in [
+            (13, b"\x1b[1;2P".as_slice()),
+            (14, b"\x1b[1;2Q".as_slice()),
+            (15, b"\x1b[1;2R".as_slice()),
+            (16, b"\x1b[1;2S".as_slice()),
+            (17, b"\x1b[15;2~".as_slice()),
+            (24, b"\x1b[24;2~".as_slice()),
+        ] {
+            assert_eq!(
+                encode(&press(Key::F(n)), &legacy()).as_deref(),
+                Some(expected),
+                "F{n}"
+            );
+        }
+        let both = with_mods(Key::F(13), Modifiers::SHIFT | Modifiers::CTRL);
+        assert_eq!(
+            encode(&both, &legacy()).as_deref(),
+            Some(b"\x1b[1;6P".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_function_codes_start_at_57376_after_menu() {
+        let ctx = kitty(KittyFlags::REPORT_ALL_AS_ESC);
+        assert_eq!(
+            encode(&press(Key::F(13)), &ctx).as_deref(),
+            Some(b"\x1b[57376u".as_slice())
+        );
+        assert_eq!(
+            encode(&press(Key::F(24)), &ctx).as_deref(),
+            Some(b"\x1b[57387u".as_slice())
+        );
+    }
+
+    #[test]
+    fn keys_without_a_legacy_form_send_their_kitty_code() {
+        for (key, code) in [
+            (Key::Named(NamedKey::ScrollLock), 57359),
+            (Key::Named(NamedKey::ContextMenu), 57363),
+            (Key::Named(NamedKey::MediaPlayPause), 57430),
+            (Key::Named(NamedKey::AudioVolumeUp), 57439),
+            (Key::Keypad(Keypad::Separator), 57416),
+            (Key::Keypad(Keypad::Begin), 57427),
+        ] {
+            let expected = format!("\x1b[{code}u").into_bytes();
+            assert_eq!(
+                encode(&press(key), &legacy()).as_deref(),
+                Some(expected.as_slice()),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
