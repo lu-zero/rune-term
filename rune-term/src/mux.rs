@@ -139,7 +139,11 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 /// Logged, and shown in the window until closed.
 fn notify(model: &mut Model, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
-    model.notices.push(crate::chrome::Notice { title, detail });
+    model.notices.push(crate::chrome::Notice {
+        title,
+        detail,
+        source: None,
+    });
 }
 
 pub(crate) fn attach_queued(model: &mut Model) {

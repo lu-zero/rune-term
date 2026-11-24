@@ -113,6 +113,8 @@ pub struct Tab {
 pub struct Notice {
     pub title: String,
     pub detail: String,
+    /// The pane this came from, so clicking the toast can reveal it.
+    pub source: Option<term_vt::SurfaceId>,
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
@@ -155,6 +157,15 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                     model.notices.remove(i);
                 })
                 .build(&k);
+            let toast = if let Some(surface) = notice.source {
+                toast.on_press_tx(move |model: &mut Model, tx: &mut rune::Tx| {
+                    if crate::tabs::focus_surface(model, surface, tx) {
+                        model.notices.remove(i);
+                    }
+                })
+            } else {
+                toast
+            };
             region = region.toast(toast);
         }
         root = root.child(region.build(&k));
@@ -1061,6 +1072,7 @@ mod tests {
         model.notices.push(Notice {
             title: "Lost tmux on thalia".to_owned(),
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
+            source: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -1079,6 +1091,7 @@ mod tests {
             model.notices.push(Notice {
                 title: title.to_owned(),
                 detail: "detail".to_owned(),
+                source: None,
             });
         }
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
@@ -1091,6 +1104,49 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.notices.len(), 1);
         assert_eq!(rt.state.notices[0].title, "Second");
+    }
+
+    #[test]
+    fn clicking_a_notice_reveals_its_pane() {
+        let mut model = host();
+        crate::tabs::open(&mut model);
+        let surface = crate::tabs::surface_of(&model.tabs[1]).expect("second tab's surface");
+        crate::tabs::select(&mut model, 0);
+        model.notices.push(Notice {
+            title: "From the other tab".to_owned(),
+            detail: "detail".to_owned(),
+            source: Some(surface),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.active, 0);
+        let (x, y) = rt.find("notice-0").expect("the toast");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active, 1, "the click selects the originating tab");
+        assert!(rt.state.notices.is_empty(), "the toast is dismissed");
+    }
+
+    #[test]
+    fn closing_a_notice_does_not_reveal_its_pane() {
+        let mut model = host();
+        crate::tabs::open(&mut model);
+        let surface = crate::tabs::surface_of(&model.tabs[1]).expect("second tab's surface");
+        crate::tabs::select(&mut model, 0);
+        model.notices.push(Notice {
+            title: "From the other tab".to_owned(),
+            detail: "detail".to_owned(),
+            source: Some(surface),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("close").expect("the close button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active, 0, "dismissing is not a jump to the pane");
+        assert!(rt.state.notices.is_empty());
     }
 
     #[test]

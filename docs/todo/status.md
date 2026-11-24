@@ -284,8 +284,10 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       in-window toast on every OS. The system post uses Rune's path where it
       exists: Windows gets an AppUserModelID at startup, and on macOS Rune
       posts only from a bundled app (`just bundle`). Rune has no Linux backend,
-      so there the window toast is the only surface. A `notification_handling`
-      policy and click/reveal are not built.
+      so there the window toast is the only surface. Clicking a window toast
+      selects its originating tab and pane and dismisses it. A
+      `notification_handling` policy and system-notification clicks are not
+      built.
 
 ## Outside this repository
 

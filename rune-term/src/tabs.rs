@@ -373,6 +373,29 @@ pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
         .position(|tab| contains(&tab.root, surface))
 }
 
+/// Select the tab and pane that owns `surface`, for a notification click.
+pub fn focus_surface(model: &mut Model, surface: SurfaceId, tx: &mut rune::Tx) -> bool {
+    let Some(index) = tab_of_surface(model, surface) else {
+        return false;
+    };
+    let mut leaf = None;
+    walk(&model.tabs[index].root, &mut |one| {
+        if one.surface == surface {
+            leaf = Some(one.id);
+        }
+    });
+    let Some(id) = leaf else {
+        return false;
+    };
+    if index != model.active {
+        select(model, index);
+    }
+    model.tabs[model.active].focused = id;
+    show_active(model);
+    reveal(model, tx);
+    true
+}
+
 /// OSC title lands on the tab that owns the shell.
 pub fn set_title(model: &mut Model, surface: SurfaceId, title: String) {
     for tab in &mut model.tabs {

@@ -37,6 +37,7 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
         model.notices.push(crate::chrome::Notice {
             title: notice_title,
             detail: notice_detail,
+            source: Some(surface),
         });
     }
 
