@@ -88,6 +88,7 @@ pub fn init() -> Model {
             group: None,
             window: None,
             fit: None,
+            status: None,
         }],
         tab_groups: Vec::new(),
         active: 0,

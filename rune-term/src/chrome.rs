@@ -94,6 +94,19 @@ pub struct TabGroup {
     pub lost: bool,
 }
 
+/// What a program reported for a tab's status line, ready for the strip to draw.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabStatus {
+    /// Short text under the tab's title.
+    pub subtitle: String,
+    /// Icon or label for the activity indicator.
+    pub indicator: String,
+    /// Colour of the indicator, when the program named one.
+    pub color: Option<u32>,
+    /// Longer text kept for a tooltip or a status list.
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
     pub title: String,
@@ -107,6 +120,8 @@ pub struct Tab {
     /// The tree a window resize scales, and the tree it made last. A root that
     /// is not the one it made was split or dragged since, and is the new basis.
     pub fit: Option<(Node, Node)>,
+    /// The last status this tab's shell reported, if any.
+    pub status: Option<TabStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -528,6 +543,20 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
             crate::tabs::focus_active(model, tx);
         })
         .child(text("×").color(theme::linear(p.muted)));
+    if let Some(status) = &model.tabs[index].status {
+        let dot = status
+            .color
+            .map(theme::linear)
+            .or(hue)
+            .unwrap_or_else(|| theme::linear(p.accent));
+        tab = tab.child(
+            el().key(format!("tab-activity-{index}"))
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(dot)
+                .help(status.indicator.clone()),
+        );
+    }
     tab.child(label).child(close)
 }
 
@@ -1064,6 +1093,20 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.name_prompt.is_none());
         assert!(rt.state.muxes.is_empty(), "cancel starts nothing");
+    }
+
+    #[test]
+    fn a_tab_with_a_status_draws_its_activity_dot() {
+        let mut model = host();
+        model.tabs[0].status = Some(TabStatus {
+            subtitle: "working".to_owned(),
+            indicator: "working".to_owned(),
+            color: Some(0x00_FF_00),
+            detail: String::new(),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tab-activity-0").is_some(), "the dot is drawn");
     }
 
     #[test]

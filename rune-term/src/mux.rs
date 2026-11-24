@@ -850,6 +850,7 @@ fn sync_tabs(model: &mut Model, index: usize) {
                         group: Some(group),
                         window: Some(window.id),
                         fit: None,
+                        status: None,
                     },
                 );
             }

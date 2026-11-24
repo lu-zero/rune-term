@@ -51,6 +51,7 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         group: None,
         window: None,
         fit: None,
+        status: None,
     });
     model.active = model.tabs.len() - 1;
     let surface = delegate::open_host(model, mark, 0, 0, Some(&profile));
@@ -90,6 +91,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         group: None,
         window: None,
         fit: None,
+        status: None,
     });
     model.active = model.tabs.len() - 1;
     model.terminal.show(surface);
@@ -666,6 +668,12 @@ mod tests {
         assert_ne!(shown(&model), s0);
         show_active(&mut model);
         assert_eq!(shown(&model), s0);
+    }
+
+    #[test]
+    fn a_tab_starts_without_a_status() {
+        let model = model::init();
+        assert_eq!(model.tabs[0].status, None);
     }
 
     #[test]
