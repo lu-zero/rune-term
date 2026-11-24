@@ -139,7 +139,7 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 /// Logged, and shown in the window until closed.
 fn notify(model: &mut Model, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
-    model.notice = Some(crate::chrome::Notice { title, detail });
+    model.notices.push(crate::chrome::Notice { title, detail });
 }
 
 pub(crate) fn attach_queued(model: &mut Model) {
@@ -2523,10 +2523,10 @@ mod tests {
         };
         open_session(&mut model, &target, Session::New);
         assert!(
-            until(&mut model, |model| model.notice.is_some()),
+            until(&mut model, |model| !model.notices.is_empty()),
             "no notice"
         );
-        let notice = model.notice.as_ref().unwrap();
+        let notice = &model.notices[0];
         assert!(
             notice.detail.contains("Could not resolve hostname"),
             "{notice:?}"

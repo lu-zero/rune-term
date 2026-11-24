@@ -31,8 +31,8 @@ pub struct Model {
     pub(crate) menu_link: Option<HoverLink>,
     /// The name prompt for a new session or a saved one, while it is open.
     pub(crate) name_prompt: Option<crate::mux::NamePrompt>,
-    /// What went wrong opening or keeping a session, until it is closed.
-    pub(crate) notice: Option<crate::chrome::Notice>,
+    /// Notices shown in the window until closed: session errors and pane notifications.
+    pub(crate) notices: Vec<crate::chrome::Notice>,
     pub(crate) closing: Option<crate::closing::Closing>,
     /// An unsafe paste waiting for confirmation: the pane's effect mark and the text.
     pub(crate) pending_paste: Option<(u32, String)>,
@@ -102,7 +102,7 @@ pub fn init() -> Model {
         pending_link_open: None,
         menu_link: None,
         name_prompt: None,
-        notice: None,
+        notices: Vec::new(),
         closing: None,
         pending_paste: None,
         notifications: HashMap::new(),

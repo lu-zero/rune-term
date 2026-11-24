@@ -145,13 +145,19 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         confirm_paste(text, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some(notice) = &model.notice {
+    if !model.notices.is_empty() {
         let k = crate::settings_ui::kit(p);
-        let toast = Toast::new("notice", notice.title.as_str())
-            .description(notice.detail.as_str())
-            .on_close(|model: &mut Model| model.notice = None)
-            .build(&k);
-        root = root.child(ToastRegion::new().toast(toast).build(&k));
+        let mut region = ToastRegion::new();
+        for (i, notice) in model.notices.iter().enumerate() {
+            let toast = Toast::new(format!("notice-{i}"), notice.title.as_str())
+                .description(notice.detail.as_str())
+                .on_close(move |model: &mut Model| {
+                    model.notices.remove(i);
+                })
+                .build(&k);
+            region = region.toast(toast);
+        }
+        root = root.child(region.build(&k));
     }
     root
 }
@@ -1052,18 +1058,39 @@ mod tests {
     #[test]
     fn a_notice_shows_until_its_close_button() {
         let mut model = host();
-        model.notice = Some(Notice {
+        model.notices.push(Notice {
             title: "Lost tmux on thalia".to_owned(),
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert!(rt.find("notice").is_some(), "the notice is drawn");
+        assert!(rt.find("notice-0").is_some(), "the notice is drawn");
         let (x, y) = rt.find("close").expect("the close button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.notice.is_none());
+        assert!(rt.state.notices.is_empty());
+    }
+
+    #[test]
+    fn several_notices_show_together_and_close_by_their_own_button() {
+        let mut model = host();
+        for title in ["First", "Second"] {
+            model.notices.push(Notice {
+                title: title.to_owned(),
+                detail: "detail".to_owned(),
+            });
+        }
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("notice-0").is_some());
+        assert!(rt.find("notice-1").is_some());
+        let (x, y) = rt.find("close").expect("the first close button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.notices.len(), 1);
+        assert_eq!(rt.state.notices[0].title, "Second");
     }
 
     #[test]

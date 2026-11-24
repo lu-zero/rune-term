@@ -280,10 +280,12 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,
       term-vt forwards it as `Action::Notification`, and the app posts it
       through `rune-notify` with the surface id and tab title as user info.
-      The title and body are kept on the originating pane. Windows gets an
-      AppUserModelID at startup; on macOS Rune posts only from a bundled app
-      (`just bundle`); Rune has no Linux backend, so no toast posts there.
-      A `notification_handling` policy and click/reveal are not built.
+      The title and body are kept on the originating pane and shown as an
+      in-window toast on every OS. The system post uses Rune's path where it
+      exists: Windows gets an AppUserModelID at startup, and on macOS Rune
+      posts only from a bundled app (`just bundle`). Rune has no Linux backend,
+      so there the window toast is the only surface. A `notification_handling`
+      policy and click/reveal are not built.
 
 ## Outside this repository
 

@@ -789,6 +789,9 @@ mod tests {
             model.notifications.get(&surface),
             Some(&(String::new(), "done".into()))
         );
+        assert_eq!(model.notices.len(), 1);
+        assert_eq!(model.notices[0].title, "done");
+        assert!(model.notices[0].detail.is_empty());
 
         model
             .terminal
@@ -805,6 +808,9 @@ mod tests {
             model.notifications.get(&surface),
             Some(&("Build".into(), "the body".into()))
         );
+        assert_eq!(model.notices.len(), 2);
+        assert_eq!(model.notices[1].title, "Build");
+        assert_eq!(model.notices[1].detail, "the body");
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Desktop notifications from pane output, posted through Rune's notify path.
+//! Notifications from pane output: a window toast on every platform, plus a
+//! system post where Rune can make one.
 
 use rune_notify::Notification;
 use term_vt::SurfaceId;
@@ -23,6 +24,17 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
     model
         .notifications
         .insert(surface, (title.clone(), body.clone()));
+
+    // A bare OSC 9 has no title: the body is the toast's title, as WezTerm does.
+    let (notice_title, notice_detail) = if title.is_empty() {
+        (body.clone(), String::new())
+    } else {
+        (title.clone(), body.clone())
+    };
+    model.notices.push(crate::chrome::Notice {
+        title: notice_title,
+        detail: notice_detail,
+    });
 
     let notification = Notification::new(format!("rune-term/{surface}"), &title)
         .body(&body)
