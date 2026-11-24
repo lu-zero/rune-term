@@ -38,7 +38,10 @@ The public-item documentation sweep is recorded in
       `distribute`, and the divider costs one cell. A click on a leaf moves
       focus. Injecting into one leaf does not dirty the other. The compositor
       keeps a grid per pane on screen and draws each leaf's surface in its own
-      rect. Search, hover, preedit, and images stay on the focused pane.
+      rect. The focused leaf of a split is framed in the theme's active border,
+      and switching local panes resets the tab title to the new pane's and
+      clears the old pane's status subtitle. Search, hover, preedit, and images
+      stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the
       user left, so each split keeps its proportion; a session's windows get

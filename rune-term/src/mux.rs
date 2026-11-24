@@ -829,6 +829,11 @@ fn sync_tabs(model: &mut Model, index: usize) {
         match tab_of(model, group, window.id) {
             Some(at) => {
                 let tab = &mut model.tabs[at];
+                if tab.window != Some(window.id) {
+                    // A different tmux window is a different shell's status.
+                    tab.status = None;
+                }
+                tab.window = Some(window.id);
                 tab.root = root;
                 tab.title = window.name.clone();
                 tab.focused = focused;

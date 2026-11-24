@@ -128,6 +128,20 @@ pub fn focus_leaf(model: &mut Model, id: LeafId, tx: &mut Tx) -> bool {
     };
     if let Some(surface) = surface.filter(|sid| *sid != 0) {
         model.terminal.show(surface);
+        if moved && model.tabs[active].group.is_none() {
+            // A local pane's title and status belong to its shell, not the tab:
+            // a different pane starts with its own title and no stale status.
+            let tab = &mut model.tabs[active];
+            tab.status = None;
+            if let Some(title) = model
+                .terminal
+                .get(surface)
+                .map(|host| host.title.clone())
+                .filter(|title| !title.is_empty())
+            {
+                tab.title = title;
+            }
+        }
     }
     tx.focus(format!("pane-{mark}"), false);
     moved
@@ -296,10 +310,9 @@ fn leaf_el(leaf: &Leaf, model: &Model, scale: f32, cell: (f32, f32)) -> El {
     if hover_active {
         pane = pane.cursor(rune::Cursor::Pointer);
     }
-    let focused = model
-        .tabs
-        .get(model.active)
-        .is_some_and(|tab| tab.focused == id);
+    let tab = model.tabs.get(model.active);
+    let focused = tab.is_some_and(|tab| tab.focused == id);
+    let split = tab.is_some_and(|tab| matches!(tab.root, crate::chrome::Node::Split { .. }));
     let cursor_cell = if focused {
         model.terminal.cursor_cell()
     } else {
@@ -331,6 +344,17 @@ fn leaf_el(leaf: &Leaf, model: &Model, scale: f32, cell: (f32, f32)) -> El {
         {
             pane = pane.child(link_address(&link, cell_px, scale, &model.palette));
         }
+    }
+    if focused && split {
+        pane = pane.child(
+            rune::el()
+                .key(format!("pane-focus-{mark}"))
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .border(1.0, crate::theme::linear(model.palette.active_border))
+                .a11y_hidden(),
+        );
     }
     row()
         .w(span(leaf.cols, cell.0, scale))
@@ -777,6 +801,55 @@ mod tests {
             .unwrap()
             .frame_flag
             .load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_focused_split_pane_draws_a_frame() {
+        let mut model = host();
+        assert!(split_focused(&mut model, Axis::Horizontal));
+        let focused = model.tabs[0].focused;
+        let mark = leaves(&model.tabs[0].root)
+            .into_iter()
+            .find(|leaf| leaf.id == focused)
+            .expect("focused leaf")
+            .mark;
+        let mut rt = rune::Runtime::new(
+            model,
+            crate::chrome::view,
+            (800.0, 500.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.find(&format!("pane-focus-{mark}")).is_some(),
+            "only the focused split pane is framed"
+        );
+    }
+
+    #[test]
+    fn switching_local_panes_resets_the_title_and_subtitle() {
+        let mut model = host();
+        assert!(split_focused(&mut model, Axis::Horizontal));
+        let old = model.tabs[0].focused;
+        let other = leaves(&model.tabs[0].root)
+            .into_iter()
+            .find(|leaf| leaf.id != old)
+            .expect("the other pane");
+        let other_id = other.id;
+        let other_surface = other.surface;
+        model.tabs[0].title = "old title".to_owned();
+        model.tabs[0].status = Some(crate::chrome::TabStatus {
+            subtitle: "old status".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
+        model.terminal.get_mut(other_surface).unwrap().title = "new title".to_owned();
+
+        assert!(focus_leaf(&mut model, other_id, &mut rune::Tx::default()));
+        assert_eq!(
+            model.tabs[0].status, None,
+            "the old pane's status is dropped"
+        );
+        assert_eq!(model.tabs[0].title, "new title");
     }
 
     #[test]
