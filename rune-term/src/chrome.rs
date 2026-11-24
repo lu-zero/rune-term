@@ -435,11 +435,25 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
     if model.tabs.is_empty() {
         return strip.child(new_tab_button(tab_h, p));
     }
-    let pitch = TAB_W + STRIP_GAP;
     let blocks = crate::tabs::blocks(&model.tabs);
+    let shown = blocks
+        .iter()
+        .map(|block| {
+            let collapsed = block_group(model, block).is_some_and(|group| group.collapsed);
+            if collapsed {
+                usize::from(block.contains(&model.active))
+            } else {
+                block.len()
+            }
+        })
+        .sum();
+    let limit = tab_limit(cx, shown);
+    let pitches: Vec<f32> = (0..model.tabs.len())
+        .map(|index| tab_width(model, index, limit) + STRIP_GAP)
+        .collect();
     let widths: Rc<[f32]> = blocks
         .iter()
-        .map(|block| block_width(model, block, pitch, cx))
+        .map(|block| block_width(model, block, &pitches[block.clone()], cx))
         .collect();
     let drag = model.strip_drag.as_ref();
     let moved = drag
@@ -461,14 +475,15 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             let label = group_label(group, block.len(), tab_h, p).on_drag(on_block.clone());
             strip = strip.child(follow(label, block_dx, block_dragged));
         }
-        let inside: Rc<[f32]> = vec![pitch; block.len()].into();
+        let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
         for index in block.clone() {
             let active = index == model.active;
             if group.is_some_and(|group| group.collapsed) && !active {
                 continue;
             }
             let at_in = index - block.start;
-            let tab = tab_el(model, index, tab_h, p);
+            let pitch = pitches[index];
+            let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
             let tab = match tab_group {
                 // A collapsed group shows one tab, which has nowhere to go.
                 Some(id) if group.is_some_and(|group| group.collapsed) => {
@@ -496,7 +511,7 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
     strip.child(new_tab_button(tab_h, p))
 }
 
-fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
+fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> El {
     let tab_group = model.tabs[index].group;
     let active = index == model.active;
     let hue = tab_group
@@ -512,7 +527,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
     let mut tab = row()
         .key(format!("tab-{index}"))
         .h(tab_h)
-        .w(TAB_W)
+        .w(tab_w)
         .pl(TAB_PAD_X)
         .pr(4.0)
         .gap(6.0)
@@ -606,13 +621,40 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
     tab.child(lines).child(close)
 }
 
+/// The widest a tab may get: a few rows' worth of the strip, as iTerm2 does.
+/// Tabs that still overflow at the minimum width allow four rows instead of three.
+fn tab_limit(cx: &Cx<Model>, count: usize) -> f32 {
+    let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
+    let share = holder / count.max(1) as f32;
+    let rows = if count as f32 * (TAB_W + STRIP_GAP) > holder {
+        4.0
+    } else {
+        3.0
+    };
+    (share * rows - STRIP_GAP).clamp(TAB_W, 360.0)
+}
+
+/// A tab with a status may use the extra width, up to [`tab_limit`].
+fn tab_width(model: &Model, index: usize, limit: f32) -> f32 {
+    if model.config.settings.tab_style == crate::settings::TabStyle::Detailed
+        && model.tabs[index]
+            .status
+            .as_ref()
+            .is_some_and(|status| !status.subtitle.is_empty())
+    {
+        limit
+    } else {
+        TAB_W
+    }
+}
+
 /// Points a block takes in the strip, its trailing gap included.
-fn block_width(model: &Model, block: &Range<usize>, pitch: f32, cx: &mut Cx<Model>) -> f32 {
+fn block_width(model: &Model, block: &Range<usize>, pitches: &[f32], cx: &mut Cx<Model>) -> f32 {
     let Some(group) = model.tabs[block.start]
         .group
         .and_then(|id| group_of(model, id))
     else {
-        return pitch;
+        return pitches.iter().sum();
     };
     let label = cx
         .layout_size(&format!("tab-group-{}", group.label))
@@ -622,7 +664,7 @@ fn block_width(model: &Model, block: &Range<usize>, pitch: f32, cx: &mut Cx<Mode
     } else {
         block.len()
     };
-    label + shown as f32 * pitch
+    label + pitches.iter().take(shown).sum::<f32>()
 }
 
 /// How far item `me` of the drag's lane slides: the dragged one with the pointer, the ones
@@ -848,6 +890,12 @@ pub(crate) fn hover_overlay(p: &Palette) -> Color {
 
 fn group_of(model: &Model, id: TabGroupId) -> Option<&TabGroup> {
     model.tab_groups.iter().find(|g| g.id == id)
+}
+
+fn block_group<'a>(model: &'a Model, block: &Range<usize>) -> Option<&'a TabGroup> {
+    model.tabs[block.start]
+        .group
+        .and_then(|id| group_of(model, id))
 }
 
 fn tab_caption(model: &Model, index: usize) -> String {
@@ -1157,6 +1205,34 @@ mod tests {
         let (tx, ty) = rt.find("tab-label-0").expect("the title");
         assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
         assert_eq!(x, tx, "both lines share the tab's text column");
+    }
+
+    #[test]
+    fn a_tab_with_a_status_is_allowed_to_grow_wider() {
+        let mut model = host();
+        model.tabs[0].status = Some(TabStatus {
+            subtitle: "working on a long task".to_owned(),
+            ..TabStatus::default()
+        });
+        crate::tabs::open(&mut model);
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let width = |rt: &Runtime<Model>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .expect(key)
+                .rect[2]
+        };
+        let busy = width(&rt, "tab-0");
+        let quiet = width(&rt, "tab-1");
+        assert!(busy > TAB_W, "status tab grew: {busy}");
+        assert!(busy <= 360.0, "status tab respects the cap: {busy}");
+        assert_eq!(quiet, TAB_W, "a quiet tab stays narrow");
+
+        rt.update(|model, _| model.config.settings.tab_style = crate::settings::TabStyle::Compact);
+        rt.frame(1.0);
+        assert_eq!(width(&rt, "tab-0"), TAB_W, "compact never grows");
     }
 
     #[test]
