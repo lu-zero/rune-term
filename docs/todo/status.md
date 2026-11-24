@@ -274,11 +274,12 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       output-matching Set Tab Status triggers cover programs that do not emit
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
-      action. The strip already shows a subtitle and activity dot from a
-      status held on the tab, and the detail is the subtitle's tooltip, but
-      no parser feeds those fields yet and the window-wide list is not built.
-      `anomalyco/rune#1173` is fixed upstream (#1944), and our fork now
-      carries it, so a menu-bar list can be built.
+      action. The strip shows a subtitle, activity dot and detail tooltip from
+      the tab's status. OSC 7501 reports already feed it (OpenCode writes
+      those), with a prompt dropping working/blocked status and a reset
+      clearing all of it. OSC 21337 still needs a rio-vt parser, and the
+      window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
+      (#1944), and our fork now carries it, so a menu-bar list can be built.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
       `OSC 777;notify;title;body` arrive as pane output, so they work through
       multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,

@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use rune::{Tx, Waker};
-use term_vt::{Action, ClipboardType, RenderState, SurfaceDelegate, SurfaceDesc, SurfaceId};
+use term_vt::{
+    Action, ClipboardType, ProgramState, ProgramStatus, ProgramStatusEvent, RenderState,
+    SurfaceDelegate, SurfaceDesc, SurfaceId,
+};
 
 use crate::chrome::PANE_MARK;
 use crate::model::Model;
@@ -707,7 +710,62 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             true
         }
         Action::Notification { title, body } => crate::notify::post(model, id, title, body),
-        Action::ProgramStatus(_) | Action::CommandFinished { .. } => false,
+        Action::ProgramStatus(event) => match event {
+            ProgramStatusEvent::Report(report) => {
+                if report.id.is_some() {
+                    return false; // nested records are not the tab's status
+                }
+                let status = if report.state == ProgramState::Clear {
+                    None
+                } else {
+                    Some(tab_status(&report))
+                };
+                crate::tabs::set_status(model, id, status)
+            }
+            // A new prompt drops what was still running; done and error stay until reset.
+            ProgramStatusEvent::PromptStart => {
+                let keep = crate::tabs::tab_of_surface(model, id)
+                    .and_then(|index| model.tabs.get(index))
+                    .and_then(|tab| tab.status.as_ref())
+                    .is_some_and(|status| matches!(status.indicator.as_str(), "done" | "error"));
+                if keep {
+                    false
+                } else {
+                    crate::tabs::set_status(model, id, None)
+                }
+            }
+            ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
+        },
+        Action::CommandFinished { .. } => false,
+    }
+}
+
+/// Map a root OSC 7501 report to what the tab strip draws.
+fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
+    let (indicator, color) = match report.state {
+        ProgramState::Idle => ("idle", 0x00_D7_5F),
+        ProgramState::Working => ("working", 0xFF_95_00),
+        ProgramState::Done => ("done", 0x00_D7_5F),
+        ProgramState::Blocked => ("blocked", 0x5F_87_FF),
+        ProgramState::Error => ("error", 0xFF_3B_30),
+        ProgramState::Clear => ("", 0),
+    };
+    let subtitle = report
+        .msg
+        .clone()
+        .or_else(|| report.title.clone())
+        .or_else(|| report.app.clone())
+        .unwrap_or_else(|| indicator.to_owned());
+    let detail = report
+        .title
+        .clone()
+        .or_else(|| report.app.clone())
+        .unwrap_or_default();
+    crate::chrome::TabStatus {
+        subtitle,
+        indicator: indicator.to_owned(),
+        color: Some(color),
+        detail,
     }
 }
 
@@ -808,6 +866,62 @@ mod tests {
         assert_eq!(model.notices.len(), 2);
         assert_eq!(model.notices[1].title, "Build");
         assert_eq!(model.notices[1].detail, "the body");
+    }
+
+    #[test]
+    fn program_status_drives_the_tab_status_and_lifecycle_clears_it() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        let report = |state| ProgramStatus {
+            state,
+            kind: None,
+            app: Some("opencode".to_owned()),
+            msg: Some("reading files".to_owned()),
+            title: None,
+            progress: None,
+            id: None,
+        };
+        let send = |model: &mut Model, event| {
+            model
+                .shared
+                .delegate()
+                .action(surface, Action::ProgramStatus(event));
+            poll(model, 0.0, &mut Tx::default())
+        };
+
+        assert!(send(
+            &mut model,
+            ProgramStatusEvent::Report(report(ProgramState::Working)),
+        ));
+        let status = model.tabs[0].status.as_ref().expect("working status");
+        assert_eq!(status.subtitle, "reading files");
+        assert_eq!(status.indicator, "working");
+        assert_eq!(status.color, Some(0xFF_95_00));
+        assert_eq!(status.detail, "opencode");
+
+        assert!(send(&mut model, ProgramStatusEvent::PromptStart));
+        assert!(
+            model.tabs[0].status.is_none(),
+            "a prompt drops working status"
+        );
+
+        assert!(send(
+            &mut model,
+            ProgramStatusEvent::Report(report(ProgramState::Done)),
+        ));
+        assert!(!send(&mut model, ProgramStatusEvent::PromptStart));
+        assert_eq!(
+            model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
+            Some("done"),
+            "done survives a new prompt"
+        );
+
+        assert!(send(&mut model, ProgramStatusEvent::Reset));
+        assert!(
+            model.tabs[0].status.is_none(),
+            "a reset clears every status"
+        );
     }
 
     #[test]

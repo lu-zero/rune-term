@@ -6,7 +6,7 @@ use std::ops::Range;
 use rune::Tx;
 use term_vt::SurfaceId;
 
-use crate::chrome::{Leaf, LeafId, Node, Tab, TabGroupId};
+use crate::chrome::{Leaf, LeafId, Node, Tab, TabGroupId, TabStatus};
 use crate::closing::{self, Close};
 use crate::delegate;
 use crate::model::Model;
@@ -395,6 +395,18 @@ pub fn focus_surface(model: &mut Model, surface: SurfaceId, tx: &mut rune::Tx) -
     model.tabs[model.active].focused = id;
     show_active(model);
     reveal(model, tx);
+    true
+}
+
+/// Set or clear the status shown by the tab that owns `surface`.
+pub fn set_status(model: &mut Model, surface: SurfaceId, status: Option<TabStatus>) -> bool {
+    let Some(index) = tab_of_surface(model, surface) else {
+        return false;
+    };
+    if model.tabs[index].status == status {
+        return false;
+    }
+    model.tabs[index].status = status;
     true
 }
 
