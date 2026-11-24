@@ -64,12 +64,12 @@ fn chrome_and_a_solid_slot() {
     }
     let center = at(&pixels, width, width / 2, height / 2);
     let top = at(&pixels, width, width - 8, 8);
-    // First row only, under the 28px tab. "hi" is the first two cells.
+    // First row only, under the 44px tab. "hi" is the first two cells.
     // The cursor sits on the next row.
     let (pitch_x, pitch_y) = rune_term::cell_points();
     let cell_w = pitch_x.round() as u32;
     let cell_h = pitch_y.round() as u32;
-    let ink = count_lighter(&pixels, width, slot_bytes, 0, cell_w * 2, 28, 28 + cell_h);
+    let ink = count_lighter(&pixels, width, slot_bytes, 0, cell_w * 2, 44, 44 + cell_h);
     assert!(
         tab > 1_000 && slot > 10_000,
         "tab {tab} slot {slot} top {top:?} center {center:?} ({})",

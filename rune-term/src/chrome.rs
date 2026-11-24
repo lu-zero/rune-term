@@ -19,7 +19,7 @@ pub const LEAF: LeafId = LeafId(1);
 pub use crate::split::{Leaf, LeafId, Node};
 
 /// The window titlebar height, and the strip that lives in it.
-pub const TITLEBAR_H: f32 = 38.0;
+pub const TITLEBAR_H: f32 = 54.0;
 /// One hit target. A short title and a long one use this same box.
 const TAB_W: f32 = 132.0;
 /// Between the strip's items.
@@ -523,17 +523,39 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
         tab = tab.fill(wash(hue)).border(1.0, hue);
     }
     let caption = tab_caption(model, index);
-    let label = text(caption.clone())
+    let title = text(caption.clone())
         .key(format!("tab-label-{index}"))
-        .grow(1.0)
         .min_w(0.0)
         .color(color)
         .truncate()
         .help_when_truncated(caption);
+    let mut lines = col()
+        .key(format!("tab-lines-{index}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(title);
+    if let Some(status) = model.tabs[index]
+        .status
+        .as_ref()
+        .filter(|status| !status.subtitle.is_empty())
+    {
+        let subtitle = status.subtitle.clone();
+        let line = text(subtitle.clone())
+            .key(format!("tab-subtitle-{index}"))
+            .min_w(0.0)
+            .color(theme::linear(p.muted))
+            .truncate();
+        lines = lines.child(if status.detail.is_empty() {
+            line.help_when_truncated(subtitle)
+        } else {
+            line.help(status.detail.clone())
+        });
+    }
     let close = row()
         .key(format!("tab-close-{index}"))
-        .w(tab_h - 8.0)
-        .h(tab_h - 8.0)
+        .w(20.0)
+        .h(20.0)
         .center()
         .radius(TAB_RADIUS)
         .hover(hover_overlay(p))
@@ -557,7 +579,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
                 .help(status.indicator.clone()),
         );
     }
-    tab.child(label).child(close)
+    tab.child(lines).child(close)
 }
 
 /// Points a block takes in the strip, its trailing gap included.
@@ -1107,6 +1129,10 @@ mod tests {
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("tab-activity-0").is_some(), "the dot is drawn");
+        let (x, y) = rt.find("tab-subtitle-0").expect("the subtitle");
+        let (tx, ty) = rt.find("tab-label-0").expect("the title");
+        assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
+        assert_eq!(x, tx, "both lines share the tab's text column");
     }
 
     #[test]
