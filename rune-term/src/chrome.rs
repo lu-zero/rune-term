@@ -41,10 +41,12 @@ pub(crate) fn titlebar_height(detailed: bool) -> f32 {
         TITLEBAR_H
     }
 }
-/// Tab width limits, as iTerm2 uses them.
-const TAB_MIN: f32 = 100.0;
-const TAB_OPT: f32 = 130.0;
+/// Tab width limits. The minimum keeps a title readable; the strip scrolls past it.
+const TAB_MIN: f32 = 132.0;
+const TAB_OPT: f32 = 160.0;
 const TAB_MAX: f32 = 280.0;
+/// How far the tabs may extend past the holder before they narrow again: 2x.
+const TAB_SCROLL_LIMIT: f32 = 2.0;
 /// Room a tab needs for its close button, padding and gaps, plus one text column.
 const TAB_OVERHEAD: f32 = 44.0;
 const TAB_CHAR_W: f32 = 7.4;
@@ -652,7 +654,18 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
     if n as f32 * TAB_MIN <= available {
         return vec![TAB_MIN; n];
     }
-    vec![(available / n.max(1) as f32).max(TAB_MIN); n]
+    // Too many to fit at the minimum: keep the natural widths and scroll, but
+    // cap the strip at twice the holder so an extreme tab count stays usable.
+    let cap = (holder * TAB_SCROLL_LIMIT - gaps).max(0.0);
+    let sum: f32 = desired.iter().sum();
+    if sum <= cap {
+        return desired;
+    }
+    let scale = cap / sum;
+    desired
+        .into_iter()
+        .map(|width| (width * scale).max(TAB_MIN))
+        .collect()
 }
 
 /// Points a block takes in the strip, its trailing gap included.
@@ -1003,8 +1016,8 @@ mod tests {
         for index in 0..10 {
             let tab = rect(&rt, &format!("tab-{index}"));
             assert!(
-                (tab[2] - TAB_MIN).abs() < 0.5,
-                "tab {index} width {}",
+                tab[2] >= TAB_MIN - 0.5,
+                "tab {index} is too narrow to hit: {}",
                 tab[2]
             );
             assert!(
@@ -1244,6 +1257,36 @@ mod tests {
             width(&rt, "tab-0") < busy,
             "compact does not count the subtitle: {} vs {busy}",
             width(&rt, "tab-0")
+        );
+    }
+
+    #[test]
+    fn many_tabs_scroll_instead_of_shrinking_past_the_minimum() {
+        let mut model = host();
+        for _ in 0..12 {
+            crate::tabs::open(&mut model);
+        }
+        let mut rt = Runtime::new(model, view, (600.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let elements = rt.elements();
+        let widths: Vec<f32> = (0..13)
+            .map(|index| {
+                elements
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some(&format!("tab-{index}")))
+                    .expect("tab")
+                    .rect[2]
+            })
+            .collect();
+        assert!(
+            widths.iter().all(|w| *w >= TAB_MIN - 0.5),
+            "no tab shrinks below the minimum: {widths:?}"
+        );
+        let total: f32 = widths.iter().sum::<f32>() + STRIP_GAP * (widths.len() - 1) as f32;
+        assert!(
+            total > 600.0,
+            "the strip scrolls instead of squeezing: {total}"
         );
     }
 
