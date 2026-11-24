@@ -1371,6 +1371,7 @@ mod tests {
         assert!(rt.find("general-closing").is_some());
         assert!(rt.find("general-mouse").is_some());
         assert!(rt.find("general-notifications").is_some());
+        assert!(rt.find("general-tabs").is_some());
         let group = rt
             .elements()
             .into_iter()
@@ -1421,6 +1422,35 @@ mod tests {
             "a profile's own wins"
         );
         assert_eq!(config.on_close("missing"), OnClose::Detach);
+    }
+
+    #[test]
+    fn the_general_tab_saves_the_tab_style() {
+        let mut rt = runtime(model("tab-style"));
+        show_tab(&mut rt.state, Tab::General);
+        rt.frame(2.0);
+        rt.wheel(440.0, 280.0, -300.0);
+        rt.frame(0.0);
+        let group = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.role == "radiogroup" && el.label.as_deref() == Some("Tab style"))
+            .expect("tab style segment");
+        let segment = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("segment0") && el.path.starts_with(&group.path))
+            .expect("compact segment");
+        let x = segment.rect[0] + segment.rect[2] * 0.5;
+        let y = segment.rect[1] + segment.rect[3] * 0.5;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let written = ConfigFile::open(&rt.state.config.dir()).unwrap();
+        assert_eq!(
+            written.settings.tab_style,
+            crate::settings::TabStyle::Compact
+        );
     }
 
     #[test]

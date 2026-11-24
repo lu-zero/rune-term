@@ -19,7 +19,17 @@ pub const LEAF: LeafId = LeafId(1);
 pub use crate::split::{Leaf, LeafId, Node};
 
 /// The window titlebar height, and the strip that lives in it.
-pub const TITLEBAR_H: f32 = 54.0;
+pub const TITLEBAR_H: f32 = 38.0;
+/// The taller band a detailed tab needs for its subtitle.
+pub const TITLEBAR_DETAILED_H: f32 = 54.0;
+
+/// Titleband height for the terminal window's tab style.
+pub(crate) fn titlebar_height(style: crate::settings::TabStyle) -> f32 {
+    match style {
+        crate::settings::TabStyle::Compact => TITLEBAR_H,
+        crate::settings::TabStyle::Detailed => TITLEBAR_DETAILED_H,
+    }
+}
 /// One hit target. A short title and a long one use this same box.
 const TAB_W: f32 = 132.0;
 /// Between the strip's items.
@@ -133,6 +143,7 @@ pub struct Notice {
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
+    cx.titlebar_height(titlebar_height(model.config.settings.tab_style));
     let p = model.palette.as_ref();
     let tab = tab_strip(model, cx);
     let pane = chrome_view::area(model, cx);
@@ -535,22 +546,24 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette) -> El {
         .min_w(0.0)
         .gap(1.0)
         .child(title);
-    if let Some(status) = model.tabs[index]
-        .status
-        .as_ref()
-        .filter(|status| !status.subtitle.is_empty())
-    {
-        let subtitle = status.subtitle.clone();
-        let line = text(subtitle.clone())
-            .key(format!("tab-subtitle-{index}"))
-            .min_w(0.0)
-            .color(theme::linear(p.muted))
-            .truncate();
-        lines = lines.child(if status.detail.is_empty() {
-            line.help_when_truncated(subtitle)
-        } else {
-            line.help(status.detail.clone())
-        });
+    if model.config.settings.tab_style == crate::settings::TabStyle::Detailed {
+        if let Some(status) = model.tabs[index]
+            .status
+            .as_ref()
+            .filter(|status| !status.subtitle.is_empty())
+        {
+            let subtitle = status.subtitle.clone();
+            let line = text(subtitle.clone())
+                .key(format!("tab-subtitle-{index}"))
+                .min_w(0.0)
+                .color(theme::linear(p.muted))
+                .truncate();
+            lines = lines.child(if status.detail.is_empty() {
+                line.help_when_truncated(subtitle)
+            } else {
+                line.help(status.detail.clone())
+            });
+        }
     }
     let close = row()
         .key(format!("tab-close-{index}"))
@@ -1133,6 +1146,31 @@ mod tests {
         let (tx, ty) = rt.find("tab-label-0").expect("the title");
         assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
         assert_eq!(x, tx, "both lines share the tab's text column");
+    }
+
+    #[test]
+    fn a_compact_tab_keeps_the_thin_band_and_hides_the_subtitle() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Compact;
+        model.tabs[0].status = Some(TabStatus {
+            subtitle: "working".to_owned(),
+            indicator: "working".to_owned(),
+            color: Some(0xFF_95_00),
+            detail: String::new(),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("tab-subtitle-0").is_none(), "one line only");
+        let tab = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("tab-0"))
+            .expect("tab");
+        assert!(
+            (tab.rect[3] - tab_box_height(TITLEBAR_H)).abs() < 0.5,
+            "tab height {}",
+            tab.rect[3]
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use rune::{col, el, row, text, El, ScrollSpec};
 use rune_kit::{Kit, SegmentedControl, Switch};
 
 use super::SettingsModel;
-use crate::settings::{OnClose, Settings};
+use crate::settings::{OnClose, Settings, TabStyle};
 
 /// Build the General tab.
 pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
@@ -76,6 +76,21 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .build(kit)
         .key("system-notifications");
 
+    let at = match settings.tab_style {
+        TabStyle::Compact => 0,
+        TabStyle::Detailed => 1,
+    };
+    let tab_style = SegmentedControl::new(&["Compact", "Detailed"], Some(at))
+        .label("Tab style")
+        .width(Some(204.0))
+        .on_pick(|m: &mut SettingsModel, at, _tx| {
+            change(m, |settings| {
+                settings.tab_style = [TabStyle::Compact, TabStyle::Detailed][at]
+            });
+        })
+        .build(kit)
+        .key("tab-style");
+
     let body = col()
         .w_full()
         .grow(1.0)
@@ -137,6 +152,17 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 "Hint fallback glyphs",
                 "Turn off for a faster first render when your installed faces already look right.",
                 hint,
+            )],
+        ))
+        .child(section(
+            kit,
+            "general-tabs",
+            "Tabs",
+            vec![setting(
+                kit,
+                "Tab style",
+                "Detailed tabs are taller and show the status subtitle under the title.",
+                tab_style,
             )],
         ))
         .child(section(

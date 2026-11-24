@@ -50,9 +50,20 @@ impl Default for ConfigFile {
     }
 }
 
+/// How much room the tab strip takes above the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TabStyle {
+    /// One line per tab, as in a thin titlebar.
+    Compact,
+    /// Two lines, so a status subtitle fits under the title.
+    #[default]
+    Detailed,
+}
+
+/// App-wide settings from config.toml.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
-/// App-wide settings from config.toml.
 pub struct Settings {
     /// Profile used at startup.
     pub default_profile: String,
@@ -75,6 +86,8 @@ pub struct Settings {
     pub in_app_notifications: bool,
     /// Post OSC 9 and OSC 777 notifications to the system where Rune can.
     pub system_notifications: bool,
+    /// Whether tabs are one line or tall enough for a status subtitle.
+    pub tab_style: TabStyle,
 }
 
 impl Default for Settings {
@@ -90,6 +103,7 @@ impl Default for Settings {
             hint_fallback: true,
             in_app_notifications: true,
             system_notifications: true,
+            tab_style: TabStyle::Detailed,
         }
     }
 }

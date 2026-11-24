@@ -360,6 +360,11 @@ impl SurfaceDelegate for Delegate {
         self.shared.push(HostEvent::Close(surface));
     }
 
+    /// The tab strip draws program status, so answer the OSC 7501 support query.
+    fn handles_program_status(&self) -> bool {
+        true
+    }
+
     fn output(&self, surface: SurfaceId, bytes: &[u8]) {
         if let Some((input, pane)) = self
             .shared
@@ -598,6 +603,10 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model.shared.resize_links(&mut model.terminal);
     crate::mux::report(model);
     if crate::scrollback::refresh(model, now, tx) {
+        chrome = true;
+    }
+    if model.config.settings.tab_style != model.titlebar_style {
+        model.titlebar_style = model.config.settings.tab_style;
         chrome = true;
     }
     chrome
