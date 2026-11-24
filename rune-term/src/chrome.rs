@@ -41,8 +41,13 @@ pub(crate) fn titlebar_height(detailed: bool) -> f32 {
         TITLEBAR_H
     }
 }
-/// One hit target. A short title and a long one use this same box.
-const TAB_W: f32 = 132.0;
+/// Tab width limits, as iTerm2 uses them.
+const TAB_MIN: f32 = 100.0;
+const TAB_OPT: f32 = 130.0;
+const TAB_MAX: f32 = 280.0;
+/// Room a tab needs for its close button, padding and gaps, plus one text column.
+const TAB_OVERHEAD: f32 = 44.0;
+const TAB_CHAR_W: f32 = 7.4;
 /// Between the strip's items.
 const STRIP_GAP: f32 = 6.0;
 /// Travel before a press on the strip becomes a drag; less is a click.
@@ -436,21 +441,13 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         return strip.child(new_tab_button(tab_h, p));
     }
     let blocks = crate::tabs::blocks(&model.tabs);
-    let shown = blocks
-        .iter()
-        .map(|block| {
-            let collapsed = block_group(model, block).is_some_and(|group| group.collapsed);
-            if collapsed {
-                usize::from(block.contains(&model.active))
-            } else {
-                block.len()
-            }
-        })
-        .sum();
-    let limit = tab_limit(cx, shown);
-    let pitches: Vec<f32> = (0..model.tabs.len())
-        .map(|index| tab_width(model, index, limit) + STRIP_GAP)
-        .collect();
+    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
+    let widths_in_order = tab_widths(model, cx, &order);
+    let mut by_index = vec![TAB_MIN; model.tabs.len()];
+    for (slot, &index) in order.iter().enumerate() {
+        by_index[index] = widths_in_order[slot];
+    }
+    let pitches: Vec<f32> = by_index.into_iter().map(|w| w + STRIP_GAP).collect();
     let widths: Rc<[f32]> = blocks
         .iter()
         .map(|block| block_width(model, block, &pitches[block.clone()], cx))
@@ -621,31 +618,41 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
     tab.child(lines).child(close)
 }
 
-/// The widest a tab may get: a few rows' worth of the strip, as iTerm2 does.
-/// Tabs that still overflow at the minimum width allow four rows instead of three.
-fn tab_limit(cx: &Cx<Model>, count: usize) -> f32 {
-    let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let share = holder / count.max(1) as f32;
-    let rows = if count as f32 * (TAB_W + STRIP_GAP) > holder {
-        4.0
-    } else {
-        3.0
-    };
-    (share * rows - STRIP_GAP).clamp(TAB_W, 360.0)
-}
-
-/// A tab with a status may use the extra width, up to [`tab_limit`].
-fn tab_width(model: &Model, index: usize, limit: f32) -> f32 {
-    if model.config.settings.tab_style == crate::settings::TabStyle::Detailed
-        && model.tabs[index]
+/// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
+fn tab_desired(model: &Model, index: usize) -> f32 {
+    let title = tab_caption(model, index).chars().count();
+    let subtitle = if model.config.settings.tab_style == crate::settings::TabStyle::Detailed {
+        model.tabs[index]
             .status
             .as_ref()
-            .is_some_and(|status| !status.subtitle.is_empty())
-    {
-        limit
+            .map_or(0, |status| status.subtitle.chars().count())
     } else {
-        TAB_W
+        0
+    };
+    (title.max(subtitle) as f32 * TAB_CHAR_W + TAB_OVERHEAD).clamp(TAB_MIN, TAB_MAX)
+}
+
+/// iTerm2's fit chain: use each tab's desired width if they all fit, otherwise
+/// a uniform optimum, then the minimum, then an equal share of a narrower strip.
+fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
+    let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
+    let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
+    let available = (holder - gaps).max(0.0);
+    let desired: Vec<f32> = indices
+        .iter()
+        .map(|&index| tab_desired(model, index))
+        .collect();
+    if desired.iter().sum::<f32>() <= available {
+        return desired;
     }
+    let n = indices.len();
+    if n as f32 * TAB_OPT <= available {
+        return vec![TAB_OPT; n];
+    }
+    if n as f32 * TAB_MIN <= available {
+        return vec![TAB_MIN; n];
+    }
+    vec![(available / n.max(1) as f32).max(TAB_MIN); n]
 }
 
 /// Points a block takes in the strip, its trailing gap included.
@@ -892,12 +899,6 @@ fn group_of(model: &Model, id: TabGroupId) -> Option<&TabGroup> {
     model.tab_groups.iter().find(|g| g.id == id)
 }
 
-fn block_group<'a>(model: &'a Model, block: &Range<usize>) -> Option<&'a TabGroup> {
-    model.tabs[block.start]
-        .group
-        .and_then(|id| group_of(model, id))
-}
-
 fn tab_caption(model: &Model, index: usize) -> String {
     let Some(tab) = model.tabs.get(index) else {
         return "rune-term".to_string();
@@ -1001,7 +1002,11 @@ mod tests {
         rt.frame(0.0);
         for index in 0..10 {
             let tab = rect(&rt, &format!("tab-{index}"));
-            assert!((tab[2] - TAB_W).abs() < 0.5, "tab {index} width {}", tab[2]);
+            assert!(
+                (tab[2] - TAB_MIN).abs() < 0.5,
+                "tab {index} width {}",
+                tab[2]
+            );
             assert!(
                 (tab[3] - tab_h()).abs() < 0.5,
                 "tab {index} height {}",
@@ -1121,7 +1126,7 @@ mod tests {
         let [a, b, c] = order(&rt)[..] else {
             panic!("three tabs")
         };
-        drag(&mut rt, "tab-0", (TAB_W + STRIP_GAP) * 1.2);
+        drag(&mut rt, "tab-0", (TAB_MIN + STRIP_GAP) * 1.2);
         assert_eq!(order(&rt), [b, a, c]);
         assert_eq!(rt.state.active, 2, "the selected tab stays selected");
         let (x, y) = rt.find("tab-0").unwrap();
@@ -1152,7 +1157,7 @@ mod tests {
         let [a, b, c] = order(&rt)[..] else {
             panic!("three tabs")
         };
-        let pitch = TAB_W + STRIP_GAP;
+        let pitch = TAB_MIN + STRIP_GAP;
         drag(&mut rt, "tab-2", -pitch * 4.0);
         assert_eq!(
             order(&rt),
@@ -1226,13 +1231,20 @@ mod tests {
         };
         let busy = width(&rt, "tab-0");
         let quiet = width(&rt, "tab-1");
-        assert!(busy > TAB_W, "status tab grew: {busy}");
-        assert!(busy <= 360.0, "status tab respects the cap: {busy}");
-        assert_eq!(quiet, TAB_W, "a quiet tab stays narrow");
+        assert!(
+            busy > quiet,
+            "the subtitle asks for more width: {busy} vs {quiet}"
+        );
+        assert!(busy <= TAB_MAX, "status tab respects the cap: {busy}");
+        assert!(quiet >= TAB_MIN, "a quiet tab never goes below the minimum");
 
         rt.update(|model, _| model.config.settings.tab_style = crate::settings::TabStyle::Compact);
         rt.frame(1.0);
-        assert_eq!(width(&rt, "tab-0"), TAB_W, "compact never grows");
+        assert!(
+            width(&rt, "tab-0") < busy,
+            "compact does not count the subtitle: {} vs {busy}",
+            width(&rt, "tab-0")
+        );
     }
 
     #[test]
