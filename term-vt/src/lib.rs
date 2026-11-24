@@ -143,6 +143,13 @@ pub enum Action {
     },
     /// OSC bell.
     RingBell,
+    /// OSC 9 or OSC 777 desktop notification, with the title and body.
+    Notification {
+        /// Notification title, empty for a bare OSC 9 body.
+        title: String,
+        /// Notification body.
+        body: String,
+    },
     /// The cursor's blink mode changed.
     CursorBlinkingChange,
     /// OSC 9;4 progress (ConEmu numbering): 0 remove, 1 set, 2 error,
@@ -334,6 +341,10 @@ impl Listener {
             }
             RioEvent::Bell(_) => {
                 self.delegate.action(self.surface_id, Action::RingBell);
+            }
+            RioEvent::DesktopNotification { title, body } => {
+                self.delegate
+                    .action(self.surface_id, Action::Notification { title, body });
             }
             RioEvent::CursorBlinkingChange | RioEvent::CursorBlinkingChangeOnRoute(_) => {
                 self.delegate

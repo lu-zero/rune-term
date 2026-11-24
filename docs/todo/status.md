@@ -275,13 +275,14 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
       action. `anomalyco/rune#1173` still blocks a menu-bar list.
-- [ ] **26. Desktop notifications.** WezTerm turns `OSC 9; message` (iTerm2's
-      notification) and `OSC 777;notify;title;body` (the rxvt extension) into
-      system toasts, with `notification_handling` choosing when they fire and
-      a `toast_notification` event to forward them. They arrive as pane output,
-      so they work through multiplexed sessions too, including maki. Carry
-      both forms out through `SurfaceDelegate`, keep the title and body on the
-      originating tab, and route them to Rune's notification path.
+- [x] **26. Desktop notifications.** `OSC 9; message` and
+      `OSC 777;notify;title;body` arrive as pane output, so they work through
+      multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,
+      term-vt forwards it as `Action::Notification`, and the app posts it
+      through `rune-notify` with the surface id and tab title as user info.
+      The title and body are kept on the originating pane. Windows gets an
+      AppUserModelID at startup; on macOS Rune posts only from a bundled app.
+      A `notification_handling` policy and click/reveal are not built.
 
 ## Outside this repository
 

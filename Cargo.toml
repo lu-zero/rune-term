@@ -57,6 +57,7 @@ term-vt = { path = "term-vt", default-features = false }
 
 rune = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 rune-kit = { git = "https://github.com/anomalyco/rune", branch = "dev", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 teletypewriter = { git = "https://github.com/raphamorim/rio", branch = "main" }
 rio-graphics = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
 rio-vt = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
@@ -96,6 +97,7 @@ winnow-args-spec = "0.6.4"
 [patch."https://github.com/anomalyco/rune"]
 rune = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
 rune-kit = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
+rune-notify = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
 
 [patch."https://github.com/raphamorim/rio"]
 teletypewriter = { git = "https://github.com/lu-zero/rio", branch = "for-rune-term" }

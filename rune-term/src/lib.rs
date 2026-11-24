@@ -21,6 +21,7 @@ mod ipc;
 pub mod metrics;
 mod model;
 mod mux;
+mod notify;
 mod pane_input;
 mod resize;
 mod scheme;

@@ -706,6 +706,10 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             host.progress = next;
             true
         }
+        Action::Notification { title, body } => {
+            crate::notify::post(model, id, title, body);
+            false
+        }
         Action::ProgramStatus(_) | Action::CommandFinished { .. } => false,
     }
 }
@@ -760,6 +764,46 @@ mod tests {
         assert_eq!(
             *CLIPBOARD_DROP.lock().expect("clipboard drop"),
             Some((ClipboardType::Clipboard, 5))
+        );
+    }
+
+    #[test]
+    fn osc9_and_777_post_notifications_for_the_owning_tab() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        crate::notify::take_posted();
+
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]9;done\x07");
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            crate::notify::take_posted(),
+            Some((String::new(), "done".into(), "rune-term".into()))
+        );
+        assert_eq!(
+            model.notifications.get(&surface),
+            Some(&(String::new(), "done".into()))
+        );
+
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]777;notify;Build;the body\x07");
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            crate::notify::take_posted(),
+            Some(("Build".into(), "the body".into(), "rune-term".into()))
+        );
+        assert_eq!(
+            model.notifications.get(&surface),
+            Some(&("Build".into(), "the body".into()))
         );
     }
 

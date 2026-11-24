@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::AppHandle;
@@ -35,6 +36,8 @@ pub struct Model {
     pub(crate) closing: Option<crate::closing::Closing>,
     /// An unsafe paste waiting for confirmation: the pane's effect mark and the text.
     pub(crate) pending_paste: Option<(u32, String)>,
+    /// The last notification each pane sent, keyed by surface, so it stays with its tab.
+    pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
     /// A drop just ended on the strip. Rune runs the press its release also makes after it.
     pub(crate) strip_dropped: bool,
@@ -102,6 +105,7 @@ pub fn init() -> Model {
         notice: None,
         closing: None,
         pending_paste: None,
+        notifications: HashMap::new(),
         strip_drag: None,
         strip_dropped: false,
         settings: None,

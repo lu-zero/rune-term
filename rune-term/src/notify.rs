@@ -1,0 +1,37 @@
+//! Desktop notifications from pane output, posted through Rune's notify path.
+
+use rune_notify::Notification;
+use term_vt::SurfaceId;
+
+use crate::model::Model;
+
+#[cfg(all(test, not(feature = "pty")))]
+static POSTED: std::sync::Mutex<Option<(String, String, String)>> = std::sync::Mutex::new(None);
+
+/// The title, body and originating tab of the last notification posted in tests.
+#[cfg(all(test, not(feature = "pty")))]
+pub(crate) fn take_posted() -> Option<(String, String, String)> {
+    POSTED.lock().expect("posted").take()
+}
+
+/// Keep a notification with its pane and post it to the system.
+pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: String) {
+    let tab_title = crate::tabs::tab_of_surface(model, surface)
+        .and_then(|index| model.tabs.get(index))
+        .map(|tab| tab.title.clone())
+        .unwrap_or_default();
+    model
+        .notifications
+        .insert(surface, (title.clone(), body.clone()));
+
+    let notification = Notification::new(format!("rune-term/{surface}"), &title)
+        .body(&body)
+        .info("surface", surface.to_string())
+        .info("tab", tab_title.clone());
+
+    #[cfg(all(test, not(feature = "pty")))]
+    {
+        *POSTED.lock().expect("posted") = Some((title, body, tab_title));
+    }
+    rune_notify::post(&notification);
+}

@@ -21,6 +21,7 @@ term-control.workspace = true
 term-mux.workspace = true
 term-roam.workspace = true
 rune.workspace = true
+rune-notify.workspace = true
 font-picker.workspace = true
 rune-kit.workspace = true
 term-vt.workspace = true

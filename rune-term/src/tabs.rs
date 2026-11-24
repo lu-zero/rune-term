@@ -365,6 +365,14 @@ pub fn surface_of(tab: &Tab) -> Option<SurfaceId> {
     focused_surface(tab).filter(|id| *id != 0)
 }
 
+/// The tab holding a surface, for events that name a shell rather than a tab.
+pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
+    model
+        .tabs
+        .iter()
+        .position(|tab| contains(&tab.root, surface))
+}
+
 /// OSC title lands on the tab that owns the shell.
 pub fn set_title(model: &mut Model, surface: SurfaceId, title: String) {
     for tab in &mut model.tabs {
