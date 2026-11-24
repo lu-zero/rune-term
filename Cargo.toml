@@ -95,9 +95,9 @@ winnow-args-markdown = "0.6.4"
 winnow-args-spec = "0.6.4"
 
 [patch."https://github.com/anomalyco/rune"]
-rune = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
-rune-kit = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
-rune-notify = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
+rune = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
+rune-kit = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
+rune-notify = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
 
 [patch."https://github.com/raphamorim/rio"]
 teletypewriter = { git = "https://github.com/lu-zero/rio", branch = "for-rune-term" }
@@ -108,7 +108,7 @@ corcovado = { git = "https://github.com/lu-zero/rio", branch = "for-rune-term" }
 # The crates Rune vendors, which an app that builds Rune patches as Rune does. Its workspace
 # excludes them, but cargo finds every package in a git checkout.
 [patch.crates-io]
-accesskit_macos = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
-accesskit_windows = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
-parley_engine = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
-winit = { git = "https://github.com/lu-zero/rune", branch = "physical-key-text" }
+accesskit_macos = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
+accesskit_windows = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
+parley_engine = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }
+winit = { git = "https://github.com/lu-zero/rune", branch = "rune-term-input" }

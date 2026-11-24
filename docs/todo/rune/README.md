@@ -8,15 +8,15 @@ linked. Nothing here is committed to Rune from this tree.
 
 - [#250](https://github.com/anomalyco/rune/issues/250): `PhysicalInput::Key`
   should carry the platform text and the modifiers it consumed. The fork has
-  it as `13cd5229` and `e6cd73e9`.
+  it as `f27b5264` and `73d6b8db` on branch `rune-term-input`.
 - [#1169](https://github.com/anomalyco/rune/issues/1169): Option as Alt should
-  name the key, left, right or both. The fork has it as `2f925ff5`.
+  name the key, left, right or both. The fork has it as `a3cfa698`.
 - [#1173](https://github.com/anomalyco/rune/issues/1173): menu bar submenus,
   and an action that knows which item fired, so the Session menu can list
   sessions. Closed on 2026-11-24 by
   [#1944](https://github.com/anomalyco/rune/pull/1944) (`acd383bda`):
-  `MenuItem::submenu` and `MenuItem::with_action` are on dev. Our fork is
-  based on dev of 2026-11-18, so it does not have them yet.
+  `MenuItem::submenu` and `MenuItem::with_action` are on dev, and our rebased
+  fork has them.
 - [#393](https://github.com/anomalyco/rune/issues/393): modifier changes while
   the pointer is still. Closed as completed on 2026-11-24: `App::on_modifiers`
   and `WindowSpec::on_modifiers`
@@ -28,7 +28,8 @@ linked. Nothing here is committed to Rune from this tree.
 
 - [#106](https://github.com/anomalyco/rune/issues/106): `El::on_focus_change`,
   so a pane sees focus that Rune moves. Not ours. The fork's `3265158e` (a
-  text field that runs on blur) is related and has not been offered there.
+  text field that runs on blur, now `0b316b20`) is related and has not been
+  offered there.
 
 ## Drafted, not sent
 
@@ -37,5 +38,7 @@ linked. Nothing here is committed to Rune from this tree.
 
 ## On the fork
 
-rune-term builds against `lu-zero/rune` branch `physical-key-text`: Rune `dev`
-and the four commits above.
+rune-term builds against `lu-zero/rune` branch `rune-term-input`: current Rune
+`dev` at `8810cc13` and four commits. The old `physical-key-text` branch is
+left as it was; rebasing it onto today's dev conflicted with Rune's input and
+window refactors, so the features were reimplemented on a fresh branch.
