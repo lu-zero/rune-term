@@ -1259,7 +1259,7 @@ pub(crate) fn ask_running(model: &Model, close: Close) {
                 String::from_utf8_lossy(&out.stdout)
                     .lines()
                     .map(str::trim)
-                    .filter(|name| !name.is_empty() && !is_shell(name))
+                    .filter(|name| !name.is_empty() && !crate::closing::is_shell(name))
                     .map(str::to_owned)
                     .collect()
             })
@@ -1269,14 +1269,6 @@ pub(crate) fn ask_running(model: &Model, close: Close) {
 }
 
 const CURRENT: &str = "#{pane_current_command}";
-
-/// A pane whose command is one of these is at its prompt, or close enough.
-fn is_shell(name: &str) -> bool {
-    const SHELLS: [&str; 12] = [
-        "bash", "zsh", "sh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh",
-    ];
-    SHELLS.contains(&name.trim_start_matches('-'))
-}
 
 /// The session keeps running in tmux. Every tab of it goes from here.
 pub(crate) fn detach(model: &mut Model, index: usize, tx: &mut Tx) {

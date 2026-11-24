@@ -29,6 +29,14 @@ pub(crate) enum Close {
     },
 }
 
+/// A pane whose command is one of these is at its prompt, or close enough.
+pub(crate) fn is_shell(name: &str) -> bool {
+    const SHELLS: [&str; 12] = [
+        "bash", "zsh", "sh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh",
+    ];
+    SHELLS.contains(&name.trim_start_matches('-'))
+}
+
 /// A close waiting on the user, and the programs it would end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Closing {
