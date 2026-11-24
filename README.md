@@ -48,6 +48,7 @@ This project provides a [justfile](https://github.com/casey/just) to automate in
 | --- | --- |
 | `just install` | Builds and installs `rune-term`, `rune-term-keeper` and `rune-term-ctl` into `~/.local/bin`. |
 | `just agent-install` | Installs `rune-term-agent` into `~/.local/bin` for roaming sessions. |
+| `just bundle` | Builds a macOS `rune-term.app` with an identifier, so Rune can post system notifications. |
 | `just install-shell-integration DIR` | Installs the bash and zsh prompt-mark files into `DIR`. |
 
 Set `hint_fallback = false` under `[settings]` in `config.toml` to skip

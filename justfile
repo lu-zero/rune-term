@@ -127,6 +127,18 @@ install:
     install -d "$HOME/.local/bin"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$HOME/.local/bin/"
 
+# A macOS app bundle with an identifier, so Rune can post system notifications.
+bundle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
+    app=target/release/rune-term.app
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS"
+    cp assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
+    install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$app/Contents/MacOS/"
+    echo "$app"
+
 # The prompt marks as files to source, for every shell.
 install-shell-integration dir: (install-shell-integration-bash dir) (install-shell-integration-zsh dir)
 
