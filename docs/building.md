@@ -33,6 +33,10 @@ cargo test -p rune-term --test grid_pipeline
 cargo test -p rune-term --no-default-features --test headless
 ```
 
+`just test-notify` is a headless exercise of OSC 9 and OSC 777 notifications:
+it writes a snapshot to `$TMPDIR/rune-term-notify.png`. Set `IN_APP=false` or
+`SYSTEM=false` to turn either surface off, and `SNAP` to move the PNG.
+
 The tmux and rmux tests run their own servers on private sockets, and skip
 when the program is not installed.
 

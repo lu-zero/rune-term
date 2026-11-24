@@ -35,6 +35,10 @@ test-headless:
 
 test: test-lib
 
+# Headless snapshot of the OSC notification toasts.
+test-notify:
+    ./scripts/notify.sh
+
 # Pre-commit gate: formatting, clippy (no warnings), and lib tests.
 check-all: fmt-check clippy test-lib
 
