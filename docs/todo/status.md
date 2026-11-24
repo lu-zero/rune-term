@@ -274,7 +274,8 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       output-matching Set Tab Status triggers cover programs that do not emit
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
-      action. `anomalyco/rune#1173` still blocks a menu-bar list.
+      action. `anomalyco/rune#1173` is fixed upstream (#1944), but our fork
+      predates it, so a menu-bar list still waits for a rebase.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
       `OSC 777;notify;title;body` arrive as pane output, so they work through
       multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,
@@ -305,10 +306,11 @@ takes any 30.x.
       `consumed_mods` on `lu-zero/rune` branch `physical-key-text`.
 - [x] **Option keys.** `El::ime_option_as_alt` takes left, right or both
       on the same branch; upstream's takes a bool. Asked in anomalyco/rune#1169.
-- [ ] **Menu bar submenus.** A Rune `MenuItem` has no submenu, and its action
-      is a plain function that does not learn the item's id, so the Session
-      menu cannot list the sessions to attach; the pane's menu does. Asked
-      upstream as anomalyco/rune#1173.
+- [ ] **Menu bar submenus.** Upstream closed anomalyco/rune#1173 in #1944
+      (`acd383bda`): `MenuItem::submenu` and `MenuItem::with_action` are on
+      dev, so the Session menu can list the sessions to attach. Our Rune fork
+      is based on dev of 2026-11-18 and does not have them yet; a rebase is
+      needed before this can be built.
 - [x] **Wakeup order and focus reports.** Upstream: the host clears its
       flag before `RenderState::update` (#2053), and `Surface::set_focus`
       reports focus (#2051).

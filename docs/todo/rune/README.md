@@ -13,11 +13,16 @@ linked. Nothing here is committed to Rune from this tree.
   name the key, left, right or both. The fork has it as `2f925ff5`.
 - [#1173](https://github.com/anomalyco/rune/issues/1173): menu bar submenus,
   and an action that knows which item fired, so the Session menu can list
-  sessions.
+  sessions. Closed on 2026-11-24 by
+  [#1944](https://github.com/anomalyco/rune/pull/1944) (`acd383bda`):
+  `MenuItem::submenu` and `MenuItem::with_action` are on dev. Our fork is
+  based on dev of 2026-11-18, so it does not have them yet.
 - [#393](https://github.com/anomalyco/rune/issues/393): modifier changes while
-  the pointer is still. `App::on_modifiers`
-  ([#240](https://github.com/anomalyco/rune/pull/240)), merged two days
-  before the issue was filed, is what it asks for; the issue is still open.
+  the pointer is still. Closed as completed on 2026-11-24: `App::on_modifiers`
+  and `WindowSpec::on_modifiers`
+  ([#240](https://github.com/anomalyco/rune/pull/240)) already report held
+  changes while stationary, and rebuilding the view with `.cursor(...)`
+  re-applies the cursor without pointer movement.
 
 ## Following
 
