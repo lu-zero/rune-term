@@ -71,6 +71,10 @@ pub struct Settings {
     pub report_right_click: bool,
     /// Autohint fallback glyphs; turn off for a faster first render when installed faces look right.
     pub hint_fallback: bool,
+    /// Show OSC 9 and OSC 777 notifications as toasts in the window.
+    pub in_app_notifications: bool,
+    /// Post OSC 9 and OSC 777 notifications to the system where Rune can.
+    pub system_notifications: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +88,8 @@ impl Default for Settings {
             on_close: OnClose::Kill,
             report_right_click: false,
             hint_fallback: true,
+            in_app_notifications: true,
+            system_notifications: true,
         }
     }
 }

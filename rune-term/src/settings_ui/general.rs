@@ -55,6 +55,27 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .build(kit)
         .key("hint-fallback");
 
+    let in_app = Switch::new(settings.in_app_notifications)
+        .label("Show notifications in the window")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| {
+                settings.in_app_notifications = !settings.in_app_notifications
+            });
+        })
+        .build(kit)
+        .key("in-app-notifications");
+    let system = Switch::new(settings.system_notifications)
+        .label("Post notifications to the system")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| {
+                settings.system_notifications = !settings.system_notifications
+            });
+        })
+        .build(kit)
+        .key("system-notifications");
+
     let body = col()
         .w_full()
         .grow(1.0)
@@ -72,7 +93,7 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 .gap(2.0)
                 .child(text("General").font(kit.ty.ui_medium).color(kit.c.text_base))
                 .child(
-                    text("How the terminal closes tabs and handles input.")
+                    text("How the terminal closes tabs, handles input and shows notifications.")
                         .font(kit.ty.caption())
                         .color(kit.c.text_muted),
                 ),
@@ -117,6 +138,25 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 "Turn off for a faster first render when your installed faces already look right.",
                 hint,
             )],
+        ))
+        .child(section(
+            kit,
+            "general-notifications",
+            "Notifications",
+            vec![
+                setting(
+                    kit,
+                    "Show notifications in the window",
+                    "Display OSC 9 and OSC 777 messages as toasts here, on every platform.",
+                    in_app,
+                ),
+                setting(
+                    kit,
+                    "Post notifications to the system",
+                    "Where Rune supports it: macOS from a bundle and Windows with an identity.",
+                    system,
+                ),
+            ],
         ));
     super::with_actions(None, Vec::new(), body)
 }

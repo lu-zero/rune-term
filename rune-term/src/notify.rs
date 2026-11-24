@@ -16,7 +16,8 @@ pub(crate) fn take_posted() -> Option<(String, String, String)> {
 }
 
 /// Keep a notification with its pane and post it to the system.
-pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: String) {
+/// Returns whether a window toast was added, so `poll` can commit the view.
+pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: String) -> bool {
     let tab_title = crate::tabs::tab_of_surface(model, surface)
         .and_then(|index| model.tabs.get(index))
         .map(|tab| tab.title.clone())
@@ -31,11 +32,17 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
     } else {
         (title.clone(), body.clone())
     };
-    model.notices.push(crate::chrome::Notice {
-        title: notice_title,
-        detail: notice_detail,
-    });
+    let shown = model.config.settings.in_app_notifications;
+    if shown {
+        model.notices.push(crate::chrome::Notice {
+            title: notice_title,
+            detail: notice_detail,
+        });
+    }
 
+    if !model.config.settings.system_notifications {
+        return shown;
+    }
     let notification = Notification::new(format!("rune-term/{surface}"), &title)
         .body(&body)
         .info("surface", surface.to_string())
@@ -46,4 +53,5 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
         *POSTED.lock().expect("posted") = Some((title, body, tab_title));
     }
     rune_notify::post(&notification);
+    shown
 }

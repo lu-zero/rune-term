@@ -1370,6 +1370,7 @@ mod tests {
         assert!(rt.find("general-header").is_some());
         assert!(rt.find("general-closing").is_some());
         assert!(rt.find("general-mouse").is_some());
+        assert!(rt.find("general-notifications").is_some());
         let group = rt
             .elements()
             .into_iter()
@@ -1397,9 +1398,15 @@ mod tests {
         press(&mut rt, "confirm-close");
         press(&mut rt, "segment1");
         press(&mut rt, "report-right-click");
+        rt.wheel(440.0, 280.0, -300.0);
+        rt.frame(0.0);
+        press(&mut rt, "in-app-notifications");
+        press(&mut rt, "system-notifications");
         let written = ConfigFile::open(&rt.state.config.dir()).unwrap();
         assert!(!written.settings.confirm_close);
         assert!(written.settings.report_right_click);
+        assert!(!written.settings.in_app_notifications);
+        assert!(!written.settings.system_notifications);
         assert_eq!(written.settings.on_close, OnClose::Detach);
         assert_eq!(
             written.on_close("Default"),

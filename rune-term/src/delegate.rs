@@ -706,10 +706,7 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             host.progress = next;
             true
         }
-        Action::Notification { title, body } => {
-            crate::notify::post(model, id, title, body);
-            false
-        }
+        Action::Notification { title, body } => crate::notify::post(model, id, title, body),
         Action::ProgramStatus(_) | Action::CommandFinished { .. } => false,
     }
 }
@@ -780,7 +777,7 @@ mod tests {
             .unwrap()
             .surface
             .inject_output(b"\x1b]9;done\x07");
-        poll(&mut model, 0.0, &mut Tx::default());
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
         assert_eq!(
             crate::notify::take_posted(),
             Some((String::new(), "done".into(), "rune-term".into()))
@@ -799,7 +796,7 @@ mod tests {
             .unwrap()
             .surface
             .inject_output(b"\x1b]777;notify;Build;the body\x07");
-        poll(&mut model, 0.0, &mut Tx::default());
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
         assert_eq!(
             crate::notify::take_posted(),
             Some(("Build".into(), "the body".into(), "rune-term".into()))
@@ -811,6 +808,34 @@ mod tests {
         assert_eq!(model.notices.len(), 2);
         assert_eq!(model.notices[1].title, "Build");
         assert_eq!(model.notices[1].detail, "the body");
+    }
+
+    #[test]
+    fn notification_settings_gate_both_surfaces() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        model.config.settings.in_app_notifications = false;
+        model.config.settings.system_notifications = false;
+        crate::notify::take_posted();
+
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]9;quiet\x07");
+        assert!(
+            !poll(&mut model, 0.0, &mut Tx::default()),
+            "no chrome changed"
+        );
+        assert!(model.notices.is_empty(), "no window toast");
+        assert!(crate::notify::take_posted().is_none(), "no system post");
+        let surface = model.terminal.primary().unwrap().surface.id();
+        assert_eq!(
+            model.notifications.get(&surface),
+            Some(&(String::new(), "quiet".into())),
+            "the pane still keeps what it sent"
+        );
     }
 
     #[test]
