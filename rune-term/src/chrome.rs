@@ -23,11 +23,22 @@ pub const TITLEBAR_H: f32 = 38.0;
 /// The taller band a detailed tab needs for its subtitle.
 pub const TITLEBAR_DETAILED_H: f32 = 54.0;
 
-/// Titleband height for the terminal window's tab style.
-pub(crate) fn titlebar_height(style: crate::settings::TabStyle) -> f32 {
-    match style {
-        crate::settings::TabStyle::Compact => TITLEBAR_H,
-        crate::settings::TabStyle::Detailed => TITLEBAR_DETAILED_H,
+/// Whether the detailed tab band is in use: the setting allows it and a tab has a subtitle.
+pub(crate) fn wants_detailed(model: &Model) -> bool {
+    model.config.settings.tab_style == crate::settings::TabStyle::Detailed
+        && model.tabs.iter().any(|tab| {
+            tab.status
+                .as_ref()
+                .is_some_and(|status| !status.subtitle.is_empty())
+        })
+}
+
+/// Titleband height for the terminal window.
+pub(crate) fn titlebar_height(detailed: bool) -> f32 {
+    if detailed {
+        TITLEBAR_DETAILED_H
+    } else {
+        TITLEBAR_H
     }
 }
 /// One hit target. A short title and a long one use this same box.
@@ -143,7 +154,7 @@ pub struct Notice {
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    cx.titlebar_height(titlebar_height(model.config.settings.tab_style));
+    cx.titlebar_height(titlebar_height(wants_detailed(model)));
     let p = model.palette.as_ref();
     let tab = tab_strip(model, cx);
     let pane = chrome_view::area(model, cx);
@@ -1146,6 +1157,26 @@ mod tests {
         let (tx, ty) = rt.find("tab-label-0").expect("the title");
         assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
         assert_eq!(x, tx, "both lines share the tab's text column");
+    }
+
+    #[test]
+    fn the_detailed_band_is_wanted_only_while_a_tab_has_a_subtitle() {
+        use crate::settings::TabStyle;
+        let mut model = host();
+        assert!(!wants_detailed(&model), "a quiet window starts thin");
+        model.tabs[0].status = Some(TabStatus {
+            subtitle: "working".to_owned(),
+            ..TabStatus::default()
+        });
+        assert!(wants_detailed(&model));
+        model.config.settings.tab_style = TabStyle::Compact;
+        assert!(!wants_detailed(&model), "compact never grows");
+        model.config.settings.tab_style = TabStyle::Detailed;
+        model.tabs[0].status.as_mut().unwrap().subtitle.clear();
+        assert!(
+            !wants_detailed(&model),
+            "a status with no subtitle is one line"
+        );
     }
 
     #[test]

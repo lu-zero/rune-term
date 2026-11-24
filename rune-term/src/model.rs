@@ -38,8 +38,8 @@ pub struct Model {
     pub(crate) pending_paste: Option<(u32, String)>,
     /// The last notification each pane sent, keyed by surface, so it stays with its tab.
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
-    /// The tab style the window's titlebar was last set to.
-    pub(crate) titlebar_style: crate::settings::TabStyle,
+    /// The titlebar height the window was last set to.
+    pub(crate) titlebar_h: f32,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
     /// A drop just ended on the strip. Rune runs the press its release also makes after it.
     pub(crate) strip_dropped: bool,
@@ -69,7 +69,6 @@ pub fn init() -> Model {
     delegate::publish(&shared);
     let engine = Engine::new(shared.delegate());
     let config = ConfigFile::load();
-    let tab_style = config.settings.tab_style;
     let resolved = config.resolve();
     let font_size = resolved.font_size;
     let face = term_grid::Face::load(&resolved.font_family);
@@ -110,7 +109,7 @@ pub fn init() -> Model {
         closing: None,
         pending_paste: None,
         notifications: HashMap::new(),
-        titlebar_style: tab_style,
+        titlebar_h: crate::chrome::TITLEBAR_H,
         strip_drag: None,
         strip_dropped: false,
         settings: None,

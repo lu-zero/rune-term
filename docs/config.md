@@ -47,7 +47,7 @@ light = "Flexoki Light"
 - `hint_fallback`: default `true`. Autohint glyphs from fallback faces. Set `false` for a faster first render when the installed faces already look right; the profile's own face is always hinted.
 - `in_app_notifications`: default `true`. Show OSC 9 and OSC 777 notifications as toasts in the window, on every platform.
 - `system_notifications`: default `true`. Also post them to the system where Rune supports it (macOS from a bundle, Windows with an identity; not Linux).
-- `tab_style`: `"detailed"`, the default, or `"compact"`. Detailed tabs are taller and show a status subtitle under the title; compact tabs stay one line, as the settings window always does.
+- `tab_style`: `"detailed"`, the default, or `"compact"`. With `detailed`, the tab strip grows taller only while a tab has a status subtitle; otherwise it stays thin. `compact` never grows, and the settings window always stays thin.
 - `adaptive_theme`: two theme names. When both are non-empty and the profile has no theme, the desktop appearance picks `dark` or `light`. On macOS that is `AppleInterfaceStyle`. Elsewhere, and when the appearance cannot be read, `dark` is used. The pair is not watched while the app is running. Duplicating a theme clears the pair and pins the copy; so does choosing Dark or Light for a paired entry.
 
 `version` is required. Unknown keys are ignored.

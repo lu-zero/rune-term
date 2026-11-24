@@ -69,9 +69,7 @@ pub fn app() -> App<Model> {
                 tx.wake_after(std::time::Duration::ZERO);
             }
         })
-        .titlebar(Titlebar::new(chrome::titlebar_height(
-            crate::settings::ConfigFile::load().settings.tab_style,
-        )))
+        .titlebar(Titlebar::new(chrome::TITLEBAR_H))
 }
 
 fn spec() -> AppSpec<Model> {

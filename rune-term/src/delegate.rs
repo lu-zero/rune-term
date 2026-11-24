@@ -605,8 +605,12 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     if crate::scrollback::refresh(model, now, tx) {
         chrome = true;
     }
-    if model.config.settings.tab_style != model.titlebar_style {
-        model.titlebar_style = model.config.settings.tab_style;
+    // Rune reports a new titlebar height to `chrome_insets` from the next frame,
+    // so grow or shrink now and give the strip a second frame at the new band.
+    let wanted = crate::chrome::titlebar_height(crate::chrome::wants_detailed(model));
+    if wanted != model.titlebar_h {
+        model.titlebar_h = wanted;
+        tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
     chrome
