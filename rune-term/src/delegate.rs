@@ -652,6 +652,17 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
+    #[cfg(feature = "pty")]
+    {
+        let surfaces: Vec<SurfaceId> = model
+            .tabs
+            .iter()
+            .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
+            .collect();
+        for surface in surfaces {
+            model.shared.note_tab_text(surface, model);
+        }
+    }
     chrome
 }
 
