@@ -7,16 +7,16 @@ linked. Nothing here is committed to Rune from this tree.
 ## Sent
 
 - [#250](https://github.com/anomalyco/rune/issues/250): `PhysicalInput::Key`
-  should carry the platform text and the modifiers it consumed. The fork has
-  it as `f27b5264` and `73d6b8db` on branch `rune-term-input`.
-- [#1169](https://github.com/anomalyco/rune/issues/1169): Option as Alt should
-  name the key, left, right or both. The fork has it as `a3cfa698`.
+  carries the platform text and the modifiers it consumed. Closed upstream;
+  no patch needed.
+- [#1169](https://github.com/anomalyco/rune/issues/1169): Option as Alt names
+  the key. Closed upstream as `El::ime_option_as_alt_mode(OptionAsAlt)`;
+  no patch needed.
 - [#1173](https://github.com/anomalyco/rune/issues/1173): menu bar submenus,
   and an action that knows which item fired, so the Session menu can list
   sessions. Closed on 2026-11-24 by
   [#1944](https://github.com/anomalyco/rune/pull/1944) (`acd383bda`):
-  `MenuItem::submenu` and `MenuItem::with_action` are on dev, and our rebased
-  fork has them.
+  `MenuItem::submenu` and `MenuItem::with_action` are on dev; no patch needed.
 - [#393](https://github.com/anomalyco/rune/issues/393): modifier changes while
   the pointer is still. Closed as completed on 2026-11-24: `App::on_modifiers`
   and `WindowSpec::on_modifiers`
@@ -28,8 +28,8 @@ linked. Nothing here is committed to Rune from this tree.
 
 - [#106](https://github.com/anomalyco/rune/issues/106): `El::on_focus_change`,
   so a pane sees focus that Rune moves. Not ours. The fork's `3265158e` (a
-  text field that runs on blur, now `0b316b20`) is related and has not been
-  offered there.
+  text field that runs on blur, still on `rune-term-kit`) is related and
+  has not been offered there.
 
 ## Drafted, not sent
 
@@ -38,7 +38,8 @@ linked. Nothing here is committed to Rune from this tree.
 
 ## On the fork
 
-rune-term builds against `lu-zero/rune` branch `rune-term-input`: current Rune
-`dev` at `8810cc13` and four commits. The old `physical-key-text` branch is
-left as it was; rebasing it onto today's dev conflicted with Rune's input and
-window refactors, so the features were reimplemented on a fresh branch.
+Since 2026-11-25 Rune's dev supplies the input, IME and menu features. The
+pin is `lu-zero/rune` branch `rune-term-kit`: current Rune `dev` at
+`0cb24bbe` plus one commit adding `Select::fill`, `Select::menu_width` and
+`TextInput::on_blur`, which rune-term still uses. The earlier
+`physical-key-text` and `rune-term-input` branches are left as they were.

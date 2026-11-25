@@ -103,8 +103,7 @@ The public-item documentation sweep is recorded in
       a program, what closing a session tab does, and whether a right-click
       reaches a program using the mouse; by default it opens the pane's menu,
       as in iTerm2. A profile picks which Option keys are Alt on macOS (left,
-      right or both), as iTerm2's do; one Option key is a Rune change on
-      `physical-key-text`. The editor shows Name, Author, and Source, then
+      right or both), as iTerm2's do; Rune now provides the per-key setting. The editor shows Name, Author, and Source, then
       Basic beside UI, then ANSI, Cube, and Gray. Those rows stack as the
       window narrows, and the cube flows by group. ANSI is the normal row,
       then the bright row. The cube and the gray ramp are the xterm indexes
@@ -306,15 +305,15 @@ What Rune still needs is [`rune/`](./rune/README.md).
 
 Until these land upstream, `[patch]` builds against forks: Rune and the crates
 it vendors (winit, parley_engine, the AccessKit adapters) from `lu-zero/rune`
-branch `rune-term-input`, rebased on Rune `dev` at `8810cc13` (2026-11-24),
-and Rio's `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` from
+branch `rune-term-kit`, based on Rune `dev` at `0cb24bbe` (2026-11-25) with
+only the rune-kit additions, and Rio's `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` from
 `lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune itself
 takes any 30.x.
 
-- [x] **4. Rune paired text.** `PhysicalInput::Key` carries `text` and
-      `consumed_mods` on `lu-zero/rune` branch `rune-term-input`.
-- [x] **Option keys.** `El::ime_option_as_alt` takes left, right or both
-      on the same branch; upstream's takes a bool. Asked in anomalyco/rune#1169.
+- [x] **4. Rune paired text.** Upstream closed anomalyco/rune#250:
+      `PhysicalInput::Key` carries `text` and `consumed_mods`.
+- [x] **Option keys.** Upstream closed anomalyco/rune#1169:
+      `El::ime_option_as_alt_mode` takes `OptionAsAlt::Left` or `Right`.
 - [ ] **Menu bar submenus.** Upstream closed anomalyco/rune#1173 in #1944
       (`acd383bda`): `MenuItem::submenu` and `MenuItem::with_action` are on
       dev, so the Session menu can list the sessions to attach. Our Rune fork

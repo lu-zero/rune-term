@@ -26,7 +26,7 @@ pub fn mount_caret(
             .w(rect.w)
             .h(rect.h)
             .ime_cursor()
-            .ime_option_as_alt(option_as_alt),
+            .ime_option_as_alt_mode(option_as_alt),
     )
 }
 
