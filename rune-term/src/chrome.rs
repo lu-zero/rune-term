@@ -520,8 +520,6 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .map(|group| group_color(group, p));
     let color = if active {
         text_color(p)
-    } else if let Some(hue) = hue {
-        hue
     } else {
         theme::linear(p.muted)
     };
@@ -623,7 +621,6 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
                 .get(&surface)
                 .and_then(|status| status.color)
                 .map(theme::linear)
-                .or(hue)
                 .unwrap_or_else(|| theme::linear(p.accent));
             let current = model.tabs[index].mru == Some(surface);
             let size = if current { 8.0 } else { 6.0 };
