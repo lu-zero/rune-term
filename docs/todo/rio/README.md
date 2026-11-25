@@ -72,7 +72,10 @@ rune-term builds against `lu-zero/rio` branch `for-rune-term`, rebased on
 `b13db0193c`. Only two of its non-merge
 changes are still needed: `d7f496b2b9` (prompt rows on resize) and `993a7cb3`
 (PTY size after resizes settle), both in `rio-vt` and described in
-[`reflow.md`](./reflow.md). Neither has an upstream issue or PR. The rest is
+[`reflow.md`](./reflow.md). Both are drafted upstream as
+[#2132](https://github.com/raphamorim/rio/pull/2132) (prompt layout) and
+[#2133](https://github.com/raphamorim/rio/pull/2133) (resize debounce),
+against open issue #1707. The rest is
 obsolete: librio's key
 encoding moved to `term-input`, `update_rearm` landed as #2053 and lives in
 `term-vt`, #2084 made the empty-input patch unnecessary, and #2121 carried the

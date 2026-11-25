@@ -331,8 +331,8 @@ itself takes any 30.x.
       (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`).
 - [~] **3. Reflow.** `lu-zero/rio` branch `for-rune-term`: Rio main at
       `d2400983` plus our prompt (`d7f496b2b9`) and resize (`993a7cb3`)
-      commits, the only rio-vt fixes still needed; neither has an upstream
-      issue or PR. A multi-line bash
+      commits, the only rio-vt fixes still needed. Both are drafted upstream
+      as #2132 and #2133, against #1707. A multi-line bash
       prompt survives a width change only with OSC 133 marks, from
       `rune-term shell-integration bash` or `zsh`. `preserve_scrollback` is
       still false on macOS in the plan.
