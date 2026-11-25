@@ -298,13 +298,14 @@ fn cmd_quit(socket: Option<&std::path::Path>) -> Result<(), String> {
         .map(|p| p.to_path_buf())
         .or_else(term_control::default_socket_path)
         .ok_or("no control socket path available")?;
-    let response = term_control::transport::round_trip(&socket, &term_control::Request::Quit)
-        .map_err(|err| err.to_string())?;
-    match response {
-        term_control::Response::Quit => Ok(()),
-        term_control::Response::Error { message, .. } => Err(message),
-        response => Err(format!("unexpected response: {response:?}")),
-    }
+    let failed = match term_control::transport::round_trip(&socket, &term_control::Request::Quit) {
+        Ok(term_control::Response::Quit) => return Ok(()),
+        Ok(term_control::Response::Error { message, .. }) => message,
+        Ok(response) => format!("unexpected response: {response:?}"),
+        Err(err) => err.to_string(),
+    };
+    term_control::write_quit_request(Some(&socket))
+        .map_err(|write| format!("cannot quit: {failed}; marker: {write}"))
 }
 
 fn cmd_handover(socket: Option<&std::path::Path>) -> Result<(), String> {

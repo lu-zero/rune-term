@@ -31,7 +31,7 @@ test-grid:
     cargo test -p rune-term --test grid_pipeline
 
 test-headless:
-    cargo test -p rune-term --no-default-features --features font-bundled --test headless
+    RUNE_TERM_DISABLE_IPC=1 cargo test -p rune-term --no-default-features --features font-bundled --test headless
 
 test: test-lib
 
@@ -56,18 +56,7 @@ rerun:
         mkdir -p "$keepers"
         touch "$keepers/handover.on"
     fi
-    if ! ./target/release/rune-term-ctl quit >/dev/null 2>&1; then
-        for _ in 1 2 3; do
-            if osascript \
-                -e 'tell application "System Events" to set frontmost of process "rune-term" to true' \
-                -e 'tell application "System Events" to keystroke "q" using command down' \
-                -e 'delay 1' \
-                -e 'tell application "System Events" to key code 36' >/dev/null 2>&1; then
-                break
-            fi
-            sleep 1
-        done
-    fi
+    ./target/release/rune-term-ctl quit >/dev/null 2>&1 || true
     for _ in $(seq 1 50); do
         pgrep -f 'target/release/rune-term$' >/dev/null || break
         sleep 0.1
@@ -94,7 +83,7 @@ shots:
         if [ "$mode" = dark ]; then config=config-dark; fi
         home="$(mktemp -d)"
         cp -R "$root/docs/shots/$config/rune-term" "$home/rune-term"
-        XDG_CONFIG_HOME="$home" "$bin" --rune-args \
+        RUNE_TERM_DISABLE_IPC=1 XDG_CONFIG_HOME="$home" "$bin" --rune-args \
             --theme "$mode" \
             --window settings --size 880x560 --scale 2 \
             --script "$root/docs/shots/$script" \

@@ -30,11 +30,22 @@ pub struct Server {
     bound: Option<(PathBuf, (u64, u64))>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(unix)]
+    quit_stop: Arc<AtomicBool>,
+    #[cfg(unix)]
+    quit_thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        {
+            self.quit_stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.quit_thread.take() {
+                let _ = thread.join();
+            }
+        }
         let Some((path, id)) = &self.bound else {
             return;
         };
@@ -69,6 +80,10 @@ fn idle() -> Server {
         bound: None,
         stop: Arc::new(AtomicBool::new(true)),
         thread: None,
+        #[cfg(unix)]
+        quit_stop: Arc::new(AtomicBool::new(true)),
+        #[cfg(unix)]
+        quit_thread: None,
     }
 }
 
@@ -76,9 +91,44 @@ pub fn start(shared: Arc<Shared>) -> Server {
     if cfg!(test) || std::env::var_os("RUNE_TERM_DISABLE_IPC").is_some() {
         return idle();
     }
-    match term_control::default_socket_path() {
-        Some(path) => listen(path, shared),
+    let mut server = match term_control::default_socket_path() {
+        Some(path) => listen(path, Arc::clone(&shared)),
         None => idle(),
+    };
+    #[cfg(unix)]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let token = format!("{}-{nanos}", std::process::id());
+        let _ = term_control::publish_instance_token(&token);
+        server.watch_quit_requests(shared, token);
+    }
+    server
+}
+
+#[cfg(unix)]
+impl Server {
+    /// A quit request can arrive when the control socket is unavailable, and
+    /// a resting window may not run another frame. Watch it off the UI thread.
+    fn watch_quit_requests(&mut self, shared: Arc<Shared>, token: String) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        self.quit_stop = stop;
+        self.quit_thread = thread::Builder::new()
+            .name("rune-term-quit-marker".to_owned())
+            .spawn(move || {
+                while !stop_thread.load(Ordering::Relaxed) {
+                    if term_control::take_quit_request(&token) {
+                        shared.push(crate::delegate::HostEvent::Quit);
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+            })
+            .ok();
     }
 }
 
@@ -113,6 +163,8 @@ fn listen(path: PathBuf, shared: Arc<Shared>) -> Server {
         bound: Some((path, id)),
         stop,
         thread,
+        quit_stop: Arc::new(AtomicBool::new(true)),
+        quit_thread: None,
     }
 }
 

@@ -262,3 +262,86 @@ pub fn default_socket_path() -> Option<PathBuf> {
     let dir = xdg.runtime_dir().unwrap_or_else(std::env::temp_dir);
     Some(dir.join("rune-term").join(SOCKET_NAME))
 }
+
+/// Name of the short-lived marker used to quit when the control socket is
+/// unavailable.
+pub const QUIT_MARKER: &str = "quit.request";
+
+/// Name of the file naming the running instance, so a marker left for an
+/// earlier instance cannot quit a later one.
+pub const INSTANCE_TOKEN: &str = "instance.token";
+
+/// Path of the running instance's token, beside the control socket.
+pub fn instance_token_path() -> Option<PathBuf> {
+    default_socket_path().map(|socket| socket.with_file_name(INSTANCE_TOKEN))
+}
+
+/// Publish the token of the instance starting here.
+pub fn publish_instance_token(token: &str) -> std::io::Result<()> {
+    let Some(path) = instance_token_path() else {
+        return Ok(());
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, token)
+}
+
+/// The token of the instance a CLI can see, if one published it.
+pub fn instance_token() -> Option<String> {
+    let path = instance_token_path()?;
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|token| token.trim().to_owned())
+}
+
+/// Leave a quit request for the instance named by its token. The app consumes
+/// it off the UI thread, so the CLI works even when the control socket is
+/// missing.
+pub fn write_quit_request(socket: Option<&std::path::Path>) -> std::io::Result<()> {
+    let token = instance_token()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no running instance"))?;
+    let socket = match socket.map(PathBuf::from).or_else(default_socket_path) {
+        Some(path) => path,
+        None => return Ok(()),
+    };
+    let Some(dir) = socket.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(QUIT_MARKER), token)
+}
+
+/// Take a quit request meant for `token`. A marker for another instance is
+/// removed and ignored.
+pub fn take_quit_request(token: &str) -> bool {
+    let Some(path) = default_socket_path().map(|socket| socket.with_file_name(QUIT_MARKER)) else {
+        return false;
+    };
+    let Ok(marker) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let _ = std::fs::remove_file(&path);
+    marker.trim() == token
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_markers_are_scoped_to_their_instance() {
+        let socket = default_socket_path().expect("socket path");
+        let token_path = instance_token_path().expect("token path");
+        std::fs::remove_file(&token_path).ok();
+        assert!(write_quit_request(Some(&socket)).is_err(), "no instance");
+        publish_instance_token("one").expect("publish token");
+        write_quit_request(Some(&socket)).expect("write marker");
+        assert!(!take_quit_request("two"), "another instance ignores it");
+        publish_instance_token("one").expect("publish token");
+        write_quit_request(Some(&socket)).expect("write marker");
+        assert!(take_quit_request("one"));
+        assert!(!take_quit_request("one"), "taken once");
+        std::fs::remove_file(&token_path).ok();
+    }
+}
