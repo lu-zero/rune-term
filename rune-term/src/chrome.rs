@@ -559,12 +559,20 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         tab = tab.fill(wash(hue)).border(1.0, hue);
     }
     let caption = tab_caption(model, index);
-    let title = text(caption.clone())
+    let mut title = text(caption.clone())
         .key(format!("tab-label-{index}"))
         .min_w(0.0)
         .color(color)
         .truncate()
-        .help_when_truncated(caption);
+        .help(caption);
+    if let Some(status) = model.tabs[index].status.as_ref() {
+        if !status.subtitle.is_empty() {
+            title = title.help_row(status.subtitle.clone());
+        }
+        if !status.detail.is_empty() {
+            title = title.help_row(status.detail.clone());
+        }
+    }
     let mut lines = col()
         .key(format!("tab-lines-{index}"))
         .grow(1.0)
@@ -1048,7 +1056,11 @@ mod tests {
         );
         rt.update(|model, _| model.tabs[0].title = "zsh".into());
         rt.frame(0.0);
-        assert_eq!(help(&rt), None, "a title that fits needs no tooltip");
+        assert_eq!(
+            help(&rt).as_deref(),
+            Some("zsh"),
+            "a short title is the whole tooltip"
+        );
     }
 
     #[test]
@@ -1223,6 +1235,31 @@ mod tests {
         let (tx, ty) = rt.find("tab-label-0").expect("the title");
         assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
         assert_eq!(x, tx, "both lines share the tab's text column");
+    }
+
+    #[test]
+    fn a_status_tab_offers_its_title_subtitle_and_detail_in_the_tooltip() {
+        let mut model = host();
+        model.tabs[0].title = "A long session title".to_owned();
+        model.tabs[0].status = Some(TabStatus {
+            subtitle: "working · opencode".to_owned(),
+            indicator: "working".to_owned(),
+            color: None,
+            detail: "reading files".to_owned(),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let help = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("tab-label-0"))
+            .expect("title")
+            .help
+            .expect("tooltip");
+        assert_eq!(help.matches('\n').count(), 2, "three rows: {help:?}");
+        assert!(help.contains("A long session title"));
+        assert!(help.contains("working · opencode"));
+        assert!(help.contains("reading files"));
     }
 
     #[test]

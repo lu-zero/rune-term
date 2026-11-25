@@ -763,16 +763,16 @@ fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
         ProgramState::Error => ("error", 0xFF_3B_30),
         ProgramState::Clear => ("", 0),
     };
-    let subtitle = report
+    // The tab already shows the title; the subtitle is the short state, and
+    // the program's longer message is the detail the tooltip carries.
+    let subtitle = match report.app.as_deref().filter(|app| !app.is_empty()) {
+        Some(app) => format!("{indicator} · {app}"),
+        None => indicator.to_owned(),
+    };
+    let detail = report
         .msg
         .clone()
         .or_else(|| report.title.clone())
-        .or_else(|| report.app.clone())
-        .unwrap_or_else(|| indicator.to_owned());
-    let detail = report
-        .title
-        .clone()
-        .or_else(|| report.app.clone())
         .unwrap_or_default();
     crate::chrome::TabStatus {
         subtitle,
@@ -908,10 +908,10 @@ mod tests {
             ProgramStatusEvent::Report(report(ProgramState::Working)),
         ));
         let status = model.tabs[0].status.as_ref().expect("working status");
-        assert_eq!(status.subtitle, "reading files");
+        assert_eq!(status.subtitle, "working · opencode");
         assert_eq!(status.indicator, "working");
         assert_eq!(status.color, Some(0xFF_95_00));
-        assert_eq!(status.detail, "opencode");
+        assert_eq!(status.detail, "reading files");
 
         assert!(send(&mut model, ProgramStatusEvent::PromptStart));
         assert!(
