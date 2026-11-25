@@ -38,7 +38,7 @@ pub fn focus_lost(host: &mut HostSurface) {
     host.hover_probe = None;
 }
 
-/// Returns `(scrolled_lines, consumed_event)`.
+/// Returns `(scrolled_lines, whether the program consumed the wheel)`.
 #[allow(clippy::too_many_arguments)]
 pub fn wheel(
     host: &mut HostSurface,
@@ -64,12 +64,15 @@ pub fn wheel(
     host.wheel_remainder += points / pitch_y;
     let lines = host.wheel_remainder.trunc() as i32;
     host.wheel_remainder -= lines as f32;
+    let mut consumed = false;
     if lines != 0 {
         let (col, row) = input::cell_for_wheel(host, x, y, scale);
-        host.surface.scroll_wheel(lines, col, row, mods);
-        host.scrollbar.note_activity();
+        consumed = host.surface.scroll_wheel(lines, col, row, mods);
+        if !consumed {
+            host.scrollbar.note_activity();
+        }
     }
-    (lines, true)
+    (lines, consumed)
 }
 
 /// Open a linked cell under a pointer, with modifiers.

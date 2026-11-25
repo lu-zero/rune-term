@@ -59,7 +59,7 @@ pub fn on_wheel_mark(
     let Some(host) = host_mut(model, mark) else {
         return false;
     };
-    let (lines, consumed) = core_terminal::wheel(
+    let (lines, program_consumed) = core_terminal::wheel(
         host,
         event.x,
         event.y,
@@ -69,11 +69,11 @@ pub fn on_wheel_mark(
         scale,
         core_input::modifiers(event.mods),
     );
-    if lines != 0 {
+    if lines != 0 && !program_consumed {
         crate::scrollback::note_activity(host, tx);
     }
     tx.live_only();
-    consumed
+    true
 }
 
 pub fn on_drag_mark(model: &mut Model, mark: u32, drag: &mut Drag, scale: f32, tx: &mut Tx) {
@@ -919,6 +919,30 @@ mod tests {
         let host = model.terminal.primary_mut().unwrap();
         host.render.update();
         host.render.display_offset()
+    }
+
+    #[test]
+    fn a_program_on_alternate_scroll_keeps_the_wheel_and_hides_the_bar() {
+        let mut model = host();
+        sized(&mut model);
+        history(&mut model);
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b[?1049h\x1b[?1007h");
+        assert!(wheel(&mut model, 0.0, 20.0, rune::Mods::default()));
+        let host = model.terminal.primary().unwrap();
+        assert_eq!(
+            host.scrollbar.active_until, 0.0,
+            "the bar was not asked to show"
+        );
+        assert_eq!(host.scrollbar.opacity, 0.0);
+        assert!(
+            !model.shared.take_output().is_empty(),
+            "the program received cursor keys instead"
+        );
     }
 
     #[test]
