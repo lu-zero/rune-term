@@ -26,13 +26,20 @@ linked. Nothing here is committed to Rune from this tree.
 
 ## Following
 
-- [#106](https://github.com/anomalyco/rune/issues/106): `El::on_focus_change`,
-  so a pane sees focus that Rune moves. Not ours. The fork's `3265158e` (a
-  text field that runs on blur) is related and has not been offered there.
-  The three rune-kit APIs rune-term still needs were asked upstream as
-  [#2288](https://github.com/anomalyco/rune/issues/2288) (select fill and menu
-  width) and [#2289](https://github.com/anomalyco/rune/issues/2289) (text input
-  blur).
+- [#106](https://github.com/anomalyco/rune/issues/106) closed on 2026-11-24:
+  `El::on_focus_change` and `El::on_focus_within_change` landed in #1985
+  (`fbae5a68a`), which is in our base. The tab strip does not use them yet.
+- [#2288](https://github.com/anomalyco/rune/issues/2288) and
+  [#2289](https://github.com/anomalyco/rune/issues/2289) are closed: #2290
+  (`Select::fill`, `Select::menu_width`) and #2295 (`TextInput::on_blur`)
+  merged, with fixes #2296 and #2303 on `dev`. The fork patch is redundant;
+  dropping it is pending a build check.
+
+Since our base, dev also added #2310 (`QuitResponse` and
+`App::on_quit_request`), #2339 (default Open Link and Copy Link menu),
+#2291 (`TabStrip::breaks`), #2317/#2335 (content-sized overlays), #2319
+(`ResizeSync`) and #2330 (`GpuLossPolicy`). None is required by the current
+build.
 
 ## Drafted, not sent
 
@@ -42,7 +49,8 @@ linked. Nothing here is committed to Rune from this tree.
 ## On the fork
 
 Since 2026-11-25 Rune's dev supplies the input, IME and menu features. The
-pin is `lu-zero/rune` branch `rune-term-kit`: current Rune `dev` at
-`0cb24bbe` plus one commit adding `Select::fill`, `Select::menu_width` and
-`TextInput::on_blur`, which rune-term still uses. The earlier
-`physical-key-text` and `rune-term-input` branches are left as they were.
+pin is still `lu-zero/rune` branch `rune-term-kit`: Rune `dev` at `0cb24bbe`
+plus one commit adding `Select::fill`, `Select::menu_width` and
+`TextInput::on_blur`. Those APIs are now upstream, so the patch can be dropped
+after a build check. The earlier `physical-key-text` and `rune-term-input`
+branches are left as they were.

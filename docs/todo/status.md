@@ -57,8 +57,9 @@ The public-item documentation sweep is recorded in
       for a profile that does not choose. The group label's menu detaches the
       session. A close that would end a program other than a shell asks first:
       a local pane by its foreground process group, a session's by
-      `#{pane_current_command}`. Focus that Rune moves on its own is not seen,
-      as an element cannot observe it: `anomalyco/rune#106`.
+      `#{pane_current_command}`. Focus that Rune moves on its own is now
+      observable through `El::on_focus_change` (`anomalyco/rune#106`, #1985),
+      but the strip does not use it yet.
 - [x] **11. Selection and clipboard.** A drag the program did not take
       selects cells. Two clicks select a word and three select a line.
       The copy chord copies that text, and paste calls `Surface::paste`. A
@@ -306,7 +307,9 @@ What Rune still needs is [`rune/`](./rune/README.md).
 Until these land upstream, `[patch]` builds against forks: Rune and the crates
 it vendors (winit, parley_engine, the AccessKit adapters) from `lu-zero/rune`
 branch `rune-term-kit`, based on Rune `dev` at `0cb24bbe` (2026-11-25) with
-only the rune-kit additions, and Rio's `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` from
+only the rune-kit additions. Those are upstream now (#2290/#2295, fixes #2296
+and #2303), so dropping the Rune patch is pending a build check. Rio's
+`rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` come from
 `lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune itself
 takes any 30.x.
 
@@ -321,6 +324,13 @@ takes any 30.x.
 - [x] **Wakeup order and focus reports.** Upstream: the host clears its
       flag before `RenderState::update` (#2053), and `Surface::set_focus`
       reports focus (#2051).
+- [ ] **Focus API.** `El::on_focus_change` and `El::on_focus_within_change`
+      landed in #1985 (`fbae5a68a`) and are in our base; the tab strip still
+      does not use them.
+- [ ] **New upstream APIs to consider.** #2310 (`QuitResponse` and
+      `App::on_quit_request` for macOS quit consent), #2339 (default Open Link
+      and Copy Link menu), #2291 (`TabStrip::breaks`), #2317/#2335
+      (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`).
 - [~] **3. Reflow.** `lu-zero/rio` branch `for-rune-term`: Rio main at
       `d2400983` plus our prompt (`d7f496b2b9`) and resize (`993a7cb3`)
       commits, the only rio-vt fixes still needed; neither has an upstream

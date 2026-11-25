@@ -21,7 +21,10 @@ this tree.
 
 ## Upstream since our fork
 
-Rio `main` moved from `e7c05e43` (19 Nov) to `d2400983` (22 Nov). Triage
+Rio `main` moved from `e7c05e43` (19 Nov) to `d2400983` (22 Nov), then to
+`b13db0193c` (25 Nov). The new commits include #2128 (desktop notifications
+reach embedders) and #2123 (glyph protocol through the C ABI); neither is
+needed by the current build. Triage
 against the host layer rune-term actually uses:
 
 - [#2121](https://github.com/raphamorim/rio/commit/d2400983c39be5715c85d69138047f78ba583dd7):
@@ -65,7 +68,8 @@ against the host layer rune-term actually uses:
 ## On the fork
 
 rune-term builds against `lu-zero/rio` branch `for-rune-term`, rebased on
-`origin/main` at `d2400983` (fork head `993a7cb3`). Only two of its non-merge
+`origin/main` at `d2400983` (fork head `993a7cb3`). Current upstream `main` is
+`b13db0193c`. Only two of its non-merge
 changes are still needed: `d7f496b2b9` (prompt rows on resize) and `993a7cb3`
 (PTY size after resizes settle), both in `rio-vt` and described in
 [`reflow.md`](./reflow.md). Neither has an upstream issue or PR. The rest is
