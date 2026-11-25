@@ -28,8 +28,11 @@ linked. Nothing here is committed to Rune from this tree.
 
 - [#106](https://github.com/anomalyco/rune/issues/106): `El::on_focus_change`,
   so a pane sees focus that Rune moves. Not ours. The fork's `3265158e` (a
-  text field that runs on blur, still on `rune-term-kit`) is related and
-  has not been offered there.
+  text field that runs on blur) is related and has not been offered there.
+  The three rune-kit APIs rune-term still needs were asked upstream as
+  [#2288](https://github.com/anomalyco/rune/issues/2288) (select fill and menu
+  width) and [#2289](https://github.com/anomalyco/rune/issues/2289) (text input
+  blur).
 
 ## Drafted, not sent
 
