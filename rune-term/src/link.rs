@@ -101,6 +101,23 @@ impl PtyLink {
         })
     }
 
+    /// Ask the program in front of an adopted shell to redraw. The keeper's
+    /// replay restores what was on screen, but a full-screen program needs a
+    /// winsize event to rebuild it from its own state.
+    pub(crate) fn refresh(&self) {
+        let fd = match &self.core {
+            Core::Spawned(Some(pty)) => *pty.child.id,
+            Core::Adopted { fd: Some(fd), .. } => fd.as_raw_fd(),
+            _ => return,
+        };
+        let group = unsafe { libc::tcgetpgrp(fd) };
+        if group > 0 {
+            unsafe {
+                libc::kill(-group, libc::SIGWINCH);
+            }
+        }
+    }
+
     /// Take the master, so a keeper can hold it: the next instance adopts it.
     pub(crate) fn hand_over(&mut self) -> Option<(File, u32)> {
         match &mut self.core {

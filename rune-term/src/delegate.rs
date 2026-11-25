@@ -543,6 +543,9 @@ pub(crate) fn open_adopted(
     if let Some(profile) = &ad.profile {
         model.shared.note_profile(id, profile.clone());
     }
+    if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
+        link.refresh();
+    }
     surface.inject_output(&ad.blob);
     id
 }
