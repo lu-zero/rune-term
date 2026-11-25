@@ -355,11 +355,17 @@ fn collect_panes_inner(
 ) {
     match node {
         crate::chrome::Node::Leaf(leaf) => {
-            let (cols, rows, backend, session) =
+            let (cols, rows, backend, session, mode) =
                 if let Some(host) = model.terminal.get(leaf.surface) {
-                    (host.cols, host.rows, "local".to_owned(), None)
+                    (
+                        host.cols,
+                        host.rows,
+                        "local".to_owned(),
+                        None,
+                        host.surface.full_mode(),
+                    )
                 } else {
-                    (leaf.cols, leaf.rows, "local".to_owned(), None)
+                    (leaf.cols, leaf.rows, "local".to_owned(), None, 0)
                 };
             out.push(PaneInfo {
                 id: format!("pane-{}", leaf.id.0),
@@ -368,6 +374,7 @@ fn collect_panes_inner(
                 rows,
                 backend,
                 session,
+                mode,
             });
         }
         crate::chrome::Node::Split { left, right, .. } => {

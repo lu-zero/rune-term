@@ -227,6 +227,8 @@ pub struct PaneInfo {
     pub backend: String,
     /// Backend/session identity when attached to a multiplexer.
     pub session: Option<String>,
+    /// Live terminal mode bits, for diagnosing input routing.
+    pub mode: u32,
 }
 
 /// A configured profile as the control surface reports it.
