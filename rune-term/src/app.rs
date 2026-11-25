@@ -73,11 +73,12 @@ pub fn app() -> App<Model> {
 }
 
 fn spec() -> AppSpec<Model> {
+    let size = crate::geometry::load().unwrap_or((800.0, 500.0));
     AppSpec {
         setup: Some(delegate::setup),
         poll: Some(delegate::poll),
         on_key: Some(pane_input::on_key),
-        ..AppSpec::new("rune-term", (800.0, 500.0), model::init, chrome::view)
+        ..AppSpec::new("rune-term", size, model::init, chrome::view)
     }
 }
 

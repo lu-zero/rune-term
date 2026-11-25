@@ -101,17 +101,28 @@ impl PtyLink {
         })
     }
 
+    /// The shell this link owns, when the keeper handed it over.
+    pub(crate) fn shell(&self) -> Option<u32> {
+        match &self.core {
+            Core::Spawned(slot) => slot
+                .as_ref()
+                .and_then(|pty| u32::try_from(*pty.child.pid).ok()),
+            Core::Adopted { shell, .. } => Some(*shell),
+        }
+    }
+
     /// Ask the program in front of an adopted shell to redraw. TIOCSWINSZ
     /// raises SIGWINCH only when the size changes, and programs that compare
-    /// sizes ignore a bare signal. Set a one-column-wider size now; the next
-    /// `resize` restores the real one after the settle window.
-    pub(crate) fn refresh(&mut self) {
+    /// sizes ignore a bare signal. Widen by one column, then put the original
+    /// size back shortly after; leaving the wider size in place would drift
+    /// the saved geometry by a column on every reload.
+    pub(crate) fn refresh(&self) {
         let fd = match &self.core {
             Core::Spawned(Some(pty)) => *pty.child.id,
             Core::Adopted { fd: Some(fd), .. } => fd.as_raw_fd(),
             _ => return,
         };
-        let (cols, rows, width, height) = self.winsize;
+        let size @ (cols, rows, width, height) = self.winsize;
         if cols == 0 || rows == 0 {
             return;
         }
@@ -124,7 +135,14 @@ impl PtyLink {
         unsafe {
             libc::ioctl(fd, libc::TIOCSWINSZ, &changed);
         }
-        self.winsize = (cols + 1, rows, width, height);
+        let copy = unsafe { libc::dup(fd) };
+        if copy >= 0 {
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                let file = unsafe { File::from_raw_fd(copy) };
+                set_winsize(&file, size);
+            });
+        }
     }
 
     /// Take the master, so a keeper can hold it: the next instance adopts it.
@@ -404,13 +422,20 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(250));
         let (master, shell) = link.hand_over().expect("hand the master over");
         let winsize = winsize_of(master.as_raw_fd());
-        let mut adopted =
+        let adopted =
             PtyLink::adopted(surface, shared, master, shell, winsize).expect("the adopted link");
         adopted.refresh();
         assert!(within(5, || {
             std::fs::read_to_string(&path)
-                .is_ok_and(|s| s.lines().any(|line| line.trim() != "12 40"))
+                .is_ok_and(|s| s.lines().any(|line| line.trim() == "12 41"))
         }));
+        assert!(
+            within(5, || {
+                std::fs::read_to_string(&path)
+                    .is_ok_and(|s| s.lines().rev().any(|line| line.trim() == "12 40"))
+            }),
+            "the original size comes back"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

@@ -24,6 +24,7 @@ check-lib:
 
 # rune-term's tests differ by feature: the shell link with `pty`, the window without it.
 test-lib:
+    cargo build -p rune-term-keeper
     cargo test --workspace --lib
     cargo test -p rune-term --no-default-features --lib
 

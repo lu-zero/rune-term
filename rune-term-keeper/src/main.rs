@@ -37,9 +37,12 @@ fn main() {
     let mode = arg("--mode")
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
+    let active = std::env::args().any(|arg| arg == "--active");
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
-    if let Err(err) = serve(&socket, master, shell, profile, title, subtitle, mode) {
+    if let Err(err) = serve(
+        &socket, master, shell, profile, title, subtitle, mode, active,
+    ) {
         eprintln!("rune-term-keeper: {err}");
     }
 }
@@ -54,6 +57,7 @@ fn arg(name: &str) -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     socket: &Path,
     mut master: File,
@@ -62,6 +66,7 @@ fn serve(
     title: String,
     subtitle: String,
     mode: u32,
+    active: bool,
 ) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -113,6 +118,7 @@ fn serve(
                     &title,
                     &subtitle,
                     mode,
+                    active,
                 );
                 break;
             }
@@ -135,6 +141,7 @@ fn serve_connection(
     title: &str,
     subtitle: &str,
     mode: u32,
+    active: bool,
 ) {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
@@ -143,8 +150,9 @@ fn serve_connection(
     let _ = stream.write_all(ring);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\n",
-            profile.clone().unwrap_or_default()
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\n",
+            profile.clone().unwrap_or_default(),
+            u8::from(active)
         )
         .as_bytes(),
     );

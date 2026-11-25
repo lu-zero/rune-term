@@ -94,6 +94,9 @@ pub struct Shared {
     #[cfg(feature = "pty")]
     pane_modes: Mutex<HashMap<SurfaceId, u32>>,
     mux_input: Mutex<HashMap<SurfaceId, MuxInput>>,
+    #[cfg(feature = "pty")]
+    active_surface: Mutex<Option<SurfaceId>>,
+    window_size: Mutex<Option<(f32, f32)>>,
     control: Mutex<
         Vec<(
             term_control::Request,
@@ -155,6 +158,9 @@ impl Shared {
             #[cfg(feature = "pty")]
             pane_modes: Mutex::new(HashMap::new()),
             mux_input: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            active_surface: Mutex::new(None),
+            window_size: Mutex::new(None),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
         })
@@ -237,6 +243,39 @@ impl Shared {
         });
         if let Some(text) = text {
             self.tab_text.lock().expect("tab text").insert(id, text);
+        }
+    }
+
+    /// The surface whose tab is active, so its keeper can restore the selection.
+    #[cfg(feature = "pty")]
+    pub(crate) fn note_active_surface(&self, surface: Option<SurfaceId>) {
+        *self.active_surface.lock().expect("active surface") = surface;
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn active_surface(&self) -> Option<SurfaceId> {
+        *self.active_surface.lock().expect("active surface")
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn shell_of(&self, surface: SurfaceId) -> Option<u32> {
+        self.links
+            .lock()
+            .expect("links")
+            .get(&surface)
+            .and_then(crate::link::PtyLink::shell)
+    }
+
+    /// Remember the live window's size so a restart opens at the same geometry.
+    pub(crate) fn note_window_size(&self, size: [f32; 2]) {
+        let size = (size[0], size[1]);
+        let mut last = self.window_size.lock().expect("window size");
+        let changed = last.is_none_or(|old: (f32, f32)| {
+            (old.0 - size.0).abs() > 0.5 || (old.1 - size.1).abs() > 0.5
+        });
+        if changed {
+            *last = Some(size);
+            crate::geometry::save(size);
         }
     }
 
@@ -566,7 +605,7 @@ pub(crate) fn open_adopted(
     }
     crate::handover::restore_mode(&surface, ad.mode);
     surface.inject_output(&ad.blob);
-    if let Some(link) = model.shared.links.lock().expect("links").get_mut(&id) {
+    if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
     }
     id
@@ -585,6 +624,7 @@ pub(crate) fn handover_all() {
     let Some(dir) = crate::handover::keepers_dir() else {
         return;
     };
+    let active = shared.active_surface();
     let links: Vec<(SurfaceId, crate::link::PtyLink)> =
         shared.links.lock().expect("links").drain().collect();
     for (id, mut link) in links {
@@ -599,6 +639,7 @@ pub(crate) fn handover_all() {
             title,
             subtitle,
             shared.mode_of(id),
+            active == Some(id),
             &dir,
         );
     }
@@ -698,6 +739,12 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
                 model.shared.note_mode(surface, host.surface.full_mode());
             }
         }
+        model.shared.note_active_surface(
+            model
+                .tabs
+                .get(model.active)
+                .and_then(crate::tabs::surface_of),
+        );
     }
     chrome
 }

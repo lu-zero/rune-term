@@ -169,6 +169,7 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
     let pane = chrome_view::area(model, cx);
     // Rune delivers Cmd+V to the root handler, not to the focused pane.
     let mut root = col()
+        .key("rune-term-root")
         .w_full()
         .h_full()
         .fill(theme::linear(p.tab_bg))
@@ -215,6 +216,9 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
             region = region.toast(toast);
         }
         root = root.child(region.build(&k));
+    }
+    if let Some(size) = cx.layout_size("rune-term-root") {
+        model.shared.note_window_size(size);
     }
     root
 }

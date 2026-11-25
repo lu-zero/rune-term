@@ -7,6 +7,7 @@ mod chrome_view;
 pub mod cli;
 mod closing;
 mod delegate;
+mod geometry;
 mod grid_pass;
 #[cfg(all(unix, feature = "pty"))]
 mod handover;

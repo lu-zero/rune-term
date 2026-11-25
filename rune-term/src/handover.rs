@@ -32,6 +32,8 @@ pub(crate) struct Adopted {
     pub(crate) subtitle: String,
     /// Terminal mode bits, so mouse and scroll control survive the restart.
     pub(crate) mode: u32,
+    /// Whether this pane's tab was active when the app handed over.
+    pub(crate) active: bool,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
 }
@@ -107,7 +109,11 @@ pub(crate) fn adopt(model: &mut Model) {
     let Some(dir) = keepers_dir() else {
         return;
     };
+    let mut active_shell = None;
     for ad in adopt_all(&dir) {
+        if ad.active {
+            active_shell = Some(ad.shell);
+        }
         let profile = ad.profile.clone();
         let title = ad.title.clone();
         let subtitle = ad.subtitle.clone();
@@ -132,6 +138,16 @@ pub(crate) fn adopt(model: &mut Model) {
         } else {
             crate::tabs::open_adopted(model, ad);
         }
+    }
+    let Some(shell) = active_shell else {
+        return;
+    };
+    let active = model.tabs.iter().position(|tab| {
+        crate::tabs::surface_of(tab).and_then(|surface| model.shared.shell_of(surface))
+            == Some(shell)
+    });
+    if let Some(index) = active {
+        crate::tabs::select(model, index);
     }
 }
 
@@ -178,6 +194,11 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .map(str::trim)
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let active = line
+        .strip_prefix("active=")
+        .is_some_and(|value| value.trim() == "1");
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: unsafe { File::from_raw_fd(fd) },
@@ -186,6 +207,7 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         title,
         subtitle,
         mode,
+        active,
         winsize: crate::link::winsize_of(fd),
         blob,
     })
@@ -267,6 +289,7 @@ pub(crate) fn unescape(value: &str) -> String {
         .replace("%25", "%")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hand_over_fd(
     master: File,
     shell: u32,
@@ -274,6 +297,7 @@ pub(crate) fn hand_over_fd(
     title: String,
     subtitle: String,
     mode: u32,
+    active: bool,
     dir: &Path,
 ) {
     if fs::create_dir_all(dir).is_err() {
@@ -303,6 +327,9 @@ pub(crate) fn hand_over_fd(
     command.arg("--title").arg(escape(&title));
     command.arg("--subtitle").arg(escape(&subtitle));
     command.arg("--mode").arg(mode.to_string());
+    if active {
+        command.arg("--active");
+    }
     command
         .stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(keeper_stdin) }))
         .stdout(Stdio::null())
@@ -410,6 +437,7 @@ mod tests {
             "OC | Salvage\ncodebase".to_owned(),
             "working · opencode".to_owned(),
             1 << 3 | 1 << 5,
+            true,
             &dir,
         );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
@@ -419,6 +447,7 @@ mod tests {
         assert_eq!(adopted.title, "OC | Salvage\ncodebase");
         assert_eq!(adopted.subtitle, "working · opencode");
         assert_eq!(adopted.mode, 1 << 3 | 1 << 5);
+        assert!(adopted.active);
         adopted
             .fd
             .write_all(b"hi\r")
