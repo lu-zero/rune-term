@@ -304,14 +304,12 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
 What Rio still needs, sent and drafted, is [`rio/`](./rio/README.md).
 What Rune still needs is [`rune/`](./rune/README.md).
 
-Until these land upstream, `[patch]` builds against forks: Rune and the crates
-it vendors (winit, parley_engine, the AccessKit adapters) from `lu-zero/rune`
-branch `rune-term-kit`, based on Rune `dev` at `0cb24bbe` (2026-11-25) with
-only the rune-kit additions. Those are upstream now (#2290/#2295, fixes #2296
-and #2303), so dropping the Rune patch is pending a build check. Rio's
-`rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` come from
-`lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune itself
-takes any 30.x.
+Rune and the crates it vendors (winit, parley_engine, the AccessKit adapters)
+come from `anomalyco/rune` branch `dev`; the rune-kit patch was upstreamed in
+#2290/#2295 with fixes #2296/#2303, so no Rune patch is needed. Only Rio still
+needs `[patch]`: `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter`
+from `lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune
+itself takes any 30.x.
 
 - [x] **4. Rune paired text.** Upstream closed anomalyco/rune#250:
       `PhysicalInput::Key` carries `text` and `consumed_mods`.

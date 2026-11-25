@@ -32,8 +32,8 @@ linked. Nothing here is committed to Rune from this tree.
 - [#2288](https://github.com/anomalyco/rune/issues/2288) and
   [#2289](https://github.com/anomalyco/rune/issues/2289) are closed: #2290
   (`Select::fill`, `Select::menu_width`) and #2295 (`TextInput::on_blur`)
-  merged, with fixes #2296 and #2303 on `dev`. The fork patch is redundant;
-  dropping it is pending a build check.
+  merged, with fixes #2296 and #2303 on `dev`. The fork patch was dropped;
+  the build now uses mainline `dev`.
 
 Since our base, dev also added #2310 (`QuitResponse` and
 `App::on_quit_request`), #2339 (default Open Link and Copy Link menu),
@@ -46,11 +46,9 @@ build.
 - [`tab-strip-groups.md`](./tab-strip-groups.md): rune-kit's `TabStrip` has no
   tab groups, so rune-term keeps its own strip for tmux sessions.
 
-## On the fork
+## On the pin
 
-Since 2026-11-25 Rune's dev supplies the input, IME and menu features. The
-pin is still `lu-zero/rune` branch `rune-term-kit`: Rune `dev` at `0cb24bbe`
-plus one commit adding `Select::fill`, `Select::menu_width` and
-`TextInput::on_blur`. Those APIs are now upstream, so the patch can be dropped
-after a build check. The earlier `physical-key-text` and `rune-term-input`
-branches are left as they were.
+The build uses `anomalyco/rune` branch `dev` directly: the input, IME, menu
+and rune-kit APIs all live there. The `lu-zero/rune` branches
+`rune-term-kit`, `physical-key-text` and `rune-term-input` are left as they
+were; nothing here builds against them.
