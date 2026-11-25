@@ -240,6 +240,11 @@ pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     set(MOUSE_CLICK, "\x1b[?1000h");
     set(MOUSE_DRAG, "\x1b[?1002h");
     set(MOUSE_MOTION, "\x1b[?1003h");
+    // Kitty keyboard flags are one `CSI = flags u`, not DECSET pairs.
+    let kitty = (mode >> 18) & 0b1_1111;
+    if kitty != 0 {
+        out.push_str(&format!("\x1b[={kitty}u"));
+    }
     if !out.is_empty() {
         surface.inject_output(out.as_bytes());
     }
@@ -367,12 +372,12 @@ mod tests {
         let surface = engine
             .create_surface(&term_vt::SurfaceDesc::default())
             .expect("create surface");
-        let want = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15);
+        let want = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15) | (1 << 18);
         restore_mode(&surface, want);
         assert_eq!(
             surface.full_mode() & want,
             want,
-            "mouse, SGR and alternate-scroll modes came back"
+            "mouse, SGR, alternate-scroll and kitty modes came back"
         );
     }
 
