@@ -39,9 +39,10 @@ The public-item documentation sweep is recorded in
       focus. Injecting into one leaf does not dirty the other. The compositor
       keeps a grid per pane on screen and draws each leaf's surface in its own
       rect. The focused leaf of a split is framed in the theme's active border.
-      The strip shows a coloured dot per pane, with the most recently used one
-      larger, and the tab's title and subtitle follow that pane's title and
-      status; a `+N` marker stands for panes past the fourth. Search, hover,
+      The strip shows a coloured dot per pane — inline for one, a vertical
+      stack for two or three, and two columns for four — with the most
+      recently used one larger and a `+N` marker past the fourth. The tab's
+      title and subtitle follow that pane's title and status. Search, hover,
       preedit, and images stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the

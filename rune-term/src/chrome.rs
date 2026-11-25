@@ -615,25 +615,38 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .child(text("×").color(theme::linear(p.muted)));
     let panes = crate::tabs::surfaces_of(&model.tabs[index].root);
     if !panes.is_empty() {
-        let mut dots = row().key(format!("tab-dots-{index}")).gap(3.0);
-        for (slot, surface) in panes.iter().take(4).enumerate() {
+        let dot = |slot: usize| {
+            let surface = panes[slot];
             let label = char::from(b'a' + slot as u8).to_string();
             let color = model
                 .pane_status
-                .get(surface)
+                .get(&surface)
                 .and_then(|status| status.color)
                 .map(theme::linear)
                 .or(hue)
                 .unwrap_or_else(|| theme::linear(p.accent));
-            let current = model.tabs[index].mru == Some(*surface);
+            let current = model.tabs[index].mru == Some(surface);
             let size = if current { 8.0 } else { 6.0 };
-            dots = dots.child(
-                el().key(format!("tab-pane-{index}-{label}"))
-                    .size(size, size)
-                    .radius(size / 2.0)
-                    .fill(color)
-                    .help(label.clone()),
-            );
+            el().key(format!("tab-pane-{index}-{label}"))
+                .size(size, size)
+                .radius(size / 2.0)
+                .fill(color)
+                .help(label)
+        };
+        let mut dots = row().gap(4.0);
+        match panes.len().min(4) {
+            1 => dots = dots.child(dot(0)),
+            2 => {
+                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)));
+            }
+            3 => {
+                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)).child(dot(2)));
+            }
+            _ => {
+                dots = dots
+                    .child(col().gap(2.0).child(dot(0)).child(dot(1)))
+                    .child(col().gap(2.0).child(dot(2)).child(dot(3)));
+            }
         }
         if panes.len() > 4 {
             dots = dots.child(
@@ -642,7 +655,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
                     .color(theme::linear(p.muted)),
             );
         }
-        tab = tab.child(dots);
+        tab = tab.child(dots.key(format!("tab-dots-{index}")).center_y());
     }
     tab.child(lines).child(close)
 }
@@ -1281,19 +1294,61 @@ mod tests {
         );
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let a = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some("tab-pane-0-a"))
-            .expect("first pane dot")
-            .rect[2];
-        let b = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some("tab-pane-0-b"))
-            .expect("second pane dot")
-            .rect[2];
-        assert!(a > b, "the followed pane's dot stands out: {a} vs {b}");
+        let rect_of = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .expect(key)
+                .rect
+        };
+        let a = rect_of("tab-pane-0-a");
+        let b = rect_of("tab-pane-0-b");
+        assert!(
+            a[2] > b[2],
+            "the followed pane's dot stands out: {a:?} vs {b:?}"
+        );
+        assert!(a[1] < b[1], "two dots stack vertically: {a:?} vs {b:?}");
+        assert!((a[0] - b[0]).abs() < 0.5, "one column: {a:?} vs {b:?}");
+    }
+
+    #[test]
+    fn four_panes_put_their_dots_in_two_columns() {
+        use crate::split::Axis;
+        let mut model = host();
+        assert!(crate::chrome_view::split_focused(
+            &mut model,
+            Axis::Horizontal
+        ));
+        assert!(crate::chrome_view::split_focused(
+            &mut model,
+            Axis::Vertical
+        ));
+        assert!(crate::chrome_view::split_focused(
+            &mut model,
+            Axis::Horizontal
+        ));
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let rect_of = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .expect(key)
+                .rect
+        };
+        let a = rect_of("tab-pane-0-a");
+        let b = rect_of("tab-pane-0-b");
+        let c = rect_of("tab-pane-0-c");
+        let d = rect_of("tab-pane-0-d");
+        assert!(
+            a[1] < b[1] && c[1] < d[1],
+            "two rows: {a:?} {b:?} {c:?} {d:?}"
+        );
+        assert!(
+            (a[0] - b[0]).abs() < 0.5 && (c[0] - d[0]).abs() < 0.5,
+            "two columns: {a:?} {b:?} {c:?} {d:?}"
+        );
+        assert!(a[0] < c[0], "first column is leftmost");
     }
 
     #[test]
