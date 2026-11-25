@@ -101,21 +101,30 @@ impl PtyLink {
         })
     }
 
-    /// Ask the program in front of an adopted shell to redraw. The keeper's
-    /// replay restores what was on screen, but a full-screen program needs a
-    /// winsize event to rebuild it from its own state.
-    pub(crate) fn refresh(&self) {
+    /// Ask the program in front of an adopted shell to redraw. TIOCSWINSZ
+    /// raises SIGWINCH only when the size changes, and programs that compare
+    /// sizes ignore a bare signal. Set a one-column-wider size now; the next
+    /// `resize` restores the real one after the settle window.
+    pub(crate) fn refresh(&mut self) {
         let fd = match &self.core {
             Core::Spawned(Some(pty)) => *pty.child.id,
             Core::Adopted { fd: Some(fd), .. } => fd.as_raw_fd(),
             _ => return,
         };
-        let group = unsafe { libc::tcgetpgrp(fd) };
-        if group > 0 {
-            unsafe {
-                libc::kill(-group, libc::SIGWINCH);
-            }
+        let (cols, rows, width, height) = self.winsize;
+        if cols == 0 || rows == 0 {
+            return;
         }
+        let changed = libc::winsize {
+            ws_row: rows,
+            ws_col: cols + 1,
+            ws_xpixel: width,
+            ws_ypixel: height,
+        };
+        unsafe {
+            libc::ioctl(fd, libc::TIOCSWINSZ, &changed);
+        }
+        self.winsize = (cols + 1, rows, width, height);
     }
 
     /// Take the master, so a keeper can hold it: the next instance adopts it.
@@ -370,6 +379,39 @@ mod tests {
             "{:?}",
             link.running()
         );
+    }
+
+    #[test]
+    fn refresh_changes_the_winsize_before_restoring_it() {
+        let path = std::env::temp_dir().join(format!("rune-term-winsize-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let shared = Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let script = format!(
+            "trap 'stty size >> {}' WINCH; while true; do sleep 0.1; done",
+            path.display()
+        );
+        let desc = SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), script],
+            cols: 40,
+            rows: 12,
+            ..SurfaceDesc::default()
+        };
+        let surface = Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = PtyLink::spawn(Arc::clone(&surface), &desc, Arc::clone(&shared))
+            .expect("spawn the shell");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        let winsize = winsize_of(master.as_raw_fd());
+        let mut adopted =
+            PtyLink::adopted(surface, shared, master, shell, winsize).expect("the adopted link");
+        adopted.refresh();
+        assert!(within(5, || {
+            std::fs::read_to_string(&path)
+                .is_ok_and(|s| s.lines().any(|line| line.trim() != "12 40"))
+        }));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

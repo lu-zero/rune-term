@@ -564,11 +564,11 @@ pub(crate) fn open_adopted(
     if let Some(profile) = &ad.profile {
         model.shared.note_profile(id, profile.clone());
     }
-    if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
-        link.refresh();
-    }
     crate::handover::restore_mode(&surface, ad.mode);
     surface.inject_output(&ad.blob);
+    if let Some(link) = model.shared.links.lock().expect("links").get_mut(&id) {
+        link.refresh();
+    }
     id
 }
 
