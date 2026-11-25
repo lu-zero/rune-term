@@ -113,7 +113,9 @@ pub fn offset_at(
 
 /// Refresh scrollbar visibility/opacity for one host. Returns true if animation wake is needed.
 pub fn refresh_host(host: &mut HostSurface, now: f64) -> bool {
-    let scrollable = host.surface.history_size() > 0 || host.render.display_offset() > 0;
+    let mouse_owned = host.surface.mode_bits() & 1 != 0 && host.render.display_offset() == 0;
+    let scrollable = (host.surface.history_size() > 0 || host.render.display_offset() > 0)
+        && !(mouse_owned && !host.scrollbar.hover);
     let sb = &mut host.scrollbar;
     if !scrollable {
         return fade_opacity(sb, now);

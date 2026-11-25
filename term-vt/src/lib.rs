@@ -985,6 +985,11 @@ impl Surface {
         paste::is_safe_with(text, bracketed)
     }
 
+    /// All terminal mode bits, for a host that has to restore a session later.
+    pub fn full_mode(&self) -> u32 {
+        self.terminal.lock().mode().bits()
+    }
+
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
     /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2

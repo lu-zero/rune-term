@@ -90,6 +90,9 @@ pub struct Shared {
     /// Tab title and subtitle at handover, so a kept shell comes back labelled.
     #[cfg(feature = "pty")]
     tab_text: Mutex<HashMap<SurfaceId, (String, String)>>,
+    /// Terminal mode bits at handover, so a program's mouse/scroll control survives.
+    #[cfg(feature = "pty")]
+    pane_modes: Mutex<HashMap<SurfaceId, u32>>,
     mux_input: Mutex<HashMap<SurfaceId, MuxInput>>,
     control: Mutex<
         Vec<(
@@ -149,6 +152,8 @@ impl Shared {
             profiles: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             tab_text: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            pane_modes: Mutex::new(HashMap::new()),
             mux_input: Mutex::new(HashMap::new()),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
@@ -233,6 +238,22 @@ impl Shared {
         if let Some(text) = text {
             self.tab_text.lock().expect("tab text").insert(id, text);
         }
+    }
+
+    /// Remember the terminal modes so the adopted surface can re-enable them.
+    #[cfg(feature = "pty")]
+    fn note_mode(&self, id: SurfaceId, mode: u32) {
+        self.pane_modes.lock().expect("pane modes").insert(id, mode);
+    }
+
+    #[cfg(feature = "pty")]
+    fn mode_of(&self, id: SurfaceId) -> u32 {
+        self.pane_modes
+            .lock()
+            .expect("pane modes")
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
     }
 
     #[cfg(feature = "pty")]
@@ -546,6 +567,7 @@ pub(crate) fn open_adopted(
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
     }
+    crate::handover::restore_mode(&surface, ad.mode);
     surface.inject_output(&ad.blob);
     id
 }
@@ -570,7 +592,15 @@ pub(crate) fn handover_all() {
             continue;
         };
         let (title, subtitle) = shared.tab_text(id);
-        crate::handover::hand_over_fd(master, shell, shared.profile_of(id), title, subtitle, &dir);
+        crate::handover::hand_over_fd(
+            master,
+            shell,
+            shared.profile_of(id),
+            title,
+            subtitle,
+            shared.mode_of(id),
+            &dir,
+        );
     }
 }
 
@@ -664,6 +694,9 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             .collect();
         for surface in surfaces {
             model.shared.note_tab_text(surface, model);
+            if let Some(host) = model.terminal.get(surface) {
+                model.shared.note_mode(surface, host.surface.full_mode());
+            }
         }
     }
     chrome

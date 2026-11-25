@@ -34,9 +34,12 @@ fn main() {
     let profile = arg("--profile");
     let title = arg("--title").unwrap_or_default();
     let subtitle = arg("--subtitle").unwrap_or_default();
+    let mode = arg("--mode")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
-    if let Err(err) = serve(&socket, master, shell, profile, title, subtitle) {
+    if let Err(err) = serve(&socket, master, shell, profile, title, subtitle, mode) {
         eprintln!("rune-term-keeper: {err}");
     }
 }
@@ -58,6 +61,7 @@ fn serve(
     profile: Option<String>,
     title: String,
     subtitle: String,
+    mode: u32,
 ) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -108,6 +112,7 @@ fn serve(
                     &profile,
                     &title,
                     &subtitle,
+                    mode,
                 );
                 break;
             }
@@ -120,6 +125,7 @@ fn serve(
 /// Serve the master to one adopter: the master, the ring, the shell and its
 /// profile, then wait for the adoption's ack so the next writer is sure the
 /// master moved.
+#[allow(clippy::too_many_arguments)]
 fn serve_connection(
     stream: &mut UnixStream,
     master: &File,
@@ -128,6 +134,7 @@ fn serve_connection(
     profile: &Option<String>,
     title: &str,
     subtitle: &str,
+    mode: u32,
 ) {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
@@ -136,7 +143,7 @@ fn serve_connection(
     let _ = stream.write_all(ring);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\n",
             profile.clone().unwrap_or_default()
         )
         .as_bytes(),

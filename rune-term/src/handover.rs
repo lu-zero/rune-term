@@ -30,6 +30,8 @@ pub(crate) struct Adopted {
     /// The tab title and subtitle the shell last showed.
     pub(crate) title: String,
     pub(crate) subtitle: String,
+    /// Terminal mode bits, so mouse and scroll control survive the restart.
+    pub(crate) mode: u32,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
 }
@@ -169,6 +171,13 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .map(str::trim_end)
         .map(unescape)
         .unwrap_or_default();
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mode = line
+        .strip_prefix("mode=")
+        .map(str::trim)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: unsafe { File::from_raw_fd(fd) },
@@ -176,9 +185,64 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         profile,
         title,
         subtitle,
+        mode,
         winsize: crate::link::winsize_of(fd),
         blob,
     })
+}
+
+/// Re-enable the modes the program had set before the handover. Mouse and
+/// scroll routing depends on these; the replayed bytes alone do not carry them.
+pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
+    const SHOW_CURSOR: u32 = 1 << 0;
+    const APP_CURSOR: u32 = 1 << 1;
+    const APP_KEYPAD: u32 = 1 << 2;
+    const MOUSE_CLICK: u32 = 1 << 3;
+    const BRACKETED_PASTE: u32 = 1 << 4;
+    const SGR_MOUSE: u32 = 1 << 5;
+    const MOUSE_MOTION: u32 = 1 << 6;
+    const LINE_WRAP: u32 = 1 << 7;
+    const LINE_FEED_NEW_LINE: u32 = 1 << 8;
+    const ORIGIN: u32 = 1 << 9;
+    const INSERT: u32 = 1 << 10;
+    const FOCUS_IN_OUT: u32 = 1 << 11;
+    const ALT_SCREEN: u32 = 1 << 12;
+    const MOUSE_DRAG: u32 = 1 << 13;
+    const UTF8_MOUSE: u32 = 1 << 14;
+    const ALTERNATE_SCROLL: u32 = 1 << 15;
+    const URGENCY_HINTS: u32 = 1 << 17;
+    const GRAPHEME_CLUSTER: u32 = 1 << 24;
+    const SIXEL_DISPLAY: u32 = 1 << 28;
+
+    let mut out = String::new();
+    let mut set = |bits: u32, sequence: &str| {
+        if mode & bits != 0 {
+            out.push_str(sequence);
+        }
+    };
+    set(SHOW_CURSOR, "\x1b[?25h");
+    set(APP_CURSOR, "\x1b[?1h");
+    set(APP_KEYPAD, "\x1b[?66h");
+    set(BRACKETED_PASTE, "\x1b[?2004h");
+    set(SGR_MOUSE, "\x1b[?1006h");
+    set(UTF8_MOUSE, "\x1b[?1015h");
+    set(ALTERNATE_SCROLL, "\x1b[?1007h");
+    set(LINE_WRAP, "\x1b[?7h");
+    set(LINE_FEED_NEW_LINE, "\x1b[20h");
+    set(ORIGIN, "\x1b[?6h");
+    set(INSERT, "\x1b[4h");
+    set(FOCUS_IN_OUT, "\x1b[?1004h");
+    set(ALT_SCREEN, "\x1b[?1049h");
+    set(URGENCY_HINTS, "\x1b[?1043h");
+    set(GRAPHEME_CLUSTER, "\x1b[?2027h");
+    set(SIXEL_DISPLAY, "\x1b[?80h");
+    // Mouse protocols are mutually exclusive; keep the most informative one.
+    set(MOUSE_CLICK, "\x1b[?1000h");
+    set(MOUSE_DRAG, "\x1b[?1002h");
+    set(MOUSE_MOTION, "\x1b[?1003h");
+    if !out.is_empty() {
+        surface.inject_output(out.as_bytes());
+    }
 }
 
 /// Spawn the keeper for `master` at exit: the keeper holds the master while no
@@ -204,6 +268,7 @@ pub(crate) fn hand_over_fd(
     profile: Option<String>,
     title: String,
     subtitle: String,
+    mode: u32,
     dir: &Path,
 ) {
     if fs::create_dir_all(dir).is_err() {
@@ -232,6 +297,7 @@ pub(crate) fn hand_over_fd(
     }
     command.arg("--title").arg(escape(&title));
     command.arg("--subtitle").arg(escape(&subtitle));
+    command.arg("--mode").arg(mode.to_string());
     command
         .stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(keeper_stdin) }))
         .stdout(Stdio::null())
@@ -295,6 +361,22 @@ mod tests {
     }
 
     #[test]
+    fn restore_mode_reinstates_mouse_and_scroll_control() {
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let surface = engine
+            .create_surface(&term_vt::SurfaceDesc::default())
+            .expect("create surface");
+        let want = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15);
+        restore_mode(&surface, want);
+        assert_eq!(
+            surface.full_mode() & want,
+            want,
+            "mouse, SGR and alternate-scroll modes came back"
+        );
+    }
+
+    #[test]
     fn the_keeper_hands_the_master_back_for_adoption() {
         let dir = std::env::temp_dir().join(format!("rune-term-keepers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -322,6 +404,7 @@ mod tests {
             None,
             "OC | Salvage\ncodebase".to_owned(),
             "working · opencode".to_owned(),
+            1 << 3 | 1 << 5,
             &dir,
         );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
@@ -330,6 +413,7 @@ mod tests {
         assert_eq!(adopted.shell, shell);
         assert_eq!(adopted.title, "OC | Salvage\ncodebase");
         assert_eq!(adopted.subtitle, "working · opencode");
+        assert_eq!(adopted.mode, 1 << 3 | 1 << 5);
         adopted
             .fd
             .write_all(b"hi\r")
