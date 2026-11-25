@@ -21,7 +21,7 @@ use term_control::{
     AppInfo, PaneInfo, ProfileInfo, Request, Response, TabInfo, WindowInfo, PROTOCOL_VERSION,
 };
 
-use crate::delegate::Shared;
+use crate::delegate::{HostEvent, Shared};
 use crate::model::Model;
 use crate::settings::ConfigFile;
 
@@ -200,6 +200,7 @@ fn handle_request(req: Request, socket_path: &Path, shared: &Arc<Shared>) -> Res
             crate::handover::set_requested(on);
             Response::Handover { on }
         }
+        Request::Quit => bridge_to_ui(req, shared),
     }
 }
 
@@ -302,6 +303,10 @@ pub(crate) fn handle_control_request(model: &mut Model, req: Request) -> Respons
             #[cfg(all(unix, feature = "pty"))]
             crate::handover::set_requested(on);
             Response::Handover { on }
+        }
+        Request::Quit => {
+            model.shared.push(HostEvent::Quit);
+            Response::Quit
         }
     }
 }

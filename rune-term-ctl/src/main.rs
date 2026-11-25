@@ -32,6 +32,8 @@ enum Command {
     /// Flip the running instance's handover on: its exit hands its shells
     /// to keepers.
     Handover,
+    /// Ask the running instance to quit, running its exit hooks.
+    Quit,
 }
 
 #[derive(Args, Debug)]
@@ -91,6 +93,7 @@ fn run(cli: Cli) -> Result<(), String> {
             TabsCommand::List => cmd_tabs_list(cli.json, socket.as_deref()),
         },
         Command::Handover => cmd_handover(socket.as_deref()),
+        Command::Quit => cmd_quit(socket.as_deref()),
     }
 }
 
@@ -288,6 +291,20 @@ fn cmd_tabs_list(json: bool, socket: Option<&std::path::Path>) -> Result<(), Str
         }
     }
     Err("no control socket path available".to_owned())
+}
+
+fn cmd_quit(socket: Option<&std::path::Path>) -> Result<(), String> {
+    let socket = socket
+        .map(|p| p.to_path_buf())
+        .or_else(term_control::default_socket_path)
+        .ok_or("no control socket path available")?;
+    let response = term_control::transport::round_trip(&socket, &term_control::Request::Quit)
+        .map_err(|err| err.to_string())?;
+    match response {
+        term_control::Response::Quit => Ok(()),
+        term_control::Response::Error { message, .. } => Err(message),
+        response => Err(format!("unexpected response: {response:?}")),
+    }
 }
 
 fn cmd_handover(socket: Option<&std::path::Path>) -> Result<(), String> {

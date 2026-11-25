@@ -46,6 +46,31 @@ run:
     cargo build -p rune-term-keeper
     cargo run -p rune-term
 
+# Build, hand local shells to the keeper, quit gracefully, then relaunch and adopt them.
+rerun:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
+    if ! ./target/release/rune-term-ctl handover >/dev/null 2>&1; then
+        keepers="$HOME/Library/Application Support/rune-term/keepers"
+        mkdir -p "$keepers"
+        touch "$keepers/handover.on"
+    fi
+    if ! ./target/release/rune-term-ctl quit >/dev/null 2>&1; then
+        osascript \
+            -e 'tell application "System Events" to set frontmost of process "rune-term" to true' \
+            -e 'tell application "System Events" to keystroke "q" using command down' \
+            -e 'delay 1' \
+            -e 'tell application "System Events" to key code 36'
+    fi
+    for _ in $(seq 1 50); do
+        pgrep -f 'target/release/rune-term$' >/dev/null || break
+        sleep 0.1
+    done
+    log="${TMPDIR:-/tmp}/rune-term-rerun.log"
+    nohup ./target/release/rune-term >"$log" 2>&1 &
+    echo "rune-term relaunched; log: $log"
+
 # Release build, keeper included: the app hands its local shells to the keeper at exit.
 run-release:
     cargo build --release -p rune-term-keeper

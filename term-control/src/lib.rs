@@ -53,6 +53,8 @@ pub enum Request {
         /// Whether to hand local shells to keepers on exit.
         on: bool,
     },
+    /// Ask the running instance to quit, running its exit hooks.
+    Quit,
 }
 
 /// Answer to a [`Request`], or why it failed.
@@ -98,6 +100,8 @@ pub enum Response {
         /// Whether the flip is on.
         on: bool,
     },
+    /// The quit request was accepted.
+    Quit,
     /// A refused or failed request.
     Error {
         /// Machine-readable error code.

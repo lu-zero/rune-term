@@ -97,7 +97,9 @@ pub struct Shared {
     rearms: AtomicUsize,
 }
 
-enum HostEvent {
+pub(crate) enum HostEvent {
+    /// Quit requested over IPC, so exit hooks such as handover still run.
+    Quit,
     Action {
         id: SurfaceId,
         action: Action,
@@ -299,7 +301,7 @@ impl Shared {
         std::mem::take(&mut *self.events.lock().expect("events"))
     }
 
-    fn push(&self, event: HostEvent) {
+    pub(crate) fn push(&self, event: HostEvent) {
         self.events.lock().expect("events").push(event);
         self.wake();
     }
@@ -618,6 +620,10 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
 
 fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
     match event {
+        HostEvent::Quit => {
+            tx.quit();
+            true
+        }
         HostEvent::Action { id, action } => apply_action(model, id, action),
         HostEvent::Close(id) => drop_closed(model, id, tx),
         HostEvent::Mux { group, update } => crate::mux::apply(model, group, update, tx),
