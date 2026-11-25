@@ -57,11 +57,16 @@ rerun:
         touch "$keepers/handover.on"
     fi
     if ! ./target/release/rune-term-ctl quit >/dev/null 2>&1; then
-        osascript \
-            -e 'tell application "System Events" to set frontmost of process "rune-term" to true' \
-            -e 'tell application "System Events" to keystroke "q" using command down' \
-            -e 'delay 1' \
-            -e 'tell application "System Events" to key code 36'
+        for _ in 1 2 3; do
+            if osascript \
+                -e 'tell application "System Events" to set frontmost of process "rune-term" to true' \
+                -e 'tell application "System Events" to keystroke "q" using command down' \
+                -e 'delay 1' \
+                -e 'tell application "System Events" to key code 36' >/dev/null 2>&1; then
+                break
+            fi
+            sleep 1
+        done
     fi
     for _ in $(seq 1 50); do
         pgrep -f 'target/release/rune-term$' >/dev/null || break

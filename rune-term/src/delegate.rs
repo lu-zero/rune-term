@@ -1155,6 +1155,7 @@ mod tests {
 #[cfg(all(test, feature = "pty"))]
 mod pty_tests {
     use super::*;
+    use crate::model;
     use std::time::{Duration, Instant};
 
     fn shell(script: &str) -> (Arc<Shared>, term_vt::Engine, Arc<term_vt::Surface>) {
@@ -1215,6 +1216,24 @@ mod pty_tests {
         assert!(
             closes(&shared, surface.id()),
             "the pane waited for the background job"
+        );
+    }
+
+    #[cfg(feature = "pty")]
+    #[test]
+    fn poll_snapshots_tab_text_for_handover() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        model.tabs[0].title = "kept title".to_owned();
+        model.tabs[0].status = Some(crate::chrome::TabStatus {
+            subtitle: "kept subtitle".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            model.shared.tab_text(surface),
+            ("kept title".to_owned(), "kept subtitle".to_owned())
         );
     }
 
