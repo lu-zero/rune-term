@@ -27,6 +27,9 @@ pub(crate) struct Adopted {
     pub(crate) fd: File,
     pub(crate) shell: u32,
     pub(crate) profile: Option<String>,
+    /// The tab title and subtitle the shell last showed.
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
 }
@@ -104,11 +107,25 @@ pub(crate) fn adopt(model: &mut Model) {
     };
     for ad in adopt_all(&dir) {
         let profile = ad.profile.clone();
+        let title = ad.title.clone();
+        let subtitle = ad.subtitle.clone();
         if model.terminal.primary().is_none() {
             let id = delegate::open_adopted(model, PANE_MARK, ad);
             crate::chrome_view::attach_initial(model, id);
-            if let Some(profile) = profile {
-                model.tabs[model.active].profile = profile;
+            if let Some(tab) = model.tabs.get_mut(model.active) {
+                if let Some(profile) = profile {
+                    tab.profile = profile;
+                }
+                if !title.is_empty() {
+                    tab.title = title;
+                }
+                if !subtitle.is_empty() {
+                    tab.status = Some(crate::chrome::TabStatus {
+                        subtitle,
+                        ..crate::chrome::TabStatus::default()
+                    });
+                }
+                tab.mru = Some(id);
             }
         } else {
             crate::tabs::open_adopted(model, ad);
@@ -138,11 +155,27 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let title = line
+        .strip_prefix("title=")
+        .map(str::trim_end)
+        .map(unescape)
+        .unwrap_or_default();
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let subtitle = line
+        .strip_prefix("subtitle=")
+        .map(str::trim_end)
+        .map(unescape)
+        .unwrap_or_default();
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: unsafe { File::from_raw_fd(fd) },
         shell,
         profile,
+        title,
+        subtitle,
         winsize: crate::link::winsize_of(fd),
         blob,
     })
@@ -150,7 +183,29 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
 
 /// Spawn the keeper for `master` at exit: the keeper holds the master while no
 /// rune-term runs, and the next instance adopts it from the registry.
-pub(crate) fn hand_over_fd(master: File, shell: u32, profile: Option<String>, dir: &Path) {
+/// Keep line-based protocol values safe when a title or status spans lines.
+fn escape(value: &str) -> String {
+    value
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+pub(crate) fn unescape(value: &str) -> String {
+    value
+        .replace("%0D", "\r")
+        .replace("%0A", "\n")
+        .replace("%25", "%")
+}
+
+pub(crate) fn hand_over_fd(
+    master: File,
+    shell: u32,
+    profile: Option<String>,
+    title: String,
+    subtitle: String,
+    dir: &Path,
+) {
     if fs::create_dir_all(dir).is_err() {
         eprintln!(
             "rune-term: cannot create the keepers directory {}",
@@ -175,6 +230,8 @@ pub(crate) fn hand_over_fd(master: File, shell: u32, profile: Option<String>, di
     if let Some(profile) = &profile {
         command.arg("--profile").arg(profile);
     }
+    command.arg("--title").arg(escape(&title));
+    command.arg("--subtitle").arg(escape(&subtitle));
     command
         .stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(keeper_stdin) }))
         .stdout(Stdio::null())
@@ -259,11 +316,20 @@ mod tests {
         )
         .expect("spawn the shell");
         let (master, shell) = link.hand_over().expect("hand the master over");
-        hand_over_fd(master, shell, None, &dir);
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            "OC | Salvage\ncodebase".to_owned(),
+            "working · opencode".to_owned(),
+            &dir,
+        );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
             panic!("the keeper never answered");
         };
         assert_eq!(adopted.shell, shell);
+        assert_eq!(adopted.title, "OC | Salvage\ncodebase");
+        assert_eq!(adopted.subtitle, "working · opencode");
         adopted
             .fd
             .write_all(b"hi\r")

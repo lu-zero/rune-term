@@ -32,9 +32,11 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .expect("--shell PID");
     let profile = arg("--profile");
+    let title = arg("--title").unwrap_or_default();
+    let subtitle = arg("--subtitle").unwrap_or_default();
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
-    if let Err(err) = serve(&socket, master, shell, profile) {
+    if let Err(err) = serve(&socket, master, shell, profile, title, subtitle) {
         eprintln!("rune-term-keeper: {err}");
     }
 }
@@ -54,6 +56,8 @@ fn serve(
     mut master: File,
     shell: u32,
     profile: Option<String>,
+    title: String,
+    subtitle: String,
 ) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -96,7 +100,15 @@ fn serve(
         }
         if fds[1].revents & (POLLIN | POLLERR) != 0 {
             if let Ok((mut stream, _)) = listener.accept() {
-                serve_connection(&mut stream, &master, &ring, shell, &profile);
+                serve_connection(
+                    &mut stream,
+                    &master,
+                    &ring,
+                    shell,
+                    &profile,
+                    &title,
+                    &subtitle,
+                );
                 break;
             }
         }
@@ -114,6 +126,8 @@ fn serve_connection(
     ring: &[u8],
     shell: u32,
     profile: &Option<String>,
+    title: &str,
+    subtitle: &str,
 ) {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
@@ -122,7 +136,7 @@ fn serve_connection(
     let _ = stream.write_all(ring);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\n",
             profile.clone().unwrap_or_default()
         )
         .as_bytes(),

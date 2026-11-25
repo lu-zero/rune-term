@@ -87,6 +87,9 @@ pub struct Shared {
     links: Mutex<HashMap<SurfaceId, crate::link::PtyLink>>,
     #[cfg(feature = "pty")]
     profiles: Mutex<HashMap<SurfaceId, String>>,
+    /// Tab title and subtitle at handover, so a kept shell comes back labelled.
+    #[cfg(feature = "pty")]
+    tab_text: Mutex<HashMap<SurfaceId, (String, String)>>,
     mux_input: Mutex<HashMap<SurfaceId, MuxInput>>,
     control: Mutex<
         Vec<(
@@ -144,6 +147,8 @@ impl Shared {
             links: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             profiles: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            tab_text: Mutex::new(HashMap::new()),
             mux_input: Mutex::new(HashMap::new()),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
@@ -207,6 +212,37 @@ impl Shared {
     #[cfg(feature = "pty")]
     fn profile_of(&self, id: SurfaceId) -> Option<String> {
         self.profiles.lock().expect("profiles").get(&id).cloned()
+    }
+
+    /// Remember what the tab currently shows for this shell, for handover.
+    #[cfg(feature = "pty")]
+    fn note_tab_text(&self, id: SurfaceId, model: &Model) {
+        let text = crate::tabs::tab_of_surface(model, id).and_then(|index| {
+            let tab = &model.tabs[index];
+            if tab.title.is_empty() && tab.status.is_none() {
+                None
+            } else {
+                Some((
+                    tab.title.clone(),
+                    tab.status
+                        .as_ref()
+                        .map_or(String::new(), |status| status.subtitle.clone()),
+                ))
+            }
+        });
+        if let Some(text) = text {
+            self.tab_text.lock().expect("tab text").insert(id, text);
+        }
+    }
+
+    #[cfg(feature = "pty")]
+    fn tab_text(&self, id: SurfaceId) -> (String, String) {
+        self.tab_text
+            .lock()
+            .expect("tab text")
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[cfg(all(unix, feature = "pty"))]
@@ -530,7 +566,8 @@ pub(crate) fn handover_all() {
         let Some((master, shell)) = link.hand_over() else {
             continue;
         };
-        crate::handover::hand_over_fd(master, shell, shared.profile_of(id), &dir);
+        let (title, subtitle) = shared.tab_text(id);
+        crate::handover::hand_over_fd(master, shell, shared.profile_of(id), title, subtitle, &dir);
     }
 }
 
@@ -699,6 +736,8 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             if changed {
                 crate::tabs::set_title(model, id, title);
             }
+            #[cfg(feature = "pty")]
+            model.shared.note_tab_text(id, model);
             changed || mru
         }
         Action::RingBell => {
@@ -730,46 +769,53 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             true
         }
         Action::Notification { title, body } => crate::notify::post(model, id, title, body),
-        Action::ProgramStatus(event) => match event {
-            ProgramStatusEvent::Report(report) => {
-                if report.id.is_some() {
-                    return false; // nested records are not the tab's status
-                }
-                let status = if report.state == ProgramState::Clear {
-                    None
-                } else {
-                    Some(tab_status(&report))
-                };
-                let stored = if model.pane_status.get(&id) != status.as_ref() {
-                    match &status {
-                        Some(status) => {
-                            model.pane_status.insert(id, status.clone());
-                        }
-                        None => {
-                            model.pane_status.remove(&id);
-                        }
+        Action::ProgramStatus(event) => {
+            let changed = match event {
+                ProgramStatusEvent::Report(report) => {
+                    if report.id.is_some() {
+                        return false; // nested records are not the tab's status
                     }
-                    true
-                } else {
-                    false
-                };
-                let mru = crate::tabs::note_mru(model, id);
-                crate::tabs::set_status(model, id, status) || stored || mru
-            }
-            // A new prompt drops what was still running; done and error stay until reset.
-            ProgramStatusEvent::PromptStart => {
-                let keep = crate::tabs::tab_of_surface(model, id)
-                    .and_then(|index| model.tabs.get(index))
-                    .and_then(|tab| tab.status.as_ref())
-                    .is_some_and(|status| matches!(status.indicator.as_str(), "done" | "error"));
-                if keep {
-                    false
-                } else {
-                    crate::tabs::set_status(model, id, None)
+                    let status = if report.state == ProgramState::Clear {
+                        None
+                    } else {
+                        Some(tab_status(&report))
+                    };
+                    let stored = if model.pane_status.get(&id) != status.as_ref() {
+                        match &status {
+                            Some(status) => {
+                                model.pane_status.insert(id, status.clone());
+                            }
+                            None => {
+                                model.pane_status.remove(&id);
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    let mru = crate::tabs::note_mru(model, id);
+                    crate::tabs::set_status(model, id, status) || stored || mru
                 }
-            }
-            ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
-        },
+                // A new prompt drops what was still running; done and error stay until reset.
+                ProgramStatusEvent::PromptStart => {
+                    let keep = crate::tabs::tab_of_surface(model, id)
+                        .and_then(|index| model.tabs.get(index))
+                        .and_then(|tab| tab.status.as_ref())
+                        .is_some_and(|status| {
+                            matches!(status.indicator.as_str(), "done" | "error")
+                        });
+                    if keep {
+                        false
+                    } else {
+                        crate::tabs::set_status(model, id, None)
+                    }
+                }
+                ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
+            };
+            #[cfg(feature = "pty")]
+            model.shared.note_tab_text(id, model);
+            changed
+        }
         Action::CommandFinished { .. } => false,
     }
 }

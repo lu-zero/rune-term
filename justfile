@@ -52,7 +52,7 @@ rerun:
     set -euo pipefail
     cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
     if ! ./target/release/rune-term-ctl handover >/dev/null 2>&1; then
-        keepers="$HOME/Library/Application Support/rune-term/keepers"
+        keepers="${XDG_STATE_HOME:-$HOME/.local/state}/rune-term/keepers"
         mkdir -p "$keepers"
         touch "$keepers/handover.on"
     fi

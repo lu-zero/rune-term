@@ -70,6 +70,8 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .profile
         .clone()
         .unwrap_or_else(|| model.config.default_profile_name().to_string());
+    let kept_title = ad.title.clone();
+    let kept_subtitle = ad.subtitle.clone();
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
     let surface = delegate::open_adopted(model, mark, ad);
@@ -78,8 +80,21 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .get(surface)
         .map(|host| (host.cols, host.rows))
         .unwrap_or((80, 24));
+    let title = if kept_title.is_empty() {
+        "rune-term".to_owned()
+    } else {
+        kept_title
+    };
+    let status = if kept_subtitle.is_empty() {
+        None
+    } else {
+        Some(TabStatus {
+            subtitle: kept_subtitle,
+            ..TabStatus::default()
+        })
+    };
     model.tabs.push(Tab {
-        title: "rune-term".to_string(),
+        title,
         profile,
         root: Node::Leaf(Leaf {
             id,
@@ -92,8 +107,8 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         group: None,
         window: None,
         fit: None,
-        status: None,
-        mru: None,
+        status,
+        mru: Some(surface),
     });
     model.active = model.tabs.len() - 1;
     model.terminal.show(surface);
