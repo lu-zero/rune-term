@@ -128,18 +128,12 @@ pub fn focus_leaf(model: &mut Model, id: LeafId, tx: &mut Tx) -> bool {
     };
     if let Some(surface) = surface.filter(|sid| *sid != 0) {
         model.terminal.show(surface);
-        if moved && model.tabs[active].group.is_none() {
-            // A local pane's title and status belong to its shell, not the tab:
-            // a different pane starts with its own title and no stale status.
-            let tab = &mut model.tabs[active];
-            tab.status = None;
-            if let Some(title) = model
-                .terminal
-                .get(surface)
-                .map(|host| host.title.clone())
-                .filter(|title| !title.is_empty())
-            {
-                tab.title = title;
+        if moved {
+            let mru = crate::tabs::note_mru(model, surface);
+            let restored = crate::tabs::restore_mru(model, active);
+            if !mru && !restored {
+                // Nothing stored for this pane yet: start clean.
+                model.tabs[active].status = None;
             }
         }
     }

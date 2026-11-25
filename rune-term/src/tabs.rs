@@ -52,6 +52,7 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         window: None,
         fit: None,
         status: None,
+        mru: None,
     });
     model.active = model.tabs.len() - 1;
     let surface = delegate::open_host(model, mark, 0, 0, Some(&profile));
@@ -92,6 +93,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         window: None,
         fit: None,
         status: None,
+        mru: None,
     });
     model.active = model.tabs.len() - 1;
     model.terminal.show(surface);
@@ -408,6 +410,44 @@ pub fn set_status(model: &mut Model, surface: SurfaceId, status: Option<TabStatu
     }
     model.tabs[index].status = status;
     true
+}
+
+/// Note that `surface` is the pane whose title and status the strip should show.
+pub fn note_mru(model: &mut Model, surface: SurfaceId) -> bool {
+    let Some(index) = tab_of_surface(model, surface) else {
+        return false;
+    };
+    if model.tabs[index].mru == Some(surface) {
+        return false;
+    }
+    model.tabs[index].mru = Some(surface);
+    true
+}
+
+/// Restore the strip text from the pane the tab now follows.
+pub fn restore_mru(model: &mut Model, index: usize) -> bool {
+    let mru = model.tabs[index].mru;
+    let Some(surface) = mru else {
+        return false;
+    };
+    let title = model
+        .terminal
+        .get(surface)
+        .map(|host| host.title.clone())
+        .filter(|title| !title.is_empty());
+    let status = model.pane_status.get(&surface).cloned();
+    let mut changed = false;
+    if let Some(title) = title {
+        if model.tabs[index].title != title {
+            model.tabs[index].title = title;
+            changed = true;
+        }
+    }
+    if model.tabs[index].status != status {
+        model.tabs[index].status = status;
+        changed = true;
+    }
+    changed
 }
 
 /// OSC title lands on the tab that owns the shell.

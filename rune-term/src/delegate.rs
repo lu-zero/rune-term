@@ -689,10 +689,11 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 Some(_) => false,
                 None => return false,
             };
+            let mru = crate::tabs::note_mru(model, id);
             if changed {
                 crate::tabs::set_title(model, id, title);
             }
-            changed
+            changed || mru
         }
         Action::RingBell => {
             let Some(host) = model.terminal.get_mut(id) else {
@@ -733,7 +734,21 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 } else {
                     Some(tab_status(&report))
                 };
-                crate::tabs::set_status(model, id, status)
+                let stored = if model.pane_status.get(&id) != status.as_ref() {
+                    match &status {
+                        Some(status) => {
+                            model.pane_status.insert(id, status.clone());
+                        }
+                        None => {
+                            model.pane_status.remove(&id);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                };
+                let mru = crate::tabs::note_mru(model, id);
+                crate::tabs::set_status(model, id, status) || stored || mru
             }
             // A new prompt drops what was still running; done and error stay until reset.
             ProgramStatusEvent::PromptStart => {
@@ -907,6 +922,11 @@ mod tests {
             &mut model,
             ProgramStatusEvent::Report(report(ProgramState::Working)),
         ));
+        assert_eq!(
+            model.tabs[0].mru,
+            Some(surface),
+            "the reporting pane is followed"
+        );
         let status = model.tabs[0].status.as_ref().expect("working status");
         assert_eq!(status.subtitle, "working · opencode");
         assert_eq!(status.indicator, "working");

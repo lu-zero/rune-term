@@ -150,6 +150,8 @@ pub struct Tab {
     pub fit: Option<(Node, Node)>,
     /// The last status this tab's shell reported, if any.
     pub status: Option<TabStatus>,
+    /// The pane whose title and status the strip shows: most recently used.
+    pub mru: Option<term_vt::SurfaceId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -611,19 +613,36 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             crate::tabs::focus_active(model, tx);
         })
         .child(text("×").color(theme::linear(p.muted)));
-    if let Some(status) = &model.tabs[index].status {
-        let dot = status
-            .color
-            .map(theme::linear)
-            .or(hue)
-            .unwrap_or_else(|| theme::linear(p.accent));
-        tab = tab.child(
-            el().key(format!("tab-activity-{index}"))
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(dot)
-                .help(status.indicator.clone()),
-        );
+    let panes = crate::tabs::surfaces_of(&model.tabs[index].root);
+    if !panes.is_empty() {
+        let mut dots = row().key(format!("tab-dots-{index}")).gap(3.0);
+        for (slot, surface) in panes.iter().take(4).enumerate() {
+            let label = char::from(b'a' + slot as u8).to_string();
+            let color = model
+                .pane_status
+                .get(surface)
+                .and_then(|status| status.color)
+                .map(theme::linear)
+                .or(hue)
+                .unwrap_or_else(|| theme::linear(p.accent));
+            let current = model.tabs[index].mru == Some(*surface);
+            let size = if current { 8.0 } else { 6.0 };
+            dots = dots.child(
+                el().key(format!("tab-pane-{index}-{label}"))
+                    .size(size, size)
+                    .radius(size / 2.0)
+                    .fill(color)
+                    .help(label.clone()),
+            );
+        }
+        if panes.len() > 4 {
+            dots = dots.child(
+                text(format!("+{}", panes.len() - 4))
+                    .key(format!("tab-more-{index}"))
+                    .color(theme::linear(p.muted)),
+            );
+        }
+        tab = tab.child(dots);
     }
     tab.child(lines).child(close)
 }
@@ -1222,19 +1241,59 @@ mod tests {
     #[test]
     fn a_tab_with_a_status_draws_its_activity_dot() {
         let mut model = host();
+        let surface = crate::tabs::surface_of(&model.tabs[0]).expect("surface");
         model.tabs[0].status = Some(TabStatus {
             subtitle: "working".to_owned(),
             indicator: "working".to_owned(),
             color: Some(0x00_FF_00),
             detail: String::new(),
         });
+        model
+            .pane_status
+            .insert(surface, model.tabs[0].status.clone().expect("status"));
+        model.tabs[0].mru = Some(surface);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert!(rt.find("tab-activity-0").is_some(), "the dot is drawn");
+        assert!(rt.find("tab-pane-0-a").is_some(), "the pane dot is drawn");
         let (x, y) = rt.find("tab-subtitle-0").expect("the subtitle");
         let (tx, ty) = rt.find("tab-label-0").expect("the title");
         assert!(y > ty, "the subtitle sits under the title: {y} vs {ty}");
         assert_eq!(x, tx, "both lines share the tab's text column");
+    }
+
+    #[test]
+    fn each_split_pane_gets_a_dot_and_the_followed_one_is_larger() {
+        use crate::split::Axis;
+        let mut model = host();
+        assert!(crate::chrome_view::split_focused(
+            &mut model,
+            Axis::Horizontal
+        ));
+        let surfaces = crate::tabs::surfaces_of(&model.tabs[0].root);
+        assert_eq!(surfaces.len(), 2);
+        model.tabs[0].mru = Some(surfaces[0]);
+        model.pane_status.insert(
+            surfaces[0],
+            TabStatus {
+                color: Some(0x00_FF_00),
+                ..TabStatus::default()
+            },
+        );
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let a = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("tab-pane-0-a"))
+            .expect("first pane dot")
+            .rect[2];
+        let b = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("tab-pane-0-b"))
+            .expect("second pane dot")
+            .rect[2];
+        assert!(a > b, "the followed pane's dot stands out: {a} vs {b}");
     }
 
     #[test]

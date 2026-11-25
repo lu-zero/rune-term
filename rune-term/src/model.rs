@@ -38,6 +38,8 @@ pub struct Model {
     pub(crate) pending_paste: Option<(u32, String)>,
     /// The last notification each pane sent, keyed by surface, so it stays with its tab.
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
+    /// The last status each pane reported, keyed by surface.
+    pub(crate) pane_status: HashMap<term_vt::SurfaceId, crate::chrome::TabStatus>,
     /// The titlebar height the window was last set to.
     pub(crate) titlebar_h: f32,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
@@ -91,6 +93,7 @@ pub fn init() -> Model {
             window: None,
             fit: None,
             status: None,
+            mru: None,
         }],
         tab_groups: Vec::new(),
         active: 0,
@@ -109,6 +112,7 @@ pub fn init() -> Model {
         closing: None,
         pending_paste: None,
         notifications: HashMap::new(),
+        pane_status: HashMap::new(),
         titlebar_h: crate::chrome::TITLEBAR_H,
         strip_drag: None,
         strip_dropped: false,
