@@ -41,6 +41,9 @@ pub(crate) fn load() -> Option<(f32, f32)> {
 
 /// Remember the size of the live window so the next launch opens at it.
 pub(crate) fn save((width, height): (f32, f32)) {
+    if cfg!(test) || std::env::var_os("RUNE_TERM_NO_GEOMETRY").is_some() {
+        return;
+    }
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return;
     }
