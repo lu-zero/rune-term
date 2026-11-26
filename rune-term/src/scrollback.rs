@@ -49,8 +49,17 @@ pub fn note_activity(host: &mut HostSurface, tx: &mut Tx) {
 
 pub(crate) fn refresh(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     let mut wake = false;
+    let policy = match model.config.settings.scrollbar {
+        crate::settings::ScrollbarPolicy::Auto => rune_term_core::scrollback::ScrollbarPolicy::Auto,
+        crate::settings::ScrollbarPolicy::Always => {
+            rune_term_core::scrollback::ScrollbarPolicy::Always
+        }
+        crate::settings::ScrollbarPolicy::Never => {
+            rune_term_core::scrollback::ScrollbarPolicy::Never
+        }
+    };
     for host in model.terminal.iter_mut() {
-        wake |= rune_term_core::scrollback::refresh_host(host, now);
+        wake |= rune_term_core::scrollback::refresh_host(host, now, policy);
     }
     if wake {
         tx.wake_after(Duration::from_millis(16));
@@ -206,6 +215,43 @@ fn scissor(site: &rune::render::EffectSite<'_>, rect: [f32; 4]) -> Option<(u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scrollbar_policy_controls_visibility_without_history() {
+        let mut model = crate::model::init();
+        let desc = term_vt::SurfaceDesc {
+            cols: 20,
+            rows: 4,
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = crate::delegate::open_bare(&mut model, 1, 20, 4, &desc);
+        let host = model.terminal.get_mut(surface.id()).expect("the pane");
+
+        rune_term_core::scrollback::refresh_host(
+            host,
+            0.0,
+            rune_term_core::scrollback::ScrollbarPolicy::Always,
+        );
+        assert_eq!(host.scrollbar.opacity, 1.0, "always keeps the bar visible");
+
+        rune_term_core::scrollback::refresh_host(
+            host,
+            0.0,
+            rune_term_core::scrollback::ScrollbarPolicy::Never,
+        );
+        assert_eq!(
+            host.scrollbar.opacity, 1.0,
+            "the fade starts on the first call"
+        );
+        for now in [1.0, 2.0, 3.0] {
+            rune_term_core::scrollback::refresh_host(
+                host,
+                now,
+                rune_term_core::scrollback::ScrollbarPolicy::Never,
+            );
+        }
+        assert_eq!(host.scrollbar.opacity, 0.0, "never hides it");
+    }
 
     #[test]
     fn the_thumb_sits_on_the_bottom_at_the_live_screen() {

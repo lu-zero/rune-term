@@ -111,12 +111,33 @@ pub fn offset_at(
     ((ratio * history as f32).round() as usize).min(history)
 }
 
+/// When a pane's scrollbar is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollbarPolicy {
+    /// Show it while there is history or the view is in it, then fade it.
+    #[default]
+    Auto,
+    /// Keep it visible even without history.
+    Always,
+    /// Never draw it; the wheel and keyboard still scroll.
+    Never,
+}
+
 /// Refresh scrollbar visibility/opacity for one host. Returns true if animation wake is needed.
-pub fn refresh_host(host: &mut HostSurface, now: f64) -> bool {
+pub fn refresh_host(host: &mut HostSurface, now: f64, policy: ScrollbarPolicy) -> bool {
+    let hover = host.scrollbar.hover;
+    let sb = &mut host.scrollbar;
+    if policy == ScrollbarPolicy::Never {
+        sb.active_until = 0.0;
+        return fade_opacity(sb, now);
+    }
+    if policy == ScrollbarPolicy::Always {
+        sb.show_immediate();
+        return false;
+    }
     let mouse_owned = host.surface.mode_bits() & 1 != 0 && host.render.display_offset() == 0;
     let scrollable = (host.surface.history_size() > 0 || host.render.display_offset() > 0)
-        && !(mouse_owned && !host.scrollbar.hover);
-    let sb = &mut host.scrollbar;
+        && !(mouse_owned && !hover);
     if !scrollable {
         return fade_opacity(sb, now);
     }

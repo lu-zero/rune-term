@@ -1399,7 +1399,7 @@ mod tests {
         press(&mut rt, "confirm-close");
         press(&mut rt, "segment1");
         press(&mut rt, "report-right-click");
-        rt.wheel(440.0, 280.0, -300.0);
+        rt.wheel(440.0, 280.0, -1000.0);
         rt.frame(0.0);
         press(&mut rt, "in-app-notifications");
         press(&mut rt, "system-notifications");

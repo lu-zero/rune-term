@@ -61,6 +61,18 @@ pub enum TabStyle {
     Detailed,
 }
 
+/// When the scrollbar beside a pane is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollbarPolicy {
+    /// Show it while there is history or the view is in it, then fade it.
+    #[default]
+    Auto,
+    /// Keep it visible even without history.
+    Always,
+    /// Never draw it; the wheel and keyboard still scroll.
+    Never,
+}
+
 /// App-wide settings from config.toml.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +100,12 @@ pub struct Settings {
     pub system_notifications: bool,
     /// Whether tabs are one line or tall enough for a status subtitle.
     pub tab_style: TabStyle,
+    /// Lines of scrollback kept in a new pane. Takes effect on new panes.
+    pub scrollback_lines: usize,
+    /// New output brings the view back from scrollback to the live row.
+    pub scroll_to_bottom_on_input: bool,
+    /// When to draw the scrollbar beside a pane.
+    pub scrollbar: ScrollbarPolicy,
 }
 
 impl Default for Settings {
@@ -104,6 +122,9 @@ impl Default for Settings {
             in_app_notifications: true,
             system_notifications: true,
             tab_style: TabStyle::Detailed,
+            scrollback_lines: 10_000,
+            scroll_to_bottom_on_input: false,
+            scrollbar: ScrollbarPolicy::Auto,
         }
     }
 }
@@ -882,6 +903,20 @@ pub(crate) fn system_dark() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollback_settings_default_to_the_current_behaviour_and_round_trip() {
+        let settings = Settings::default();
+        assert_eq!(settings.scrollback_lines, 10_000);
+        assert!(!settings.scroll_to_bottom_on_input);
+        assert_eq!(settings.scrollbar, ScrollbarPolicy::Auto);
+
+        let text = toml::to_string_pretty(&settings).expect("serialize settings");
+        assert!(text.contains("scrollback_lines = 10000"));
+        let back: Settings = toml::from_str(&text).expect("parse settings");
+        assert_eq!(back.scrollback_lines, settings.scrollback_lines);
+        assert_eq!(back.scrollbar, settings.scrollbar);
+    }
 
     #[test]
     fn removing_a_profile_moves_the_default_and_spares_the_last_one() {

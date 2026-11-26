@@ -1253,12 +1253,23 @@ impl Surface {
         true
     }
 
+    /// How far the viewport is from the live bottom, in lines.
+    pub fn display_offset(&self) -> usize {
+        self.terminal.lock().display_offset()
+    }
+
     /// Move the viewport by `delta_lines`.
     pub fn scroll(&self, delta_lines: i32) {
         use rio_vt::crosswords::grid::Scroll;
         self.terminal
             .lock()
             .scroll_display(Scroll::Delta(delta_lines));
+    }
+
+    /// Bring the viewport back to the live bottom.
+    pub fn scroll_to_bottom(&self) {
+        use rio_vt::crosswords::grid::Scroll;
+        self.terminal.lock().scroll_display(Scroll::Bottom);
     }
 
     /// Begin a selection. `side` says which half of the cell the pointer

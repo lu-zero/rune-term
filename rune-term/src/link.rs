@@ -208,6 +208,13 @@ impl Drop for PtyLink {
     }
 }
 
+/// New output can pull a viewport that is in history back to the live row.
+fn snap_to_bottom(shared: &Shared, surface: &Surface) {
+    if shared.scroll_to_bottom() && surface.display_offset() > 0 {
+        surface.scroll_to_bottom();
+    }
+}
+
 fn reader_thread(
     mut reader: File,
     surface: Arc<Surface>,
@@ -223,6 +230,7 @@ fn reader_thread(
                     Ok(0) => break,
                     Ok(n) => {
                         surface.inject_output(&buf[..n]);
+                        snap_to_bottom(&shared, &surface);
                         shared.raise(id);
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
@@ -437,6 +445,32 @@ mod tests {
             "the original size comes back"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn output_can_pull_the_view_out_of_scrollback() {
+        let shared = Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let surface = Arc::new(
+            engine
+                .create_surface(&SurfaceDesc {
+                    cols: 20,
+                    rows: 4,
+                    ..SurfaceDesc::default()
+                })
+                .expect("create surface"),
+        );
+        surface.inject_output(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
+        surface.scroll(2);
+        assert!(surface.display_offset() > 0);
+
+        shared.set_scroll_to_bottom(false);
+        snap_to_bottom(&shared, &surface);
+        assert!(surface.display_offset() > 0, "the default pins the view");
+
+        shared.set_scroll_to_bottom(true);
+        snap_to_bottom(&shared, &surface);
+        assert_eq!(surface.display_offset(), 0);
     }
 
     #[test]

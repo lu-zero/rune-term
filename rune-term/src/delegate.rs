@@ -104,6 +104,8 @@ pub struct Shared {
         )>,
     >,
     rearms: AtomicUsize,
+    #[cfg(feature = "pty")]
+    scroll_to_bottom: AtomicBool,
 }
 
 pub(crate) enum HostEvent {
@@ -163,6 +165,8 @@ impl Shared {
             window_size: Mutex::new(None),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
+            #[cfg(feature = "pty")]
+            scroll_to_bottom: AtomicBool::new(false),
         })
     }
 
@@ -244,6 +248,16 @@ impl Shared {
         if let Some(text) = text {
             self.tab_text.lock().expect("tab text").insert(id, text);
         }
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn set_scroll_to_bottom(&self, on: bool) {
+        self.scroll_to_bottom.store(on, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn scroll_to_bottom(&self) -> bool {
+        self.scroll_to_bottom.load(Ordering::Relaxed)
     }
 
     /// The surface whose tab is active, so its keeper can restore the selection.
@@ -515,8 +529,12 @@ pub(crate) fn surface_desc_for(
     resolved: &crate::settings::Resolved,
     cols: u16,
     rows: u16,
+    scrollback: usize,
 ) -> SurfaceDesc {
-    let mut desc = SurfaceDesc::default();
+    let mut desc = SurfaceDesc {
+        scrollback,
+        ..SurfaceDesc::default()
+    };
     if cols > 0 {
         desc.cols = cols;
     }
@@ -562,7 +580,12 @@ pub(crate) fn open_host(
         .map(str::to_owned)
         .unwrap_or_else(|| model.config.default_profile_name().to_owned());
     let resolved = model.config.resolve_profile(&profile);
-    let desc = surface_desc_for(&resolved, cols, rows);
+    let desc = surface_desc_for(
+        &resolved,
+        cols,
+        rows,
+        model.config.settings.scrollback_lines,
+    );
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
     #[cfg(feature = "pty")]
@@ -587,6 +610,7 @@ pub(crate) fn open_adopted(
     let desc = SurfaceDesc {
         cols,
         rows,
+        scrollback: model.config.settings.scrollback_lines,
         ..SurfaceDesc::default()
     };
     let surface = open_bare(model, mark, cols, rows, &desc);
@@ -683,6 +707,10 @@ pub(crate) fn open_bare(
 }
 
 pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(feature = "pty")]
+    model
+        .shared
+        .set_scroll_to_bottom(model.config.settings.scroll_to_bottom_on_input);
     crate::menu::sync(model);
     let events = model.shared.take_events();
     let mut chrome = false;

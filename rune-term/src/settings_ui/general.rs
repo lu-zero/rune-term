@@ -5,7 +5,7 @@ use rune::{col, el, row, text, El, ScrollSpec};
 use rune_kit::{Kit, SegmentedControl, Switch};
 
 use super::SettingsModel;
-use crate::settings::{OnClose, Settings, TabStyle};
+use crate::settings::{OnClose, ScrollbarPolicy, Settings, TabStyle};
 
 /// Build the General tab.
 pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
@@ -91,6 +91,59 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .build(kit)
         .key("tab-style");
 
+    const SCROLLBACK_CHOICES: &[(&str, usize)] = &[
+        ("1,000", 1_000),
+        ("10,000", 10_000),
+        ("50,000", 50_000),
+        ("100,000", 100_000),
+    ];
+    let at = SCROLLBACK_CHOICES
+        .iter()
+        .position(|(_, lines)| *lines == settings.scrollback_lines)
+        .unwrap_or(1);
+    let scrollback_lines =
+        SegmentedControl::new(&["1,000", "10,000", "50,000", "100,000"], Some(at))
+            .label("Scrollback lines")
+            .width(Some(204.0))
+            .on_pick(|m: &mut SettingsModel, at, _tx| {
+                change(m, |settings| {
+                    settings.scrollback_lines = SCROLLBACK_CHOICES[at].1
+                });
+            })
+            .build(kit)
+            .key("scrollback-lines");
+
+    let snap = Switch::new(settings.scroll_to_bottom_on_input)
+        .label("Scroll to the bottom when output arrives")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| {
+                settings.scroll_to_bottom_on_input = !settings.scroll_to_bottom_on_input
+            });
+        })
+        .build(kit)
+        .key("scroll-to-bottom");
+
+    let at = match settings.scrollbar {
+        ScrollbarPolicy::Auto => 0,
+        ScrollbarPolicy::Always => 1,
+        ScrollbarPolicy::Never => 2,
+    };
+    let scrollbar = SegmentedControl::new(&["Auto", "Always", "Never"], Some(at))
+        .label("Scrollbar")
+        .width(Some(204.0))
+        .on_pick(|m: &mut SettingsModel, at, _tx| {
+            change(m, |settings| {
+                settings.scrollbar = [
+                    ScrollbarPolicy::Auto,
+                    ScrollbarPolicy::Always,
+                    ScrollbarPolicy::Never,
+                ][at]
+            });
+        })
+        .build(kit)
+        .key("scrollbar");
+
     let body = col()
         .w_full()
         .grow(1.0)
@@ -142,6 +195,31 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 "When the program reports the mouse, pass the right-click through instead of opening the menu.",
                 report,
             )],
+        ))
+        .child(section(
+            kit,
+            "general-scrollback",
+            "Scrollback",
+            vec![
+                setting(
+                    kit,
+                    "Scrollback lines",
+                    "How much history a new pane keeps. Takes effect when the pane opens.",
+                    scrollback_lines,
+                ),
+                setting(
+                    kit,
+                    "Scroll to the bottom on output",
+                    "New output pulls the view back from history to the live row.",
+                    snap,
+                ),
+                setting(
+                    kit,
+                    "Scrollbar",
+                    "Auto shows it while there is history; Always keeps it; Never hides it.",
+                    scrollbar,
+                ),
+            ],
         ))
         .child(section(
             kit,

@@ -73,7 +73,10 @@ The public-item documentation sweep is recorded in
       `Surface::scroll`. The thumb is painted in the compositor, so a
       wheel does not commit the view. The cursor stays hidden while
       the view is in history. Shift+PageUp and Shift+PageDown are
-      unchanged.
+      unchanged. `[settings] scrollback_lines` sets the history cap for
+      new panes; `scroll_to_bottom_on_input` optionally pulls the view
+      back on output (WezTerm's default, iTerm2's opposite); and
+      `scrollbar` picks auto, always or never.
 - [x] **13. Search.** Cmd+F (Ctrl+Shift+F off macOS) opens a field
       over the pane. The field takes focus, so a key does not reach
       the shell. `Surface::search` matches are tinted on the viewport

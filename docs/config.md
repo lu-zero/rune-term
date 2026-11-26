@@ -48,6 +48,9 @@ light = "Flexoki Light"
 - `in_app_notifications`: default `true`. Show OSC 9 and OSC 777 notifications as toasts in the window, on every platform.
 - `system_notifications`: default `true`. Also post them to the system where Rune supports it (macOS from a bundle, Windows with an identity; not Linux).
 - `tab_style`: `"detailed"`, the default, or `"compact"`. With `detailed`, the tab strip grows taller while a tab has a subtitle, and tabs may take the width their title or subtitle needs, between 132 and 280 points; when they cannot all fit, they fall back to a uniform 160, then 132, then their natural widths with horizontal scrolling up to twice the strip's width. `compact` uses one line and ignores the status width, and the settings window always stays thin.
+- `scrollback_lines`: default `10000`. How much history a new pane keeps; it takes effect when the pane opens. The General tab offers 1,000, 10,000, 50,000 and 100,000.
+- `scroll_to_bottom_on_input`: default `false`. With `true`, new output pulls the view back from history to the live row, as WezTerm does by default; `false` keeps the view where you put it, as iTerm2 does.
+- `scrollbar`: `"auto"`, the default, `"always"` or `"never"`. `auto` shows the bar while there is history or the view is in it, then fades it, and hides it while a program owns the mouse. `always` keeps it visible even without history; `never` hides it but leaves the wheel and keyboard scrolling intact.
 - `adaptive_theme`: two theme names. When both are non-empty and the profile has no theme, the desktop appearance picks `dark` or `light`. On macOS that is `AppleInterfaceStyle`. Elsewhere, and when the appearance cannot be read, `dark` is used. The pair is not watched while the app is running. Duplicating a theme clears the pair and pins the copy; so does choosing Dark or Light for a paired entry.
 
 `version` is required. Unknown keys are ignored.
