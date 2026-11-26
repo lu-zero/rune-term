@@ -1,4 +1,4 @@
-//! Persisted window geometry across a handover restart.
+//! Persisted window geometry across a restart.
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,17 +9,34 @@ const FILE: &str = "window.size";
 
 fn path() -> Option<PathBuf> {
     let xdg = etcetera::base_strategy::Xdg::new().ok()?;
+    Some(xdg.state_dir()?.join("rune-term").join(FILE))
+}
+
+/// Where the geometry lived before it moved to the state directory.
+fn old_path() -> Option<PathBuf> {
+    let xdg = etcetera::base_strategy::Xdg::new().ok()?;
     let dir = xdg.runtime_dir().unwrap_or_else(std::env::temp_dir);
     Some(dir.join("rune-term").join(FILE))
 }
 
-/// The size of the last live window, in points.
-pub(crate) fn load() -> Option<(f32, f32)> {
-    let text = fs::read_to_string(path()?).ok()?;
+fn parse(text: &str) -> Option<(f32, f32)> {
     let mut parts = text.split_whitespace();
     let width = parts.next()?.parse().ok()?;
     let height = parts.next()?.parse().ok()?;
     Some((width, height))
+}
+
+/// The size of the last live window, in points.
+pub(crate) fn load() -> Option<(f32, f32)> {
+    let path = path()?;
+    if let Ok(text) = fs::read_to_string(&path) {
+        return parse(&text);
+    }
+    // Carry forward a size written by a build that still used the temp dir.
+    let text = fs::read_to_string(old_path()?).ok()?;
+    let size = parse(&text)?;
+    save(size);
+    Some(size)
 }
 
 /// Remember the size of the live window so the next launch opens at it.
