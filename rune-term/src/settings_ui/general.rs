@@ -92,26 +92,26 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .key("tab-style");
 
     const SCROLLBACK_CHOICES: &[(&str, usize)] = &[
-        ("1,000", 1_000),
-        ("10,000", 10_000),
-        ("50,000", 50_000),
-        ("100,000", 100_000),
+        ("1k", 1_000),
+        ("10k", 10_000),
+        ("50k", 50_000),
+        ("100k", 100_000),
+        ("∞", 0),
     ];
     let at = SCROLLBACK_CHOICES
         .iter()
         .position(|(_, lines)| *lines == settings.scrollback_lines)
         .unwrap_or(1);
-    let scrollback_lines =
-        SegmentedControl::new(&["1,000", "10,000", "50,000", "100,000"], Some(at))
-            .label("Scrollback lines")
-            .width(Some(204.0))
-            .on_pick(|m: &mut SettingsModel, at, _tx| {
-                change(m, |settings| {
-                    settings.scrollback_lines = SCROLLBACK_CHOICES[at].1
-                });
-            })
-            .build(kit)
-            .key("scrollback-lines");
+    let scrollback_lines = SegmentedControl::new(&["1k", "10k", "50k", "100k", "∞"], Some(at))
+        .label("Scrollback lines")
+        .width(Some(204.0))
+        .on_pick(|m: &mut SettingsModel, at, _tx| {
+            change(m, |settings| {
+                settings.scrollback_lines = SCROLLBACK_CHOICES[at].1
+            });
+        })
+        .build(kit)
+        .key("scrollback-lines");
 
     let snap = Switch::new(settings.scroll_to_bottom_on_input)
         .label("Scroll to the bottom when output arrives")
@@ -204,7 +204,7 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 setting(
                     kit,
                     "Scrollback lines",
-                    "How much history a new pane keeps. Takes effect when the pane opens.",
+                    "How much history a new pane keeps; ∞ keeps it all. Takes effect when the pane opens.",
                     scrollback_lines,
                 ),
                 setting(

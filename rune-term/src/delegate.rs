@@ -525,6 +525,15 @@ pub fn setup(model: &mut Model, waker: Waker) {
     crate::mux::attach_queued(model);
 }
 
+/// Zero means "keep everything"; the grid grows its history as rows scroll.
+fn scrollback_limit(lines: usize) -> usize {
+    if lines == 0 {
+        usize::MAX
+    } else {
+        lines
+    }
+}
+
 pub(crate) fn surface_desc_for(
     resolved: &crate::settings::Resolved,
     cols: u16,
@@ -532,7 +541,7 @@ pub(crate) fn surface_desc_for(
     scrollback: usize,
 ) -> SurfaceDesc {
     let mut desc = SurfaceDesc {
-        scrollback,
+        scrollback: scrollback_limit(scrollback),
         ..SurfaceDesc::default()
     };
     if cols > 0 {
@@ -610,7 +619,7 @@ pub(crate) fn open_adopted(
     let desc = SurfaceDesc {
         cols,
         rows,
-        scrollback: model.config.settings.scrollback_lines,
+        scrollback: scrollback_limit(model.config.settings.scrollback_lines),
         ..SurfaceDesc::default()
     };
     let surface = open_bare(model, mark, cols, rows, &desc);

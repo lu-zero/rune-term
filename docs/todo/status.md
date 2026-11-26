@@ -74,7 +74,8 @@ The public-item documentation sweep is recorded in
       wheel does not commit the view. The cursor stays hidden while
       the view is in history. Shift+PageUp and Shift+PageDown are
       unchanged. `[settings] scrollback_lines` sets the history cap for
-      new panes; `scroll_to_bottom_on_input` optionally pulls the view
+      new panes, with `0` meaning unlimited (memory-bound, like iTerm2);
+      `scroll_to_bottom_on_input` optionally pulls the view
       back on output (WezTerm's default, iTerm2's opposite); and
       `scrollbar` picks auto, always or never.
 - [x] **13. Search.** Cmd+F (Ctrl+Shift+F off macOS) opens a field

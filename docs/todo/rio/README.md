@@ -69,10 +69,10 @@ against the host layer rune-term actually uses:
 
 rune-term builds against `lu-zero/rio` branch `for-rune-term`, rebased on
 `origin/main` at `d2400983` (fork head `993a7cb3`). Current upstream `main` is
-`b13db0193c`. Only two of its non-merge
-changes are still needed: `d7f496b2b9` (prompt rows on resize) and `993a7cb3`
-(PTY size after resizes settle), both in `rio-vt` and described in
-[`reflow.md`](./reflow.md). Both are drafted upstream as
+`b13db0193c`. Its non-merge changes are `d7f496b2b9` (prompt rows on
+resize) and `993a7cb3` (PTY size after resizes settle), both in `rio-vt`
+and described in [`reflow.md`](./reflow.md), plus `e82cba2c` (saturating
+arithmetic so an unbounded `usize::MAX` history cap survives reflow). Both are drafted upstream as
 [#2132](https://github.com/raphamorim/rio/pull/2132) (prompt layout) and
 [#2133](https://github.com/raphamorim/rio/pull/2133) (resize debounce),
 against open issue #1707. The rest is
