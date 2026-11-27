@@ -34,6 +34,8 @@ pub(crate) struct Adopted {
     pub(crate) mode: u32,
     /// Whether this pane's tab was active when the app handed over.
     pub(crate) active: bool,
+    /// The tab's position in the strip when the app handed over.
+    pub(crate) index: usize,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
 }
@@ -110,15 +112,19 @@ pub(crate) fn adopt(model: &mut Model) {
         return;
     };
     let mut active_shell = None;
+    let mut order = Vec::new();
     for ad in adopt_all(&dir) {
         if ad.active {
             active_shell = Some(ad.shell);
         }
+        let index = ad.index;
+        let shell = ad.shell;
         let profile = ad.profile.clone();
         let title = ad.title.clone();
         let subtitle = ad.subtitle.clone();
         if model.terminal.primary().is_none() {
             let id = delegate::open_adopted(model, PANE_MARK, ad);
+            order.push((id, index, shell));
             crate::chrome_view::attach_initial(model, id);
             if let Some(tab) = model.tabs.get_mut(model.active) {
                 if let Some(profile) = profile {
@@ -136,18 +142,43 @@ pub(crate) fn adopt(model: &mut Model) {
                 tab.mru = Some(id);
             }
         } else {
-            crate::tabs::open_adopted(model, ad);
+            let opened = crate::tabs::open_adopted(model, ad);
+            if opened {
+                if let Some(tab) = model.tabs.last() {
+                    if let Some(surface) = crate::tabs::surface_of(tab) {
+                        order.push((surface, index, shell));
+                    }
+                }
+            }
         }
     }
+    model.tabs.sort_by_key(|tab| {
+        crate::tabs::surface_of(tab)
+            .and_then(|surface| {
+                order
+                    .iter()
+                    .find(|(id, _, _)| *id == surface)
+                    .map(|(_, index, _)| *index)
+            })
+            .unwrap_or(usize::MAX)
+    });
     let Some(shell) = active_shell else {
         return;
     };
-    let active = model.tabs.iter().position(|tab| {
-        crate::tabs::surface_of(tab).and_then(|surface| model.shared.shell_of(surface))
-            == Some(shell)
-    });
+    let active = order
+        .iter()
+        .find(|(_, _, pane_shell)| *pane_shell == shell)
+        .and_then(|(surface, _, _)| {
+            model
+                .tabs
+                .iter()
+                .position(|tab| crate::tabs::surface_of(tab) == Some(*surface))
+        });
     if let Some(index) = active {
-        crate::tabs::select(model, index);
+        model.active = index;
+        model
+            .terminal
+            .show(crate::tabs::surface_of(&model.tabs[index]).expect("adopted pane"));
     }
 }
 
@@ -199,6 +230,12 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     let active = line
         .strip_prefix("active=")
         .is_some_and(|value| value.trim() == "1");
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let index = line
+        .strip_prefix("index=")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(usize::MAX);
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: unsafe { File::from_raw_fd(fd) },
@@ -208,6 +245,7 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         subtitle,
         mode,
         active,
+        index,
         winsize: crate::link::winsize_of(fd),
         blob,
     })
@@ -298,6 +336,7 @@ pub(crate) fn hand_over_fd(
     subtitle: String,
     mode: u32,
     active: bool,
+    index: usize,
     dir: &Path,
 ) {
     if fs::create_dir_all(dir).is_err() {
@@ -330,6 +369,7 @@ pub(crate) fn hand_over_fd(
     if active {
         command.arg("--active");
     }
+    command.arg("--index").arg(index.to_string());
     command
         .stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(keeper_stdin) }))
         .stdout(Stdio::null())
@@ -438,6 +478,7 @@ mod tests {
             "working · opencode".to_owned(),
             1 << 3 | 1 << 5,
             true,
+            0,
             &dir,
         );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
@@ -448,6 +489,7 @@ mod tests {
         assert_eq!(adopted.subtitle, "working · opencode");
         assert_eq!(adopted.mode, 1 << 3 | 1 << 5);
         assert!(adopted.active);
+        assert_eq!(adopted.index, 0);
         adopted
             .fd
             .write_all(b"hi\r")

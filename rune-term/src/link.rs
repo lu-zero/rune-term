@@ -114,16 +114,6 @@ impl PtyLink {
         })
     }
 
-    /// The shell this link owns, when the keeper handed it over.
-    pub(crate) fn shell(&self) -> Option<u32> {
-        match &self.core {
-            Core::Spawned(slot) => slot
-                .as_ref()
-                .and_then(|pty| u32::try_from(*pty.child.pid).ok()),
-            Core::Adopted { shell, .. } => Some(*shell),
-        }
-    }
-
     /// Ask the program in front of an adopted shell to redraw. TIOCSWINSZ
     /// raises SIGWINCH only when the size changes, and programs that compare
     /// sizes ignore a bare signal. Widen by one column, then put the original
@@ -242,7 +232,14 @@ fn reader_thread(
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        surface.inject_output(&buf[..n]);
+                        let chunk = &buf[..n];
+                        if let Some((_, url)) = crate::delegate::open_url_request(chunk) {
+                            shared.push(crate::delegate::HostEvent::OpenUrl { url });
+                        }
+                        if crate::delegate::asks_for_upload(chunk) {
+                            shared.push(crate::delegate::HostEvent::RequestUpload { surface: id });
+                        }
+                        surface.inject_output(chunk);
                         snap_to_bottom(&shared, &surface);
                         shared.raise(id);
                     }

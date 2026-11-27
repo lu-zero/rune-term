@@ -1,6 +1,7 @@
 //! The delegate runs on the PTY reader thread and on the UI thread from `inject_output`.
 //! It enqueues chrome and wakes. It does not write `Model`.
 
+#[cfg(feature = "pty")]
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -97,6 +98,8 @@ pub struct Shared {
     mux_input: Mutex<HashMap<SurfaceId, MuxInput>>,
     #[cfg(feature = "pty")]
     active_surface: Mutex<Option<SurfaceId>>,
+    #[cfg(feature = "pty")]
+    tab_index: Mutex<HashMap<SurfaceId, usize>>,
     window_size: Mutex<Option<(f32, f32)>>,
     control: Mutex<
         Vec<(
@@ -135,10 +138,12 @@ pub(crate) enum HostEvent {
         close: crate::closing::Close,
         running: Vec<String>,
     },
+    #[cfg(feature = "pty")]
     /// A program asked the terminal to upload a file; answer with the clipboard image.
     RequestUpload {
         surface: SurfaceId,
     },
+    #[cfg(feature = "pty")]
     /// A program asked the terminal to open a URL through iTerm2's OpenURL.
     OpenUrl {
         /// The URL to open.
@@ -146,8 +151,9 @@ pub(crate) enum HostEvent {
     },
 }
 
+#[cfg(feature = "pty")]
 /// iTerm2's request to open a URL, carrying base64 in `OpenURL=:`.
-fn open_url_request(bytes: &[u8]) -> Option<(usize, String)> {
+pub(crate) fn open_url_request(bytes: &[u8]) -> Option<(usize, String)> {
     const PREFIX: &[u8] = b"\x1b]1337;OpenURL=:";
     let at = bytes
         .windows(PREFIX.len())
@@ -164,9 +170,10 @@ fn open_url_request(bytes: &[u8]) -> Option<(usize, String)> {
     Some((at + PREFIX.len() + end, String::from_utf8(url).ok()?))
 }
 
+#[cfg(feature = "pty")]
 /// iTerm2's request for the terminal to upload a file, which we answer from
 /// the clipboard image.
-fn asks_for_upload(bytes: &[u8]) -> bool {
+pub(crate) fn asks_for_upload(bytes: &[u8]) -> bool {
     const PREFIX: &[u8] = b"\x1b]1337;RequestUpload";
     bytes.windows(PREFIX.len()).any(|window| window == PREFIX)
 }
@@ -197,6 +204,8 @@ impl Shared {
             mux_input: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             active_surface: Mutex::new(None),
+            #[cfg(feature = "pty")]
+            tab_index: Mutex::new(HashMap::new()),
             window_size: Mutex::new(None),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
@@ -306,20 +315,29 @@ impl Shared {
         *self.active_surface.lock().expect("active surface")
     }
 
+    #[cfg(feature = "pty")]
+    pub(crate) fn note_tab_index(&self, surface: SurfaceId, index: usize) {
+        self.tab_index
+            .lock()
+            .expect("tab index")
+            .insert(surface, index);
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn tab_index(&self, surface: SurfaceId) -> usize {
+        self.tab_index
+            .lock()
+            .expect("tab index")
+            .get(&surface)
+            .copied()
+            .unwrap_or(usize::MAX)
+    }
+
     pub(crate) fn is_mux(&self, surface: SurfaceId) -> bool {
         self.mux_input
             .lock()
             .expect("mux input")
             .contains_key(&surface)
-    }
-
-    #[cfg(feature = "pty")]
-    pub(crate) fn shell_of(&self, surface: SurfaceId) -> Option<u32> {
-        self.links
-            .lock()
-            .expect("links")
-            .get(&surface)
-            .and_then(crate::link::PtyLink::shell)
     }
 
     /// Remember the live window's size so a restart opens at the same geometry.
@@ -520,12 +538,6 @@ impl SurfaceDelegate for Delegate {
     }
 
     fn output(&self, surface: SurfaceId, bytes: &[u8]) {
-        if let Some((_, url)) = open_url_request(bytes) {
-            self.shared.push(HostEvent::OpenUrl { url });
-        }
-        if asks_for_upload(bytes) {
-            self.shared.push(HostEvent::RequestUpload { surface });
-        }
         if let Some((input, pane)) = self
             .shared
             .mux_input
@@ -733,6 +745,7 @@ pub(crate) fn handover_all() {
             subtitle,
             shared.mode_of(id),
             active == Some(id),
+            shared.tab_index(id),
             &dir,
         );
     }
@@ -830,6 +843,11 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             .iter()
             .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
             .collect();
+        for (index, tab) in model.tabs.iter().enumerate() {
+            if let Some(surface) = crate::tabs::surface_of(tab) {
+                model.shared.note_tab_index(surface, index);
+            }
+        }
         for surface in surfaces {
             model.shared.note_tab_text(surface, model);
             if let Some(host) = model.terminal.get(surface) {
@@ -859,6 +877,7 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
         HostEvent::Running { close, running } => {
             crate::closing::answered(model, close, running, tx)
         }
+        #[cfg(feature = "pty")]
         HostEvent::RequestUpload { surface } => {
             tx.read_clipboard(move |model: &mut Model, content, tx| {
                 if let Some(image) = content.image() {
@@ -868,6 +887,7 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
             });
             true
         }
+        #[cfg(feature = "pty")]
         HostEvent::OpenUrl { url, .. } => {
             use rune_term_core::hyperlink::{open_decision, OpenDecision};
             match open_decision(&url) {

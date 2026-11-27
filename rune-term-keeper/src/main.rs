@@ -38,10 +38,13 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
     let active = std::env::args().any(|arg| arg == "--active");
+    let index = arg("--index")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
     if let Err(err) = serve(
-        &socket, master, shell, profile, title, subtitle, mode, active,
+        &socket, master, shell, profile, title, subtitle, mode, active, index,
     ) {
         eprintln!("rune-term-keeper: {err}");
     }
@@ -67,6 +70,7 @@ fn serve(
     subtitle: String,
     mode: u32,
     active: bool,
+    index: usize,
 ) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -119,6 +123,7 @@ fn serve(
                     &subtitle,
                     mode,
                     active,
+                    index,
                 );
                 break;
             }
@@ -142,6 +147,7 @@ fn serve_connection(
     subtitle: &str,
     mode: u32,
     active: bool,
+    index: usize,
 ) {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
@@ -150,7 +156,7 @@ fn serve_connection(
     let _ = stream.write_all(ring);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\n",
             profile.clone().unwrap_or_default(),
             u8::from(active)
         )
