@@ -381,7 +381,7 @@ fn deliver(
         && !mods.cmd
         && !mods.logo
         && !mods.shift
-        && (model.shared.is_mux(surface) || model.shared.running(surface).is_some())
+        && model.shared.is_mux(surface)
     {
         let fallback = mapped.clone();
         tx.read_clipboard(move |model: &mut Model, content, tx| {
