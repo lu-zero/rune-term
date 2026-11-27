@@ -371,9 +371,9 @@ fn deliver(
     else {
         return false;
     };
-    // Ctrl+V reaches a TUI as a key, and a remote TUI cannot read the user's
-    // clipboard itself. When a program is in front, treat it as a paste; a
-    // shell at its prompt keeps Ctrl+V as "literal next key".
+    // A remote TUI cannot read the user's clipboard itself. When a program is
+    // in front, inject a clipboard image; every other Ctrl+V stays a key so
+    // the program's own text/image paste handling still runs.
     if pressed
         && code == term_input::PhysicalKeyCode::KeyV
         && mods.ctrl
@@ -388,9 +388,9 @@ fn deliver(
             if let Some(image) = content.image() {
                 crate::selection::send_image(model, surface, image.png());
                 tx.live_only();
-            } else if !content.text().is_empty() {
-                crate::selection::on_paste(model, content.text(), tx);
-            } else if let Some(host) = model.terminal.get_mut(surface) {
+                return;
+            }
+            if let Some(host) = model.terminal.get_mut(surface) {
                 if core_terminal::deliver_mapped_key(host, &fallback) {
                     tx.wake_after(Duration::ZERO);
                 }

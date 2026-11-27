@@ -67,8 +67,9 @@ The public-item documentation sweep is recorded in
       control bytes the tty would act on with spaces. OSC 52 still drops the
       payload and logs its type and length. An image paste goes to the
       focused program as iTerm2's multipart `OSC 1337;File` sequence
-      rather than being displayed here. Ctrl+V is treated as a paste while
-      a program runs in the pane (a shell keeps it as literal-next); local
+      rather than being displayed here. Ctrl+V injects the image while a
+      program runs in the pane and forwards the key otherwise, so text and
+      the program's own paste handling are unchanged; local
       panes send it through their
       PTY, so SSH is covered too. Tmux and rmux get a DCS `tmux;` passthrough
       wrapper and `allow-passthrough` is set on attach; a `RequestUpload` query is answered
