@@ -33,16 +33,29 @@ pub struct PtyLink {
 }
 
 impl PtyLink {
+    #[cfg(test)]
     pub fn spawn(
         surface: Arc<Surface>,
         desc: &SurfaceDesc,
         shared: Arc<Shared>,
     ) -> io::Result<Self> {
+        Self::spawn_with_env(surface, desc, shared, Vec::new())
+    }
+
+    /// Spawn with extra environment entries, such as a terminal link helper.
+    pub fn spawn_with_env(
+        surface: Arc<Surface>,
+        desc: &SurfaceDesc,
+        shared: Arc<Shared>,
+        extra: Vec<(String, String)>,
+    ) -> io::Result<Self> {
+        let mut child_env = env();
+        child_env.extend(extra);
         let pty = teletypewriter::create_pty_with_spawn(
             desc.shell.as_deref(),
             desc.args.clone(),
             &desc.working_dir,
-            Some(env()),
+            Some(child_env),
             desc.cols,
             desc.rows,
             desc.pixel_width,

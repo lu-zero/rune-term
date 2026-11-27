@@ -73,6 +73,11 @@ pub enum ScrollbarPolicy {
     Never,
 }
 
+/// A POSIX `BROWSER` that asks the terminal to open the URL instead of
+/// starting a browser on the machine the shell runs on.
+pub const BROWSER_HELPER: &str =
+    r#"sh -c 'printf "\033]1337;OpenURL=:%s\007" "$(printf %s "$1" | base64 | tr -d "\n")"' sh"#;
+
 /// App-wide settings from config.toml.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -197,6 +202,9 @@ pub struct Profile {
     #[serde(skip_serializing_if = "OptionAsAlt::is_none")]
     /// Which Option keys act as Alt on macOS.
     pub option_as_alt: OptionAsAlt,
+    /// Inject a `BROWSER` helper so links open through this terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browse: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +271,7 @@ impl Default for Profile {
             session: None,
             on_close: None,
             option_as_alt: OptionAsAlt::None,
+            browse: false,
         }
     }
 }

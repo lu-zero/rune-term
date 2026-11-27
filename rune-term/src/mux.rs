@@ -434,6 +434,8 @@ fn attach_via(
     )?;
     if matches!(target.program, Program::Tmux | Program::Rmux) {
         let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
+        let helper = crate::settings::BROWSER_HELPER;
+        let _ = input.send(format!("set-environment -g BROWSER {helper}\n").into_bytes());
     }
     model.tab_groups.push(TabGroup {
         id: group,

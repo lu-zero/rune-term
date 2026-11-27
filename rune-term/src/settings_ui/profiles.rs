@@ -4,7 +4,9 @@
 
 use font_picker::FontPicker;
 use rune::{col, el, row, Cx, El, ScrollSpec, TextEdit};
-use rune_kit::{ComboboxState, Field, Kit, SegmentedControl, Select, SelectAppearance, TextInput};
+use rune_kit::{
+    ComboboxState, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput,
+};
 
 use super::SettingsModel;
 use crate::settings::{self, Profile, ShellSpec};
@@ -49,6 +51,8 @@ pub struct ProfileDraft {
     pub transport: settings::Transport,
     /// Option-as-Alt override.
     pub option_as_alt: settings::OptionAsAlt,
+    /// Whether links open through this terminal.
+    pub browse: bool,
 }
 
 impl ProfileDraft {
@@ -101,6 +105,7 @@ impl ProfileDraft {
             on_close: profile.on_close,
             transport: profile.transport,
             option_as_alt: profile.option_as_alt,
+            browse: profile.browse,
         }
     }
 
@@ -182,6 +187,7 @@ impl ProfileDraft {
                 on_close: self.on_close,
                 transport: self.transport,
                 option_as_alt: self.option_as_alt,
+                browse: self.browse,
             },
         ))
     }
@@ -380,6 +386,18 @@ pub fn editor(
                 ))),
         )
     };
+    let body = body.child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(half(
+                Field::new()
+                    .label("Open links via terminal")
+                    .control(browse_switch(kit, model.profile.browse))
+                    .build(kit),
+            ))
+            .child(half(el())),
+    );
     let body = match cfg!(target_os = "macos") {
         true => body.child(
             row()
@@ -497,6 +515,22 @@ fn transport(kit: &Kit, current: settings::Transport) -> El {
             reflect_field(m, |draft, profile| {
                 let changed = profile.transport != draft.transport;
                 profile.transport = draft.transport;
+                Ok(changed)
+            });
+        })
+        .build(kit)
+}
+
+/// Send link opens back through the terminal with a `BROWSER` helper.
+fn browse_switch(kit: &Kit, current: bool) -> El {
+    Switch::new(current)
+        .label("Inject a BROWSER helper for links")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            m.profile.browse = !m.profile.browse;
+            reflect_field(m, |draft, profile| {
+                let changed = profile.browse != draft.browse;
+                profile.browse = draft.browse;
                 Ok(changed)
             });
         })

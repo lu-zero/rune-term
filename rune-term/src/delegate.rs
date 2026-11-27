@@ -1,6 +1,7 @@
 //! The delegate runs on the PTY reader thread and on the UI thread from `inject_output`.
 //! It enqueues chrome and wakes. It does not write `Model`.
 
+use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -138,6 +139,29 @@ pub(crate) enum HostEvent {
     RequestUpload {
         surface: SurfaceId,
     },
+    /// A program asked the terminal to open a URL through iTerm2's OpenURL.
+    OpenUrl {
+        /// The URL to open.
+        url: String,
+    },
+}
+
+/// iTerm2's request to open a URL, carrying base64 in `OpenURL=:`.
+fn open_url_request(bytes: &[u8]) -> Option<(usize, String)> {
+    const PREFIX: &[u8] = b"\x1b]1337;OpenURL=:";
+    let at = bytes
+        .windows(PREFIX.len())
+        .position(|part| part == PREFIX)?;
+    let after = &bytes[at + PREFIX.len()..];
+    let end = after
+        .iter()
+        .position(|&byte| byte == b'\x07')
+        .or_else(|| after.windows(2).position(|part| part == b"\x1b\\"))?;
+    let payload = std::str::from_utf8(&after[..end]).ok()?;
+    let url = base64::engine::general_purpose::STANDARD
+        .decode(payload.as_bytes())
+        .ok()?;
+    Some((at + PREFIX.len() + end, String::from_utf8(url).ok()?))
 }
 
 /// iTerm2's request for the terminal to upload a file, which we answer from
@@ -496,6 +520,9 @@ impl SurfaceDelegate for Delegate {
     }
 
     fn output(&self, surface: SurfaceId, bytes: &[u8]) {
+        if let Some((_, url)) = open_url_request(bytes) {
+            self.shared.push(HostEvent::OpenUrl { url });
+        }
         if asks_for_upload(bytes) {
             self.shared.push(HostEvent::RequestUpload { surface });
         }
@@ -620,8 +647,20 @@ pub(crate) fn open_host(
     let id = surface.id();
     #[cfg(feature = "pty")]
     {
-        let link = crate::link::PtyLink::spawn(surface, &desc, Arc::clone(&model.shared))
-            .expect("spawn shell");
+        let mut extra = Vec::new();
+        if model
+            .config
+            .profile(&profile)
+            .is_some_and(|profile| profile.browse)
+        {
+            extra.push((
+                "BROWSER".to_owned(),
+                crate::settings::BROWSER_HELPER.to_owned(),
+            ));
+        }
+        let link =
+            crate::link::PtyLink::spawn_with_env(surface, &desc, Arc::clone(&model.shared), extra)
+                .expect("spawn shell");
         model.shared.insert_link(id, link);
         model.shared.note_profile(id, profile);
     }
@@ -827,6 +866,20 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
                     tx.live_only();
                 }
             });
+            true
+        }
+        HostEvent::OpenUrl { url, .. } => {
+            use rune_term_core::hyperlink::{open_decision, OpenDecision};
+            match open_decision(&url) {
+                OpenDecision::Open => {
+                    if let Err(err) = tx.open_url(&url) {
+                        eprintln!("not opening link {url}: {err}");
+                    }
+                }
+                OpenDecision::Confirm => model.pending_link_open = Some(url),
+                OpenDecision::Refuse => {}
+            }
+            tx.wake_after(std::time::Duration::ZERO);
             true
         }
         HostEvent::Clipboard { kind, len, .. } => {
@@ -1403,6 +1456,14 @@ mod pty_tests {
             "{:?}",
             shared.running(busy.id())
         );
+    }
+
+    #[test]
+    fn an_open_url_sequence_is_decoded() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode("https://example.com/a?b=c");
+        let bytes = format!("\x1b]1337;OpenURL=:{encoded}\x07");
+        let (_, url) = open_url_request(bytes.as_bytes()).expect("open url");
+        assert_eq!(url, "https://example.com/a?b=c");
     }
 
     #[test]
