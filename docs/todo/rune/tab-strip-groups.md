@@ -37,6 +37,27 @@ answered for rune-term: no, because a tmux window belongs to its session.
 Browsers allow it. That difference is another reason to keep the policy in
 the app's widget.
 
+## Upstream reply
+
+The reply to #2543 confirms the building blocks we already have:
+
+- `rune::open_window` makes a window at runtime; `App::turn_scope` /
+  `WindowSpec::turn_scope` can share a store across windows without locks,
+  and `WindowSpec::state` can move state into a new window. For a live drag
+  there is `TabStrip::on_tear_move`, `TabDragState::hand_off` and
+  `set_incoming` / `incoming_slot`, with `WindowSpec::inactive()`.
+- There is no decision yet on group support in `TabStrip`. `TabBreak` is
+  static and `TabDragState` tracks one tab (`index`), so dragging a break
+  would not coordinate with the strip's shifts, ghosts or incoming gap.
+  The open design question is a dedicated `TabGroup` API with group reorder
+  and tear-out handlers versus leaving groups to apps.
+
+I added Firefox as prior art in the same issue: since Firefox 138 (2025),
+groups are created by dragging a tab onto another, repositioned by dragging
+the group, collapsed by clicking its label, and moved to a new window from
+the label's context menu. Single-tab tear-out is older Firefox behaviour.
+So this is a mainstream browser pattern, not a terminal-specific need.
+
 Status: keep the custom strip. #2543 only asks whether upstream plans group
 drag/tear-out building blocks; it does not ask for an implementation for
 rune-term. This file records why the earlier proposal was dropped.
