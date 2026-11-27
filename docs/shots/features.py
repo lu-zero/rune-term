@@ -30,6 +30,16 @@ elif mode == "link":
         "  Hold Command over the address to reveal the whole URL.",
         "  Right-click a link to open or copy it.",
     ]
+elif mode == "links":
+    url = "https://example.com/a/very/long/path/that/needs/a/tooltip"
+    lines = [
+        "\x1b[1;36mLink forms\x1b[0m",
+        "",
+        "  OSC 8: " + "\x1b]8;;" + url + "\x07" + url + "\x1b]8;;\x07",
+        "  Plain: https://example.com/a/very/long/path",
+        "",
+        "  Hold Command over a row to reveal and underline its address.",
+    ]
 elif mode == "scroll":
     lines = [
         f"\x1b[1;{31 + i % 6}mline {i:03d}\x1b[0m  "

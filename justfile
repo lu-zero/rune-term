@@ -125,6 +125,8 @@ shots:
     term terminal-search truecolor search.json
     term terminal-selection text selection.json
     term terminal-link link link.json
+    term terminal-links links links.json
+    term terminal-links-plain links links-plain.json
     term terminal-scrollback scroll scrollback.json
     term terminal-multilingual multilingual.txt settle.json
 
