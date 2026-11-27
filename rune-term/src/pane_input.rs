@@ -363,6 +363,41 @@ fn deliver(
         return true;
     }
     let mapped = term_input::map_key(code, mods, pressed, repeat, text, consumed);
+    let Some(surface) = model
+        .terminal
+        .host_for_pane(mark, SHOWN_PANE)
+        .or_else(|| model.terminal.primary())
+        .map(|host| host.surface.id())
+    else {
+        return false;
+    };
+    // Ctrl+V reaches a TUI as a key, and a remote TUI cannot read the user's
+    // clipboard itself. When a program is in front, treat it as a paste; a
+    // shell at its prompt keeps Ctrl+V as "literal next key".
+    if pressed
+        && code == term_input::PhysicalKeyCode::KeyV
+        && mods.ctrl
+        && !mods.alt
+        && !mods.cmd
+        && !mods.logo
+        && !mods.shift
+        && (model.shared.is_mux(surface) || model.shared.running(surface).is_some())
+    {
+        let fallback = mapped.clone();
+        tx.read_clipboard(move |model: &mut Model, content, tx| {
+            if let Some(image) = content.image() {
+                crate::selection::send_image(model, surface, image.png());
+                tx.live_only();
+            } else if !content.text().is_empty() {
+                crate::selection::on_paste(model, content.text(), tx);
+            } else if let Some(host) = model.terminal.get_mut(surface) {
+                if core_terminal::deliver_mapped_key(host, &fallback) {
+                    tx.wake_after(Duration::ZERO);
+                }
+            }
+        });
+        return true;
+    }
     let Some(host) = host_mut(model, mark) else {
         return false;
     };
