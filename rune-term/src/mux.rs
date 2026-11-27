@@ -108,6 +108,63 @@ pub(crate) fn queue(target: Target, via: Via, session: Session) {
     *QUEUED.lock().expect("tmux") = Some(Queued::Session(target, via, session_args(session)));
 }
 
+#[cfg(feature = "pty")]
+/// State to persist for a restart: one entry per attached session.
+pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession> {
+    model
+        .muxes
+        .iter()
+        .filter_map(|mux| {
+            let session = mux.session.clone()?;
+            let index = model
+                .tabs
+                .iter()
+                .position(|tab| tab.group == Some(mux.group))
+                .unwrap_or(usize::MAX);
+            let transport = match &mux.via {
+                Via::Pipes => "ssh",
+                Via::Agent(_) => "agent",
+            };
+            Some(crate::session_state::SavedSession {
+                program: mux.target.program.name().to_owned(),
+                host: mux.target.host.clone(),
+                socket: mux.target.socket.clone(),
+                session: Some(session),
+                transport: transport.to_owned(),
+                index,
+            })
+        })
+        .collect()
+}
+
+#[cfg(feature = "pty")]
+/// Attach the sessions the previous instance had open.
+pub(crate) fn restore_saved(model: &mut Model) {
+    for saved in crate::session_state::take() {
+        let Some(program) = Program::from_name(&saved.program) else {
+            continue;
+        };
+        let Some(session) = saved.session else {
+            continue;
+        };
+        let target = Target {
+            program,
+            host: saved.host,
+            socket: saved.socket,
+        };
+        let via = match saved.transport.as_str() {
+            "agent" => Via::Agent(agent::Shared::default()),
+            _ => Via::Pipes,
+        };
+        let _ = attach_via(
+            model,
+            &target,
+            via,
+            &session_args(Session::Attach(&session)),
+        );
+    }
+}
+
 /// The profile `setup` opens: a session one attaches, any other is the first tab's.
 pub(crate) fn queue_profile(name: String) {
     *QUEUED.lock().expect("tmux") = Some(Queued::Profile(name));

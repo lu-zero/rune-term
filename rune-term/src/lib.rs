@@ -29,6 +29,8 @@ mod scheme;
 mod scrollback;
 mod search;
 mod selection;
+#[cfg(feature = "pty")]
+mod session_state;
 /// TOML configuration loading and resolution.
 pub mod settings;
 pub mod settings_ui;

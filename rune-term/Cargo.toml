@@ -15,6 +15,7 @@ name = "rune-term"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
 base64.workspace = true
 rune-term-core.workspace = true
 rune-term-keeper = { workspace = true, optional = true }

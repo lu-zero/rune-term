@@ -100,6 +100,8 @@ pub struct Shared {
     active_surface: Mutex<Option<SurfaceId>>,
     #[cfg(feature = "pty")]
     tab_index: Mutex<HashMap<SurfaceId, usize>>,
+    #[cfg(feature = "pty")]
+    sessions: Mutex<Vec<crate::session_state::SavedSession>>,
     window_size: Mutex<Option<(f32, f32)>>,
     control: Mutex<
         Vec<(
@@ -206,6 +208,8 @@ impl Shared {
             active_surface: Mutex::new(None),
             #[cfg(feature = "pty")]
             tab_index: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            sessions: Mutex::new(Vec::new()),
             window_size: Mutex::new(None),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
@@ -313,6 +317,16 @@ impl Shared {
     #[cfg(feature = "pty")]
     pub(crate) fn active_surface(&self) -> Option<SurfaceId> {
         *self.active_surface.lock().expect("active surface")
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn note_sessions(&self, sessions: Vec<crate::session_state::SavedSession>) {
+        *self.sessions.lock().expect("saved sessions") = sessions;
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn sessions(&self) -> Vec<crate::session_state::SavedSession> {
+        self.sessions.lock().expect("saved sessions").clone()
     }
 
     #[cfg(feature = "pty")]
@@ -720,12 +734,13 @@ pub(crate) fn open_adopted(
 /// keepers hold the masters, and the next instance adopts them.
 #[cfg(all(unix, feature = "pty"))]
 pub(crate) fn handover_all() {
-    if !crate::handover::requested() {
-        return;
-    }
     let Some(shared) = PUBLISHED.lock().expect("harness").clone() else {
         return;
     };
+    crate::session_state::save(&shared.sessions());
+    if !crate::handover::requested() {
+        return;
+    }
     let Some(dir) = crate::handover::keepers_dir() else {
         return;
     };
@@ -848,6 +863,7 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
                 model.shared.note_tab_index(surface, index);
             }
         }
+        model.shared.note_sessions(crate::mux::snapshot(model));
         for surface in surfaces {
             model.shared.note_tab_text(surface, model);
             if let Some(host) = model.terminal.get(surface) {
