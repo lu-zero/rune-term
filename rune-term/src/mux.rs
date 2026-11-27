@@ -432,6 +432,9 @@ fn attach_via(
         &panes,
         Duration::ZERO,
     )?;
+    if matches!(target.program, Program::Tmux) {
+        let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
+    }
     model.tab_groups.push(TabGroup {
         id: group,
         label: target.label(target.program.name()),

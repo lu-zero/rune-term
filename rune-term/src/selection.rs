@@ -65,12 +65,27 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
             return;
         }
         if let Some(host) = model.terminal.primary() {
-            host.surface.write(image_paste_bytes(png));
+            send_image(model, host.surface.id(), png);
             tx.live_only();
         }
         return;
     }
     on_paste(model, content.text(), tx);
+}
+
+/// Send a pasted image to one pane. Through tmux the sequence needs the DCS
+/// wrapper so the outer terminal can draw it if the program echoes it back.
+pub(crate) fn send_image(model: &Model, surface: term_vt::SurfaceId, png: &[u8]) {
+    let Some(host) = model.terminal.get(surface) else {
+        return;
+    };
+    let bytes = image_paste_bytes(png);
+    let bytes = if model.shared.is_mux(surface) {
+        term_mux::tmux::passthrough(&bytes)
+    } else {
+        bytes
+    };
+    host.surface.write(bytes);
 }
 
 /// `OSC 1337;File` in iTerm2's multipart form, so tmux's small OSC limit is

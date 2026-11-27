@@ -134,6 +134,17 @@ pub(crate) enum HostEvent {
         close: crate::closing::Close,
         running: Vec<String>,
     },
+    /// A program asked the terminal to upload a file; answer with the clipboard image.
+    RequestUpload {
+        surface: SurfaceId,
+    },
+}
+
+/// iTerm2's request for the terminal to upload a file, which we answer from
+/// the clipboard image.
+fn asks_for_upload(bytes: &[u8]) -> bool {
+    const PREFIX: &[u8] = b"\x1b]1337;RequestUpload";
+    bytes.windows(PREFIX.len()).any(|window| window == PREFIX)
 }
 
 struct Delegate {
@@ -269,6 +280,13 @@ impl Shared {
     #[cfg(feature = "pty")]
     pub(crate) fn active_surface(&self) -> Option<SurfaceId> {
         *self.active_surface.lock().expect("active surface")
+    }
+
+    pub(crate) fn is_mux(&self, surface: SurfaceId) -> bool {
+        self.mux_input
+            .lock()
+            .expect("mux input")
+            .contains_key(&surface)
     }
 
     #[cfg(feature = "pty")]
@@ -478,6 +496,9 @@ impl SurfaceDelegate for Delegate {
     }
 
     fn output(&self, surface: SurfaceId, bytes: &[u8]) {
+        if asks_for_upload(bytes) {
+            self.shared.push(HostEvent::RequestUpload { surface });
+        }
         if let Some((input, pane)) = self
             .shared
             .mux_input
@@ -798,6 +819,15 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
         HostEvent::MuxLost { group, reason } => crate::mux::lost(model, group, &reason, tx),
         HostEvent::Running { close, running } => {
             crate::closing::answered(model, close, running, tx)
+        }
+        HostEvent::RequestUpload { surface } => {
+            tx.read_clipboard(move |model: &mut Model, content, tx| {
+                if let Some(image) = content.image() {
+                    crate::selection::send_image(model, surface, image.png());
+                    tx.live_only();
+                }
+            });
+            true
         }
         HostEvent::Clipboard { kind, len, .. } => {
             eprintln!("clipboard write dropped ({kind:?}, {len} bytes)");
@@ -1373,6 +1403,12 @@ mod pty_tests {
             "{:?}",
             shared.running(busy.id())
         );
+    }
+
+    #[test]
+    fn a_request_upload_sequence_is_recognised() {
+        assert!(asks_for_upload(b"\x1b]1337;RequestUpload=image/png\x07"));
+        assert!(!asks_for_upload(b"\x1b]1337;File=inline=1\x07"));
     }
 
     #[test]

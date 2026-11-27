@@ -228,6 +228,21 @@ pub fn capture(pane: u32) -> String {
     )
 }
 
+/// Wrap an escape sequence so tmux with `allow-passthrough` sends it to the
+/// outer terminal. tmux expects `ESC P tmux;` and doubles every ESC inside.
+pub fn passthrough(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len() + 16);
+    out.extend_from_slice(b"\x1bPtmux;");
+    for byte in bytes {
+        out.push(*byte);
+        if *byte == 0x1b {
+            out.push(0x1b);
+        }
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
+}
+
 /// Input for a pane, as hex so no byte is taken for tmux syntax. Long input is
 /// several commands.
 pub fn send_keys(pane: u32, bytes: &[u8]) -> String {
@@ -298,6 +313,14 @@ pub fn split_window(pane: u32, axis: Axis) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passthrough_doubles_the_inner_escape() {
+        assert_eq!(
+            passthrough(b"\x1b]0;title\x07"),
+            b"\x1bPtmux;\x1b\x1b]0;title\x07\x1b\\"
+        );
+    }
 
     fn pane(id: u32, cols: u16, rows: u16) -> Layout {
         Layout::Pane { id, cols, rows }
