@@ -173,7 +173,7 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         .w_full()
         .h_full()
         .fill(theme::linear(p.tab_bg))
-        .on_paste(crate::selection::on_paste)
+        .on_paste_content(crate::selection::on_paste_content)
         .child(tab)
         .child(pane);
     if let Some(uri) = &model.pending_link_open {

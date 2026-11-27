@@ -63,6 +63,7 @@ rio-graphics = { git = "https://github.com/raphamorim/rio", branch = "main", def
 rio-vt = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
 corcovado = { git = "https://github.com/raphamorim/rio", branch = "main" }
 
+base64 = "0.23"
 bitflags = "2.9.0"
 bytemuck = { version = "1", features = ["derive"] }
 core-foundation = "0.10.1"

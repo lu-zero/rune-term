@@ -3,9 +3,16 @@
 #[allow(unused_imports)]
 pub use rune_term_core::selection::{kind, tint, Tint};
 
-use rune::Tx;
+use base64::Engine;
+use rune::{ClipboardContent, Tx};
 
+use crate::chrome::Notice;
 use crate::model::Model;
+
+/// iTerm2 limits one OSC sequence to 1 MiB; keep the base64 chunks below it.
+const IMAGE_PART: usize = 512 * 1024;
+/// Larger PNGs are not worth pushing through a PTY as base64 keystrokes.
+const IMAGE_LIMIT: usize = 768 * 1024;
 
 /// Copy the selection onto Rune's clipboard. An empty selection writes nothing.
 pub fn copy(model: &Model, tx: &mut Tx) {
@@ -36,6 +43,49 @@ pub fn on_paste(model: &mut Model, text: &str, tx: &mut Tx) {
         let mark = host.mark;
         model.pending_paste = Some((mark, text.to_owned()));
     }
+}
+
+/// A paste can carry an image as well as text. Images go to the program on
+/// stdin as iTerm2's multipart inline-file sequence, which terminal apps that
+/// accept image attachments read from their input.
+pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut Tx) {
+    if let Some(image) = content.image() {
+        let png = image.png();
+        if png.len() > IMAGE_LIMIT {
+            model.notices.push(Notice {
+                title: "Image too large to paste".to_owned(),
+                detail: format!(
+                    "{} KiB; the limit is {} KiB",
+                    png.len() / 1024,
+                    IMAGE_LIMIT / 1024
+                ),
+                source: None,
+            });
+            tx.live_only();
+            return;
+        }
+        if let Some(host) = model.terminal.primary() {
+            host.surface.write(image_paste_bytes(png));
+            tx.live_only();
+        }
+        return;
+    }
+    on_paste(model, content.text(), tx);
+}
+
+/// `OSC 1337;File` in iTerm2's multipart form, so tmux's small OSC limit is
+/// never reached and a program can read the PNG from its input.
+fn image_paste_bytes(png: &[u8]) -> Vec<u8> {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+    let mut out = Vec::with_capacity(encoded.len() + 64);
+    out.extend_from_slice(b"\x1b]1337;MultipartFile=inline=1\x07");
+    for part in encoded.as_bytes().chunks(IMAGE_PART) {
+        out.extend_from_slice(b"\x1b]1337;FilePart=");
+        out.extend_from_slice(part);
+        out.push(b'\x07');
+    }
+    out.extend_from_slice(b"\x1b]1337;FileEnd\x07");
+    out
 }
 
 /// Send the paste the user confirmed, to the pane that received it.
@@ -125,5 +175,21 @@ mod tests {
         assert_ne!(selected.bg, [0, 0, 0, 255]);
         assert_eq!(outside.ch, 'W');
         assert_eq!(outside.bg[3], 0);
+    }
+}
+
+#[cfg(test)]
+mod image_paste_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_becomes_a_multipart_iterm_file() {
+        let png = b"\x89PNG\r\n\x1a\nIHDR0000";
+        let bytes = image_paste_bytes(png);
+        let text = String::from_utf8(bytes).expect("OSC bytes are ASCII");
+        assert!(text.starts_with("\x1b]1337;MultipartFile=inline=1\x07"));
+        assert_eq!(text.matches("\x1b]1337;FilePart=").count(), 1);
+        assert!(text.ends_with("\x1b]1337;FileEnd\x07"));
+        assert!(text.contains(&base64::engine::general_purpose::STANDARD.encode(png)));
     }
 }

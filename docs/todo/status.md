@@ -65,7 +65,11 @@ The public-item documentation sweep is recorded in
       The copy chord copies that text, and paste calls `Surface::paste`. A
       paste with line breaks or a bracket end asks first; the encoder replaces
       control bytes the tty would act on with spaces. OSC 52 still drops the
-      payload and logs its type and length. The
+      payload and logs its type and length. An image paste goes to the
+      focused program as iTerm2's multipart `OSC 1337;File` sequence
+      rather than being displayed here; local panes send it through their
+      PTY, so SSH is covered too. Tmux passthrough and answering a
+      `RequestUpload` query are not built yet. The
       tint swaps the selected cells. Keys, the wheel, and the pointer
       still address the first pane.
 - [x] **12. Scrollback viewport.** A bar beside each pane tracks
