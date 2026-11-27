@@ -675,8 +675,20 @@ fn read(
 /// Injected under the lock, so a surface the UI is making cannot get its
 /// early output after later output.
 fn deliver(panes: &Mutex<Panes>, shared: &Shared, pane: u32, bytes: &[u8]) {
+    #[cfg(feature = "pty")]
+    if let Some((_, url)) = crate::delegate::open_url_request(bytes) {
+        shared.push(crate::delegate::HostEvent::OpenUrl { url });
+    }
     let mut panes = panes.lock().expect("panes");
     if let Some(surface) = panes.live.get(&pane) {
+        #[cfg(feature = "pty")]
+        {
+            if crate::delegate::asks_for_upload(bytes) {
+                shared.push(crate::delegate::HostEvent::RequestUpload {
+                    surface: surface.id(),
+                });
+            }
+        }
         surface.inject_output(bytes);
         shared.raise(surface.id());
         return;
