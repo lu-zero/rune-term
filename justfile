@@ -160,8 +160,9 @@ bundle:
     cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
     app=target/release/rune-term.app
     rm -rf "$app"
-    mkdir -p "$app/Contents/MacOS"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
+    cp assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$app/Contents/MacOS/"
     echo "$app"
 

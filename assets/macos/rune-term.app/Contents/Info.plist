@@ -6,6 +6,8 @@
 	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>rune-term</string>
+	<key>CFBundleIconFile</key>
+	<string>rune-term.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>org.lu-zero.rune-term</string>
 	<key>CFBundleInfoDictionaryVersion</key>

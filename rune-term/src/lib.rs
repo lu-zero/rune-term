@@ -16,6 +16,7 @@ mod link;
 mod menu;
 pub use rune_term_core::grid_source;
 mod hyperlink;
+pub mod icons;
 pub use rune_term_core::images;
 mod ime;
 mod ipc;
