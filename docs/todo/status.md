@@ -68,8 +68,8 @@ The public-item documentation sweep is recorded in
       payload and logs its type and length. An image paste goes to the
       focused program as iTerm2's multipart `OSC 1337;File` sequence
       rather than being displayed here; local panes send it through their
-      PTY, so SSH is covered too. Tmux gets a DCS passthrough wrapper and
-      `allow-passthrough` is set on attach; a `RequestUpload` query is answered
+      PTY, so SSH is covered too. Tmux and rmux get a DCS `tmux;` passthrough
+      wrapper and `allow-passthrough` is set on attach; a `RequestUpload` query is answered
       from the clipboard image. The outer-terminal draw is only visible if the
       program echoes the sequence. The
       tint swaps the selected cells. Keys, the wheel, and the pointer
