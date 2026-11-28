@@ -180,7 +180,7 @@ bundle:
     app=target/release/rune-term.app
     rm -rf "$app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
+    cp rune-term/assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
     cp rune-term/assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$app/Contents/MacOS/"
     echo "$app"
@@ -191,12 +191,12 @@ install-shell-integration dir: (install-shell-integration-bash dir) (install-she
 # rune-term.sh, for a profile directory such as /etc/profile.d.
 install-shell-integration-bash dir:
     install -d "{{dir}}"
-    install -m 644 assets/shell/rune-term.bash "{{dir}}/rune-term.sh"
+    install -m 644 rune-term/assets/shell/rune-term.bash "{{dir}}/rune-term.sh"
 
 # rune-term.zsh, to source from a zshrc.
 install-shell-integration-zsh dir:
     install -d "{{dir}}"
-    install -m 644 assets/shell/rune-term.zsh "{{dir}}/rune-term.zsh"
+    install -m 644 rune-term/assets/shell/rune-term.zsh "{{dir}}/rune-term.zsh"
 
 ctl *args:
     cargo run -p rune-term-ctl -- {{args}}

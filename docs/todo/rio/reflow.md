@@ -22,7 +22,7 @@ our reflow cases, and #2084's writer thread makes an empty input harmless
 
 bash and starship send no OSC 133, and without the marks 1 does nothing: a
 multi-line bash prompt loses a line per drag. `rune-term shell-integration bash`
-prints `assets/shell/rune-term.bash`, which adds them, and `zsh` prints
+prints `rune-term/assets/shell/rune-term.bash`, which adds them, and `zsh` prints
 `rune-term.zsh`; `just install-shell-integration DIR` installs them as files,
 and `install-shell-integration-bash` or `-zsh` one of them. They are opt-in.
 

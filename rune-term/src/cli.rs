@@ -127,8 +127,8 @@ impl Gui {
                 print!(
                     "{}",
                     match shell {
-                        Shell::Bash => include_str!("../../assets/shell/rune-term.bash"),
-                        Shell::Zsh => include_str!("../../assets/shell/rune-term.zsh"),
+                        Shell::Bash => include_str!("../assets/shell/rune-term.bash"),
+                        Shell::Zsh => include_str!("../assets/shell/rune-term.zsh"),
                     }
                 );
                 return;
