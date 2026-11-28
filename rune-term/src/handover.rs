@@ -36,6 +36,10 @@ pub(crate) struct Adopted {
     pub(crate) active: bool,
     /// The tab's position in the strip when the app handed over.
     pub(crate) index: usize,
+    /// The grid the old instance showed, including scrollback.
+    pub(crate) scrollback: Vec<u8>,
+    /// How far the viewport was scrolled back when the app handed over.
+    pub(crate) offset: usize,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
 }
@@ -152,6 +156,10 @@ pub(crate) fn adopt(model: &mut Model) {
             }
         }
     }
+    let active_surface = model
+        .tabs
+        .get(model.active)
+        .and_then(crate::tabs::surface_of);
     model.tabs.sort_by_key(|tab| {
         crate::tabs::surface_of(tab)
             .and_then(|surface| {
@@ -162,6 +170,14 @@ pub(crate) fn adopt(model: &mut Model) {
             })
             .unwrap_or(usize::MAX)
     });
+    if let Some(index) = active_surface.and_then(|surface| {
+        model
+            .tabs
+            .iter()
+            .position(|tab| crate::tabs::surface_of(tab) == Some(surface))
+    }) {
+        model.active = index;
+    }
     let Some(shell) = active_shell else {
         return;
     };
@@ -194,6 +210,9 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     reader.read_exact(&mut len).ok()?;
     let mut blob = vec![0u8; u32::from_ne_bytes(len) as usize];
     reader.read_exact(&mut blob).ok()?;
+    reader.read_exact(&mut len).ok()?;
+    let mut scrollback = vec![0u8; u32::from_ne_bytes(len) as usize];
+    reader.read_exact(&mut scrollback).ok()?;
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let shell = line.strip_prefix("shell=")?.trim().parse().ok()?;
@@ -236,6 +255,12 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .strip_prefix("index=")
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(usize::MAX);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let offset = line
+        .strip_prefix("offset=")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or_default();
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: unsafe { File::from_raw_fd(fd) },
@@ -246,6 +271,8 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         mode,
         active,
         index,
+        scrollback,
+        offset,
         winsize: crate::link::winsize_of(fd),
         blob,
     })
@@ -337,6 +364,8 @@ pub(crate) fn hand_over_fd(
     mode: u32,
     active: bool,
     index: usize,
+    scrollback: &[u8],
+    offset: usize,
     dir: &Path,
 ) {
     if fs::create_dir_all(dir).is_err() {
@@ -349,11 +378,10 @@ pub(crate) fn hand_over_fd(
     let sock = dir.join(format!("{shell}.sock"));
     let _ = fs::remove_file(&sock);
     let (sender, keeper_stdin) = socketpair();
-    let sender = unsafe { UnixStream::from_raw_fd(sender) };
+    let mut sender = unsafe { UnixStream::from_raw_fd(sender) };
     if send_fd(sender.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
     }
-    drop(sender);
     let mut command = Command::new(keeper_exe());
     command
         .arg("--socket")
@@ -376,7 +404,14 @@ pub(crate) fn hand_over_fd(
         .stderr(Stdio::null());
     if let Err(err) = command.spawn() {
         eprintln!("rune-term: cannot start the shell keeper: {err}");
+        return;
     }
+    // The keeper reads the grid from stdin. Writing before it starts would
+    // fill the socket buffer and hang fast exit on a large scrollback.
+    let _ = sender.write_all(&(scrollback.len() as u32).to_ne_bytes());
+    let _ = sender.write_all(scrollback);
+    let _ = sender.write_all(&(offset as u32).to_ne_bytes());
+    drop(sender);
 }
 
 /// The keepers directory: the user's runtime dir if it has one, else state.
@@ -433,6 +468,49 @@ mod tests {
     }
 
     #[test]
+    fn a_large_scrollback_does_not_block_hand_over() {
+        let dir = std::env::temp_dir().join(format!("rune-term-large-grid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = crate::link::PtyLink::spawn(
+            std::sync::Arc::clone(&surface),
+            &desc,
+            std::sync::Arc::clone(&shared),
+        )
+        .expect("spawn the shell");
+        for line in 0..10_000 {
+            surface.inject_output(format!("line-{line:05}-{}\r\n", "x".repeat(40)).as_bytes());
+        }
+        let (grid, offset) = link.snapshot();
+        assert!(
+            grid.len() > 64 * 1024,
+            "the payload exceeds a socket buffer"
+        );
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            String::new(),
+            String::new(),
+            0,
+            false,
+            0,
+            grid.as_bytes(),
+            offset,
+            &dir,
+        );
+        let adopted = within(5, || adopt_all(&dir).pop());
+        assert!(adopted.is_some(), "the keeper answered with a large grid");
+    }
+
+    #[test]
     fn restore_mode_reinstates_mouse_and_scroll_control() {
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
@@ -469,6 +547,11 @@ mod tests {
             std::sync::Arc::clone(&shared),
         )
         .expect("spawn the shell");
+        for line in 0..30 {
+            surface.inject_output(format!("line-{line:02}\r\n").as_bytes());
+        }
+        surface.scroll(10);
+        let (grid, offset) = link.snapshot();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
             master,
@@ -479,6 +562,8 @@ mod tests {
             1 << 3 | 1 << 5,
             true,
             0,
+            grid.as_bytes(),
+            offset,
             &dir,
         );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
@@ -490,10 +575,35 @@ mod tests {
         assert_eq!(adopted.mode, 1 << 3 | 1 << 5);
         assert!(adopted.active);
         assert_eq!(adopted.index, 0);
+        assert_eq!(adopted.offset, offset);
+        assert!(
+            String::from_utf8_lossy(&adopted.scrollback).contains("line-00"),
+            "the keeper carried the old grid"
+        );
+        let restored = engine
+            .create_surface(&term_vt::SurfaceDesc {
+                cols: desc.cols,
+                rows: desc.rows,
+                ..term_vt::SurfaceDesc::default()
+            })
+            .expect("restore surface");
+        restored.inject_output(&adopted.scrollback);
+        restored.scroll(adopted.offset as i32);
+        assert!(
+            restored.display_offset().abs_diff(offset) <= 1,
+            "the viewport came back"
+        );
+        let mut render = term_vt::RenderState::new(&restored);
+        render.update();
+        assert!(
+            (0..render.lines()).any(|line| render.text_row(line).contains("line-00")),
+            "the first scrollback line is reachable after replay"
+        );
         adopted
             .fd
             .write_all(b"hi\r")
             .expect("write the adopted master");
+        surface.scroll_to_bottom();
         let mut render = term_vt::RenderState::new(&surface);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {

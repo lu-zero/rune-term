@@ -33,6 +33,7 @@ term-grid.workspace = true
 term-input.workspace = true
 color-picker.workspace = true
 wgpu.workspace = true
+rustix.workspace = true
 serde.workspace = true
 toml.workspace = true
 etcetera.workspace = true

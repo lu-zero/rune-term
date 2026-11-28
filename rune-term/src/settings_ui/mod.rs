@@ -1387,6 +1387,25 @@ mod tests {
     }
 
     #[test]
+    fn the_wide_general_segments_fit_their_labels() {
+        let mut rt = runtime(model("segment-fit"));
+        show_tab(&mut rt.state, Tab::General);
+        rt.frame(0.0);
+        let width = |label: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.role == "radiogroup" && el.label.as_deref() == Some(label))
+                .expect(label)
+                .rect[2]
+        };
+        assert!(width("Tab style") > 204.0, "Tab style needs more room");
+        assert!(
+            width("Scrollback lines") > 204.0,
+            "Scrollback lines needs more room"
+        );
+    }
+
+    #[test]
     fn the_general_tab_saves_what_the_app_does_and_a_profile_overrides_it() {
         use crate::settings::OnClose;
         let mut rt = runtime(model("general"));

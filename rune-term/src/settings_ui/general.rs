@@ -83,7 +83,7 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
     };
     let tab_style = SegmentedControl::new(&["Compact", "Detailed", "Grouped"], Some(at))
         .label("Tab style")
-        .width(Some(204.0))
+        .fit()
         .on_pick(|m: &mut SettingsModel, at, _tx| {
             change(m, |settings| {
                 settings.tab_style = [TabStyle::Compact, TabStyle::Detailed, TabStyle::Grouped][at]
@@ -105,7 +105,7 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .unwrap_or(1);
     let scrollback_lines = SegmentedControl::new(&["1k", "10k", "50k", "100k", "∞"], Some(at))
         .label("Scrollback lines")
-        .width(Some(204.0))
+        .fit()
         .on_pick(|m: &mut SettingsModel, at, _tx| {
             change(m, |settings| {
                 settings.scrollback_lines = SCROLLBACK_CHOICES[at].1

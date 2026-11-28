@@ -27,6 +27,7 @@ enum Core {
 
 pub struct PtyLink {
     core: Core,
+    surface: Arc<Surface>,
     input: mpsc::Sender<Vec<u8>>,
     sizes: mpsc::Sender<Winsize>,
     winsize: Winsize,
@@ -72,13 +73,14 @@ impl PtyLink {
         let reader = dup(fd)?;
         let writer = dup(fd)?;
         let sized = dup(fd)?;
-        reader_thread(reader, surface, shared, id)?;
+        reader_thread(reader, Arc::clone(&surface), shared, id)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
         writer_thread(writer, id, queued)?;
         let (sizes, pending) = mpsc::channel::<Winsize>();
         size_thread(sized, id, pending)?;
         Ok(Self {
             core: Core::Spawned(Some(pty)),
+            surface,
             input,
             sizes,
             winsize: (desc.cols, desc.rows, desc.pixel_width, desc.pixel_height),
@@ -98,7 +100,7 @@ impl PtyLink {
         let reader = dup(fd.as_raw_fd())?;
         let writer = dup(fd.as_raw_fd())?;
         let sized = dup(fd.as_raw_fd())?;
-        reader_thread(reader, surface, shared, id)?;
+        reader_thread(reader, Arc::clone(&surface), shared, id)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
         writer_thread(writer, id, queued)?;
         let (sizes, pending) = mpsc::channel::<Winsize>();
@@ -108,6 +110,7 @@ impl PtyLink {
                 fd: Some(fd),
                 shell,
             },
+            surface,
             input,
             sizes,
             winsize,
@@ -146,6 +149,12 @@ impl PtyLink {
                 set_winsize(&file, size);
             });
         }
+    }
+
+    /// The grid and viewport to carry to the next instance, before handing
+    /// the master over.
+    pub(crate) fn snapshot(&self) -> (String, usize) {
+        (self.surface.serialize(), self.surface.display_offset())
     }
 
     /// Take the master, so a keeper can hold it: the next instance adopts it.

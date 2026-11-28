@@ -384,6 +384,26 @@ pub fn surface_of(tab: &Tab) -> Option<SurfaceId> {
     focused_surface(tab).filter(|id| *id != 0)
 }
 
+/// The directory this tab's shell is in. OSC 7 or the foreground process on
+/// its focused pane, falling back to the profile's configured directory.
+pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
+    let surface = surface_of(tab)
+        .or(tab.mru)
+        .or_else(|| surfaces_of(&tab.root).first().copied())?;
+    model
+        .terminal
+        .get(surface)
+        .and_then(|host| host.surface.working_dir())
+        .filter(|cwd| !cwd.trim().is_empty())
+        .or_else(|| {
+            model
+                .config
+                .profile(&tab.profile)
+                .and_then(|profile| profile.cwd.clone())
+                .filter(|cwd| !cwd.trim().is_empty())
+        })
+}
+
 /// The tab holding a surface, for events that name a shell rather than a tab.
 pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
     model
@@ -576,6 +596,31 @@ mod tests {
 
     fn active_surface(model: &Model) -> SurfaceId {
         surface_of(&model.tabs[model.active]).expect("active tab surface")
+    }
+
+    #[test]
+    fn cwd_falls_back_to_the_profile_directory() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().cwd = Some("/srv/app".into());
+        let tab = Tab {
+            title: String::new(),
+            profile,
+            root: Node::Leaf(Leaf {
+                id: LeafId(1),
+                surface: 9999,
+                mark: 0,
+                cols: 80,
+                rows: 24,
+            }),
+            focused: LeafId(1),
+            group: None,
+            window: None,
+            fit: None,
+            status: None,
+            mru: None,
+        };
+        assert_eq!(cwd(&model, &tab).as_deref(), Some("/srv/app"));
     }
 
     #[test]

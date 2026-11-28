@@ -211,8 +211,14 @@ enum Core {
 
 ## Open questions / limits
 
-- Tab layout, scrollback, selections: not restored (only the shells). The new
-  instance starts with a fresh tree; adopted shells are tabs.
+- Tab layout and selections: not restored (only the shells). The new instance
+  starts with a fresh tree; adopted shells are tabs. Scrollback and the saved
+  viewport are restored: at exit `PtyLink::snapshot` serializes the grid with
+  `Surface::serialize` and sends it, with `display_offset`, to the keeper over
+  the control socket. The keeper serves it as a length-prefixed field beside
+  the gap ring; `open_adopted` replays it before the ring and scrolls back to
+  the saved offset. Selections, cursor position and image placements are not
+  carried.
 - The ring is 8 KiB of gap output.
 - Mux sessions: not part of this feature; tmux owns its panes.
 - The keeper keeps the shell's master open for as long as the shell lives.

@@ -71,6 +71,8 @@ pub(crate) struct Mux {
     input: mpsc::Sender<Vec<u8>>,
     panes: Arc<Mutex<Panes>>,
     windows: Vec<Window>,
+    /// A session reattached at startup must not take focus on its first listing.
+    restored: bool,
     /// The surface of each pane in a shown window.
     surfaces: HashMap<u32, SurfaceId>,
     hidden: BTreeSet<u32>,
@@ -156,12 +158,16 @@ pub(crate) fn restore_saved(model: &mut Model) {
             "agent" => Via::Agent(agent::Shared::default()),
             _ => Via::Pipes,
         };
-        let _ = attach_via(
+        if let Ok(group) = attach_via(
             model,
             &target,
             via,
             &session_args(Session::Attach(&session)),
-        );
+        ) {
+            if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
+                mux.restored = true;
+            }
+        }
     }
 }
 
@@ -510,6 +516,7 @@ fn attach_via(
         input,
         panes,
         windows: Vec::new(),
+        restored: false,
         surfaces: HashMap::new(),
         hidden: BTreeSet::new(),
         slot: None,
@@ -798,7 +805,7 @@ fn keep_basis(mux: &mut Mux, windows: &[Window]) {
 fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
     let group = model.muxes[index].group;
     let was = current(&model.muxes[index].windows);
-    let first = model.muxes[index].windows.is_empty();
+    let first = model.muxes[index].windows.is_empty() && !model.muxes[index].restored;
     let on_group = model
         .tabs
         .get(model.active)
@@ -844,6 +851,10 @@ fn tab_of(model: &Model, group: TabGroupId, window: u32) -> Option<usize> {
 /// selected tab stays selected when tabs before it come or go.
 fn sync_tabs(model: &mut Model, index: usize) {
     let group = model.muxes[index].group;
+    let active_surface = model
+        .tabs
+        .get(model.active)
+        .and_then(crate::tabs::surface_of);
     let selected = model.tabs.get(model.active).map(|tab| {
         (
             tab.group,
@@ -942,7 +953,9 @@ fn sync_tabs(model: &mut Model, index: usize) {
             None => crate::tabs::surfaces_of(&tab.root).first().copied() == surface,
         })
     });
-    model.active = found.unwrap_or(model.active.min(model.tabs.len().saturating_sub(1)));
+    model.active = found
+        .or_else(|| active_surface.and_then(|surface| crate::tabs::tab_of_surface(model, surface)))
+        .unwrap_or(model.active.min(model.tabs.len().saturating_sub(1)));
 }
 
 struct Ids<'a> {
@@ -1355,6 +1368,15 @@ pub(crate) fn detach(model: &mut Model, index: usize, tx: &mut Tx) {
     if let Some((mux, _)) = window_of(model, index) {
         end(model, mux, tx);
     }
+}
+
+/// The host a session's target connects to, for the tab label above it.
+pub(crate) fn host_of(model: &Model, group: TabGroupId) -> Option<&str> {
+    model
+        .muxes
+        .iter()
+        .find(|mux| mux.group == group)
+        .and_then(|mux| mux.target.host.as_deref())
 }
 
 pub(crate) fn open_window(model: &Model) -> bool {
@@ -2790,6 +2812,64 @@ mod tests {
         crate::tabs::close_tab(&mut model, index, &mut Tx::default());
         assert!(until(&mut model, |model| model.muxes[0].hidden.len() == 2));
         assert_eq!(windows(), 2, "a detached window keeps running");
+    }
+
+    #[test]
+    fn a_new_session_window_does_not_steal_an_unrelated_active_tab() {
+        let Some((_server, mut model, _group)) = attached("keep-active") else {
+            return;
+        };
+        assert!(until(&mut model, |model| model
+            .tabs
+            .iter()
+            .any(|tab| tab.window.is_some())));
+        crate::tabs::open(&mut model);
+        let active = model.active;
+        let surface = crate::tabs::surface_of(&model.tabs[active]).expect("local tab");
+        let before = model.tabs.len();
+        model.active = model
+            .tabs
+            .iter()
+            .position(|tab| tab.window.is_some())
+            .expect("session tab");
+        assert!(open_window(&model));
+        assert!(until(&mut model, |model| model.tabs.len() > before));
+        model.active =
+            crate::tabs::tab_of_surface(&model, surface).expect("the local tab survived");
+        sync_tabs(&mut model, 0);
+        assert_eq!(
+            model.active,
+            crate::tabs::tab_of_surface(&model, surface).expect("the local tab survived"),
+            "syncing the session kept the local tab active"
+        );
+    }
+
+    #[test]
+    fn a_restored_session_does_not_take_focus_on_its_first_listing() {
+        let Some((_server, mut model, group)) = attached("restored") else {
+            return;
+        };
+        assert!(until(&mut model, |model| model
+            .muxes
+            .iter()
+            .any(|mux| !mux.windows.is_empty())));
+        crate::tabs::open(&mut model);
+        let local = model.active;
+        let surface = crate::tabs::surface_of(&model.tabs[local]).expect("local tab");
+        let index = model
+            .muxes
+            .iter()
+            .position(|mux| mux.group == group)
+            .expect("session");
+        let windows = model.muxes[index].windows.clone();
+        model.muxes[index].windows.clear();
+        model.muxes[index].restored = true;
+        follow(&mut model, index, windows, &mut Tx::default());
+        assert_eq!(
+            model.active,
+            crate::tabs::tab_of_surface(&model, surface).expect("the local tab survived"),
+            "the reattached session kept the handover-selected tab"
+        );
     }
 
     #[test]

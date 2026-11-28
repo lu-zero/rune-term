@@ -722,8 +722,10 @@ pub(crate) fn open_adopted(
     if let Some(profile) = &ad.profile {
         model.shared.note_profile(id, profile.clone());
     }
+    surface.inject_output(&ad.scrollback);
     crate::handover::restore_mode(&surface, ad.mode);
     surface.inject_output(&ad.blob);
+    surface.scroll(ad.offset as i32);
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
     }
@@ -748,6 +750,7 @@ pub(crate) fn handover_all() {
     let links: Vec<(SurfaceId, crate::link::PtyLink)> =
         shared.links.lock().expect("links").drain().collect();
     for (id, mut link) in links {
+        let (grid, offset) = link.snapshot();
         let Some((master, shell)) = link.hand_over() else {
             continue;
         };
@@ -761,6 +764,8 @@ pub(crate) fn handover_all() {
             shared.mode_of(id),
             active == Some(id),
             shared.tab_index(id),
+            grid.as_bytes(),
+            offset,
             &dir,
         );
     }

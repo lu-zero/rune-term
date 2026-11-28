@@ -43,11 +43,47 @@ fn main() {
         .unwrap_or(usize::MAX);
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
+    let (scrollback, offset) = read_grid();
     if let Err(err) = serve(
-        &socket, master, shell, profile, title, subtitle, mode, active, index,
+        &socket,
+        master,
+        shell,
+        profile,
+        title,
+        subtitle,
+        mode,
+        active,
+        index,
+        &scrollback,
+        offset,
     ) {
         eprintln!("rune-term-keeper: {err}");
     }
+}
+
+/// The old grid arrives after the master, length-prefixed on standard input.
+/// An older rune-term sends none, so EOF means an empty grid.
+fn read_grid() -> (Vec<u8>, usize) {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let mut stdin = std::io::stdin().lock();
+    let mut len = [0u8; 4];
+    if stdin.read_exact(&mut len).is_err() {
+        return (Vec::new(), 0);
+    }
+    let len = u32::from_ne_bytes(len) as usize;
+    if len > LIMIT {
+        return (Vec::new(), 0);
+    }
+    let mut scrollback = vec![0u8; len];
+    if stdin.read_exact(&mut scrollback).is_err() {
+        return (Vec::new(), 0);
+    }
+    let mut raw = [0u8; 4];
+    let offset = stdin
+        .read_exact(&mut raw)
+        .map(|_| u32::from_ne_bytes(raw) as usize)
+        .unwrap_or_default();
+    (scrollback, offset)
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -71,6 +107,8 @@ fn serve(
     mode: u32,
     active: bool,
     index: usize,
+    scrollback: &[u8],
+    offset: usize,
 ) -> std::io::Result<()> {
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -124,6 +162,8 @@ fn serve(
                     mode,
                     active,
                     index,
+                    scrollback,
+                    offset,
                 );
                 break;
             }
@@ -148,15 +188,19 @@ fn serve_connection(
     mode: u32,
     active: bool,
     index: usize,
+    scrollback: &[u8],
+    offset: usize,
 ) {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
     }
     let _ = stream.write_all(&(ring.len() as u32).to_ne_bytes());
     let _ = stream.write_all(ring);
+    let _ = stream.write_all(&(scrollback.len() as u32).to_ne_bytes());
+    let _ = stream.write_all(scrollback);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\noffset={offset}\n",
             profile.clone().unwrap_or_default(),
             u8::from(active)
         )
