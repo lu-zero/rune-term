@@ -169,8 +169,9 @@ icons:
     rsvg-convert -w 512 -h 512 "$svg" -o "$setdir/icon_256x256@2x.png"
     rsvg-convert -w 1024 -h 1024 "$svg" -o "$setdir/icon_512x512@2x.png"
     iconutil -c icns "$setdir" -o assets/rune-term.icns
-    cp "$setdir/icon_512x512@2x.png" assets/rune-term.png
-    cp assets/rune-term.png docs/images/app-icon.png
+    cp "$setdir/icon_512x512@2x.png" rune-term/assets/rune-term.png
+    cp rune-term/assets/rune-term.png assets/rune-term.png
+    cp rune-term/assets/rune-term.png docs/images/app-icon.png
 
 # A macOS app bundle with an identifier, so Rune can post system notifications.
 bundle:
