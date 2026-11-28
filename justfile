@@ -153,11 +153,11 @@ install:
     install -d "$HOME/.local/bin"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$HOME/.local/bin/"
 
-# Regenerate the app icon PNG, .icns and preview from assets/rune-term.svg.
+# Regenerate the app icon PNG, .icns and preview from rune-term/assets/rune-term.svg.
 icons:
     #!/usr/bin/env bash
     set -euo pipefail
-    svg=assets/rune-term.svg
+    svg=rune-term/assets/rune-term.svg
     setdir="${TMPDIR:-/tmp}/rune-term.iconset"
     rm -rf "$setdir"
     mkdir -p "$setdir"
@@ -168,9 +168,8 @@ icons:
     rsvg-convert -w 128 -h 128 "$svg" -o "$setdir/icon_64x64@2x.png"
     rsvg-convert -w 512 -h 512 "$svg" -o "$setdir/icon_256x256@2x.png"
     rsvg-convert -w 1024 -h 1024 "$svg" -o "$setdir/icon_512x512@2x.png"
-    iconutil -c icns "$setdir" -o assets/rune-term.icns
+    iconutil -c icns "$setdir" -o rune-term/assets/rune-term.icns
     cp "$setdir/icon_512x512@2x.png" rune-term/assets/rune-term.png
-    cp rune-term/assets/rune-term.png assets/rune-term.png
     cp rune-term/assets/rune-term.png docs/images/app-icon.png
 
 # A macOS app bundle with an identifier, so Rune can post system notifications.
@@ -182,7 +181,7 @@ bundle:
     rm -rf "$app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
-    cp assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
+    cp rune-term/assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$app/Contents/MacOS/"
     echo "$app"
 
