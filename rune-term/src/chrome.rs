@@ -495,7 +495,8 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             drag_strip(model, None, at, &lane, drag, tx);
         };
         if let Some(group) = group {
-            let label = group_label(group, block.len(), tab_h, false, p).on_drag(on_block.clone());
+            let label =
+                group_label(group, block.len(), tab_h, false, true, p).on_drag(on_block.clone());
             strip = strip.child(follow(label, block_dx, block_dragged));
         }
         let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
@@ -570,13 +571,22 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
             drag_strip(model, None, at, &lane, drag, tx);
         };
+        let group_w: f32 = pitches[block.clone()]
+            .iter()
+            .map(|pitch| pitch - STRIP_GAP)
+            .sum();
         let top = match group {
-            Some(group) => {
-                group_label(group, block.len(), GROUP_LABEL_H, true, p).on_drag(on_block.clone())
-            }
-            None => el().h(GROUP_LABEL_H),
+            Some(group) => group_label(group, block.len(), GROUP_LABEL_H, true, false, p)
+                .w(group_w)
+                .on_drag(on_block.clone()),
+            None => row().h(GROUP_LABEL_H).w(group_w).child(
+                text(thin_caption(model, &model.tabs[index]))
+                    .key(format!("thin-caption-{index}"))
+                    .color(theme::linear(p.muted))
+                    .truncate(),
+            ),
         };
-        let mut row_el = row().h(GROUP_TAB_H).gap(0.0);
+        let mut row_el = row().h(GROUP_TAB_H).w(group_w).gap(0.0);
         let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
         for index in block.clone() {
             let active = index == model.active;
@@ -608,14 +618,14 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             };
             row_el = row_el.child(tab);
         }
-        strip = strip.child(follow(
-            col()
-                .w(block_width(model, block, &pitches[block.clone()], cx))
-                .child(top)
-                .child(row_el),
-            dx,
-            held,
-        ));
+        let mut frame = col().w(group_w).child(top).child(row_el);
+        if let Some(group) = group {
+            frame = frame
+                .fill(wash(group_color(group, p)))
+                .border(1.0, group_color(group, p))
+                .radius(TAB_RADIUS);
+        }
+        strip = strip.child(follow(frame, dx, held));
     }
     strip.child(
         col()
@@ -922,7 +932,14 @@ fn drag_strip(
 }
 
 /// A press collapses the group to this label, or opens it again.
-fn group_label(group: &TabGroup, count: usize, tab_h: f32, small: bool, p: &Palette) -> El {
+fn group_label(
+    group: &TabGroup,
+    count: usize,
+    tab_h: f32,
+    small: bool,
+    framed: bool,
+    p: &Palette,
+) -> El {
     let hue = group_color(group, p);
     let id = group.id;
     let label = group.label.as_str();
@@ -931,7 +948,7 @@ fn group_label(group: &TabGroup, count: usize, tab_h: f32, small: bool, p: &Pale
     } else {
         label.to_owned()
     };
-    row()
+    let mut label_el = row()
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
@@ -950,17 +967,18 @@ fn group_label(group: &TabGroup, count: usize, tab_h: f32, small: bool, p: &Pale
         .pl(10.0)
         .pr(10.0)
         .center_y()
-        .radius(TAB_RADIUS)
-        .fill(wash(hue))
-        .border(1.0, hue)
-        .child({
-            let label = text(caption).color(hue).truncate();
-            if small {
-                label.font(crate::settings_ui::kit(p).ty.caption())
-            } else {
-                label
-            }
-        })
+        .radius(TAB_RADIUS);
+    if framed {
+        label_el = label_el.fill(wash(hue)).border(1.0, hue);
+    }
+    label_el.child({
+        let label = text(caption).color(hue).truncate();
+        if small {
+            label.font(crate::settings_ui::kit(p).ty.caption())
+        } else {
+            label
+        }
+    })
 }
 
 /// The group's color behind its label and tabs, faint enough for the text on it.
@@ -1074,6 +1092,31 @@ pub(crate) fn hover_overlay(p: &Palette) -> Color {
 
 fn group_of(model: &Model, id: TabGroupId) -> Option<&TabGroup> {
     model.tab_groups.iter().find(|g| g.id == id)
+}
+
+/// The plain text above an ungrouped tab: where its shell lives.
+fn thin_caption(model: &Model, tab: &Tab) -> String {
+    let profile = model.config.profile(&tab.profile);
+    let host = profile
+        .and_then(|profile| profile.host.as_deref())
+        .filter(|host| !host.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+        })
+        .filter(|host| !host.trim().is_empty())
+        .unwrap_or_else(|| "local".to_owned());
+    let cwd = crate::tabs::surface_of(tab)
+        .and_then(|surface| model.terminal.get(surface))
+        .and_then(|host| host.surface.working_dir())
+        .or_else(|| profile.and_then(|profile| profile.cwd.clone()))
+        .filter(|cwd| !cwd.trim().is_empty());
+    match cwd {
+        Some(cwd) => format!("{host} @ {cwd}"),
+        None => host,
+    }
 }
 
 fn tab_caption(model: &Model, index: usize) -> String {
@@ -1274,6 +1317,7 @@ mod tests {
     fn grouped_tabs_put_the_group_name_above_their_titles() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        model.config.profile_mut("Default").unwrap().cwd = Some("/srv/app".into());
         let group = TabGroupId(1);
         model.tab_groups.push(TabGroup {
             id: group,
@@ -1298,8 +1342,18 @@ mod tests {
         assert!((label[3] - GROUP_LABEL_H).abs() < 0.5);
         assert!((tab[3] - GROUP_TAB_H).abs() < 0.5);
         assert!(
+            (label[2] - tab[2]).abs() < 1.0,
+            "the group frame spans only its tab: {} vs {}",
+            label[2],
+            tab[2]
+        );
+        assert!(
             rt.find("tab-subtitle-1").is_some(),
             "grouped tabs keep subtitles"
+        );
+        assert!(
+            rt.find("thin-caption-0").is_some(),
+            "ungrouped tabs get a plain host @ cwd line"
         );
     }
 

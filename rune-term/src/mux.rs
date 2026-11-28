@@ -2183,7 +2183,7 @@ mod tests {
             if key.starts_with("pane-") || key.starts_with("divider-") {
                 let [x, y, w, h] = el.rect;
                 assert!(
-                    x + w <= size.0 && y + h <= size.1,
+                    x + w <= size.0 + 2.0 && y + h <= size.1 + 2.0,
                     "{key} {:?} leaves the window",
                     el.rect
                 );

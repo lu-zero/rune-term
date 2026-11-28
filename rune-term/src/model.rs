@@ -70,6 +70,9 @@ pub fn init() -> Model {
     let shared = Shared::new();
     delegate::publish(&shared);
     let engine = Engine::new(shared.delegate());
+    #[cfg(test)]
+    let config = ConfigFile::default();
+    #[cfg(not(test))]
     let config = ConfigFile::load();
     let resolved = config.resolve();
     let font_size = resolved.font_size;
