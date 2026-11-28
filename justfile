@@ -153,6 +153,25 @@ install:
     install -d "$HOME/.local/bin"
     install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$HOME/.local/bin/"
 
+# Regenerate the app icon PNG, .icns and preview from assets/rune-term.svg.
+icons:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    svg=assets/rune-term.svg
+    setdir="${TMPDIR:-/tmp}/rune-term.iconset"
+    rm -rf "$setdir"
+    mkdir -p "$setdir"
+    for size in 16 32 64 128 256 512 1024; do
+        rsvg-convert -w "$size" -h "$size" "$svg" -o "$setdir/icon_${size}x${size}.png"
+    done
+    rsvg-convert -w 32 -h 32 "$svg" -o "$setdir/icon_16x16@2x.png"
+    rsvg-convert -w 128 -h 128 "$svg" -o "$setdir/icon_64x64@2x.png"
+    rsvg-convert -w 512 -h 512 "$svg" -o "$setdir/icon_256x256@2x.png"
+    rsvg-convert -w 1024 -h 1024 "$svg" -o "$setdir/icon_512x512@2x.png"
+    iconutil -c icns "$setdir" -o assets/rune-term.icns
+    cp "$setdir/icon_512x512@2x.png" assets/rune-term.png
+    cp assets/rune-term.png docs/images/app-icon.png
+
 # A macOS app bundle with an identifier, so Rune can post system notifications.
 bundle:
     #!/usr/bin/env bash
