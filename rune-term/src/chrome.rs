@@ -22,20 +22,35 @@ pub use crate::split::{Leaf, LeafId, Node};
 pub const TITLEBAR_H: f32 = 38.0;
 /// The taller band a detailed tab needs for its subtitle.
 pub const TITLEBAR_DETAILED_H: f32 = 54.0;
+/// The band for group labels above a row of detailed tabs.
+pub const TITLEBAR_GROUPED_H: f32 = 66.0;
+/// The label row above each group in the grouped style.
+const GROUP_LABEL_H: f32 = 18.0;
+/// A tab in the grouped style: two text rows inside a slightly taller band.
+const GROUP_TAB_H: f32 = 42.0;
 
 /// Whether the detailed tab band is in use: the setting allows it and a tab has a subtitle.
 pub(crate) fn wants_detailed(model: &Model) -> bool {
-    model.config.settings.tab_style == crate::settings::TabStyle::Detailed
-        && model.tabs.iter().any(|tab| {
-            tab.status
-                .as_ref()
-                .is_some_and(|status| !status.subtitle.is_empty())
-        })
+    matches!(
+        model.config.settings.tab_style,
+        crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
+    ) && model.tabs.iter().any(|tab| {
+        tab.status
+            .as_ref()
+            .is_some_and(|status| !status.subtitle.is_empty())
+    })
+}
+
+/// Whether the group layout is in use.
+pub(crate) fn wants_grouped(model: &Model) -> bool {
+    model.config.settings.tab_style == crate::settings::TabStyle::Grouped
 }
 
 /// Titleband height for the terminal window.
-pub(crate) fn titlebar_height(detailed: bool) -> f32 {
-    if detailed {
+pub(crate) fn titlebar_height(detailed: bool, grouped: bool) -> f32 {
+    if grouped {
+        TITLEBAR_GROUPED_H
+    } else if detailed {
         TITLEBAR_DETAILED_H
     } else {
         TITLEBAR_H
@@ -163,7 +178,7 @@ pub struct Notice {
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    cx.titlebar_height(titlebar_height(wants_detailed(model)));
+    cx.titlebar_height(titlebar_height(wants_detailed(model), wants_grouped(model)));
     let p = model.palette.as_ref();
     let tab = tab_strip(model, cx);
     let pane = chrome_view::area(model, cx);
@@ -437,6 +452,9 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
 }
 
 fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
+    if wants_grouped(model) {
+        return grouped_tab_strip(model, cx);
+    }
     let p = model.palette.as_ref();
     let insets = cx.chrome_insets();
     let h = band_height(insets.height);
@@ -477,7 +495,7 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             drag_strip(model, None, at, &lane, drag, tx);
         };
         if let Some(group) = group {
-            let label = group_label(group, block.len(), tab_h, p).on_drag(on_block.clone());
+            let label = group_label(group, block.len(), tab_h, false, p).on_drag(on_block.clone());
             strip = strip.child(follow(label, block_dx, block_dragged));
         }
         let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
@@ -514,6 +532,98 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         }
     }
     strip.child(new_tab_button(tab_h, p))
+}
+
+/// Group names on their own row above a full-width row of tabs.
+fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
+    let p = model.palette.as_ref();
+    let insets = cx.chrome_insets();
+    let leading = insets.leading.max(cx.titlebar_inset());
+    let h = band_height(insets.height);
+    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
+        .key("tabs")
+        .scroll_x();
+    if model.tabs.is_empty() {
+        return strip.child(new_tab_button(GROUP_TAB_H, p));
+    }
+    let blocks = crate::tabs::blocks(&model.tabs);
+    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
+    let widths = tab_widths(model, cx, &order);
+    let mut by_index = vec![TAB_MIN; model.tabs.len()];
+    for (slot, &index) in order.iter().enumerate() {
+        by_index[index] = widths[slot];
+    }
+    let pitches: Vec<f32> = by_index.into_iter().map(|w| w + STRIP_GAP).collect();
+    let drag = model.strip_drag.as_ref();
+    let moved = drag
+        .filter(|drag| drag.group.is_none())
+        .and_then(|drag| widths.get(drag.from))
+        .copied()
+        .unwrap_or(0.0);
+    for (at, block) in blocks.iter().enumerate() {
+        let index = block.start;
+        let tab_group = model.tabs[index].group;
+        let group = tab_group.and_then(|id| group_of(model, id));
+        let dx = slide(drag, None, at, moved);
+        let held = dragged(drag, None, at);
+        let lane: Rc<[f32]> = pitches[block.clone()].to_vec().into();
+        let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
+            drag_strip(model, None, at, &lane, drag, tx);
+        };
+        let top = match group {
+            Some(group) => {
+                group_label(group, block.len(), GROUP_LABEL_H, true, p).on_drag(on_block.clone())
+            }
+            None => el().h(GROUP_LABEL_H),
+        };
+        let mut row_el = row().h(GROUP_TAB_H).gap(0.0);
+        let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
+        for index in block.clone() {
+            let active = index == model.active;
+            if group.is_some_and(|group| group.collapsed) && !active {
+                continue;
+            }
+            let at_in = index - block.start;
+            let pitch = pitches[index];
+            let tab = tab_el(model, index, GROUP_TAB_H, p, pitch - STRIP_GAP);
+            let tab = match tab_group {
+                Some(id) if group.is_some_and(|group| group.collapsed) => {
+                    tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
+                        drag_strip(model, Some(id), 0, &[pitch], drag, tx);
+                    })
+                }
+                Some(id) => {
+                    let lane = Rc::clone(&inside);
+                    let inner_dx = slide(drag, Some(id), at_in, pitch);
+                    let inner_held = dragged(drag, Some(id), at_in);
+                    follow(
+                        tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
+                            drag_strip(model, Some(id), at_in, &lane, drag, tx);
+                        }),
+                        inner_dx,
+                        inner_held,
+                    )
+                }
+                None => tab.on_drag(on_block.clone()),
+            };
+            row_el = row_el.child(tab);
+        }
+        strip = strip.child(follow(
+            col()
+                .w(block_width(model, block, &pitches[block.clone()], cx))
+                .child(top)
+                .child(row_el),
+            dx,
+            held,
+        ));
+    }
+    strip.child(
+        col()
+            .h(GROUP_TAB_H)
+            .w(28.0)
+            .child(el().h(GROUP_LABEL_H))
+            .child(new_tab_button(GROUP_TAB_H, p)),
+    )
 }
 
 fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> El {
@@ -583,7 +693,10 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .min_w(0.0)
         .gap(1.0)
         .child(title);
-    if model.config.settings.tab_style == crate::settings::TabStyle::Detailed {
+    if matches!(
+        model.config.settings.tab_style,
+        crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
+    ) {
         if let Some(status) = model.tabs[index]
             .status
             .as_ref()
@@ -664,7 +777,10 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
 /// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
 fn tab_desired(model: &Model, index: usize) -> f32 {
     let title = tab_caption(model, index).chars().count();
-    let subtitle = if model.config.settings.tab_style == crate::settings::TabStyle::Detailed {
+    let subtitle = if matches!(
+        model.config.settings.tab_style,
+        crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
+    ) {
         model.tabs[index]
             .status
             .as_ref()
@@ -806,7 +922,7 @@ fn drag_strip(
 }
 
 /// A press collapses the group to this label, or opens it again.
-fn group_label(group: &TabGroup, count: usize, tab_h: f32, p: &Palette) -> El {
+fn group_label(group: &TabGroup, count: usize, tab_h: f32, small: bool, p: &Palette) -> El {
     let hue = group_color(group, p);
     let id = group.id;
     let label = group.label.as_str();
@@ -837,7 +953,14 @@ fn group_label(group: &TabGroup, count: usize, tab_h: f32, p: &Palette) -> El {
         .radius(TAB_RADIUS)
         .fill(wash(hue))
         .border(1.0, hue)
-        .child(text(caption).color(hue).truncate())
+        .child({
+            let label = text(caption).color(hue).truncate();
+            if small {
+                label.font(crate::settings_ui::kit(p).ty.caption())
+            } else {
+                label
+            }
+        })
 }
 
 /// The group's color behind its label and tabs, faint enough for the text on it.
@@ -1145,6 +1268,39 @@ mod tests {
         let label = rect(&rt, "tab-group-dev");
         let tab = rect(&rt, "tab-1");
         assert!(label[0] < tab[0], "the group label comes first");
+    }
+
+    #[test]
+    fn grouped_tabs_put_the_group_name_above_their_titles() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: false,
+            lost: false,
+        });
+        crate::tabs::open(&mut model);
+        model.tabs[1].group = Some(group);
+        model.tabs[1].status = Some(crate::chrome::TabStatus {
+            subtitle: "working · opencode".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let label = rect(&rt, "tab-group-dev");
+        let tab = rect(&rt, "tab-1");
+        assert!(
+            label[1] + label[3] <= tab[1] + 0.5,
+            "label sits above the tab"
+        );
+        assert!((label[3] - GROUP_LABEL_H).abs() < 0.5);
+        assert!((tab[3] - GROUP_TAB_H).abs() < 0.5);
+        assert!(
+            rt.find("tab-subtitle-1").is_some(),
+            "grouped tabs keep subtitles"
+        );
     }
 
     fn order(rt: &Runtime<Model>) -> Vec<term_vt::SurfaceId> {

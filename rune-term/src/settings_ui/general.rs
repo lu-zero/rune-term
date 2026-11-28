@@ -79,13 +79,14 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
     let at = match settings.tab_style {
         TabStyle::Compact => 0,
         TabStyle::Detailed => 1,
+        TabStyle::Grouped => 2,
     };
-    let tab_style = SegmentedControl::new(&["Compact", "Detailed"], Some(at))
+    let tab_style = SegmentedControl::new(&["Compact", "Detailed", "Grouped"], Some(at))
         .label("Tab style")
         .width(Some(204.0))
         .on_pick(|m: &mut SettingsModel, at, _tx| {
             change(m, |settings| {
-                settings.tab_style = [TabStyle::Compact, TabStyle::Detailed][at]
+                settings.tab_style = [TabStyle::Compact, TabStyle::Detailed, TabStyle::Grouped][at]
             });
         })
         .build(kit)

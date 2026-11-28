@@ -845,7 +845,10 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     // Rune reports a new titlebar height to `chrome_insets` from the next frame,
     // so grow or shrink now and give the strip a second frame at the new band.
-    let wanted = crate::chrome::titlebar_height(crate::chrome::wants_detailed(model));
+    let wanted = crate::chrome::titlebar_height(
+        crate::chrome::wants_detailed(model),
+        crate::chrome::wants_grouped(model),
+    );
     if wanted != model.titlebar_h {
         model.titlebar_h = wanted;
         tx.wake_after(std::time::Duration::ZERO);

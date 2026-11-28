@@ -59,6 +59,8 @@ pub enum TabStyle {
     /// Two lines, so a status subtitle fits under the title.
     #[default]
     Detailed,
+    /// Group names above their tabs, with a title and subtitle in each tab.
+    Grouped,
 }
 
 /// When the scrollbar beside a pane is drawn.
