@@ -575,17 +575,25 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             .iter()
             .map(|pitch| pitch - STRIP_GAP)
             .sum();
-        let top = match group {
-            Some(group) => group_label(group, block.len(), GROUP_LABEL_H, true, false, p)
-                .w(group_w)
-                .on_drag(on_block.clone()),
-            None => row().h(GROUP_LABEL_H).w(group_w).child(
-                text(thin_caption(model, &model.tabs[index]))
+        let grip = text("||")
+            .key(format!("tab-grip-{index}"))
+            .color(theme::linear(p.muted))
+            .on_drag(on_block.clone());
+        let top = row()
+            .h(GROUP_LABEL_H)
+            .w(group_w)
+            .gap(4.0)
+            .child(grip)
+            .child(match group {
+                Some(group) => {
+                    group_label(group, block.len(), GROUP_LABEL_H, true, false, p).w(group_w - 16.0)
+                }
+                None => text(thin_caption(model, &model.tabs[index]))
                     .key(format!("thin-caption-{index}"))
                     .color(theme::linear(p.muted))
-                    .truncate(),
-            ),
-        };
+                    .truncate()
+                    .grow(1.0),
+            });
         let mut row_el = row().h(GROUP_TAB_H).w(group_w).gap(0.0);
         let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
         for index in block.clone() {
@@ -621,6 +629,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         let mut frame = col().w(group_w).child(top).child(row_el);
         if let Some(group) = group {
             frame = frame
+                .key(format!("tab-group-frame-{}", group.label))
                 .fill(wash(group_color(group, p)))
                 .border(1.0, group_color(group, p))
                 .radius(TAB_RADIUS);
@@ -1334,6 +1343,7 @@ mod tests {
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let label = rect(&rt, "tab-group-dev");
+        let frame = rect(&rt, "tab-group-frame-dev");
         let tab = rect(&rt, "tab-1");
         assert!(
             label[1] + label[3] <= tab[1] + 0.5,
@@ -1342,9 +1352,9 @@ mod tests {
         assert!((label[3] - GROUP_LABEL_H).abs() < 0.5);
         assert!((tab[3] - GROUP_TAB_H).abs() < 0.5);
         assert!(
-            (label[2] - tab[2]).abs() < 1.0,
+            (frame[2] - tab[2]).abs() < 1.0,
             "the group frame spans only its tab: {} vs {}",
-            label[2],
+            frame[2],
             tab[2]
         );
         assert!(
@@ -1355,6 +1365,7 @@ mod tests {
             rt.find("thin-caption-0").is_some(),
             "ungrouped tabs get a plain host @ cwd line"
         );
+        assert!(rt.find("tab-grip-0").is_some() && rt.find("tab-grip-1").is_some());
     }
 
     fn order(rt: &Runtime<Model>) -> Vec<term_vt::SurfaceId> {
