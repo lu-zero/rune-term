@@ -91,15 +91,17 @@ fn this_host(_host: &str) -> bool {
 pub fn open_confirmed(uri: &str) {
     let uri = uri.to_owned();
     std::thread::spawn(move || {
+        // `status` over `spawn`: the thread is already detached, and a
+        // waited child does not stay in the process table as a zombie.
         let result = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg(&uri).spawn()
+            std::process::Command::new("open").arg(&uri).status()
         } else if cfg!(target_os = "windows") {
             // Not `cmd /C start`: cmd would split the URL at `&`.
             std::process::Command::new("rundll32")
                 .args(["url.dll,FileProtocolHandler", &uri])
-                .spawn()
+                .status()
         } else {
-            std::process::Command::new("xdg-open").arg(&uri).spawn()
+            std::process::Command::new("xdg-open").arg(&uri).status()
         };
         if let Err(err) = result {
             eprintln!("open link failed: {err}");
