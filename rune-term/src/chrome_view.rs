@@ -63,8 +63,12 @@ pub fn split_focused(model: &mut Model, axis: Axis) -> bool {
     };
     let focused = model.tabs[active].focused;
     adopt_host_size(model, focused);
-    let new_id = LeafId(max_leaf(&model.tabs[active].root).saturating_add(1));
-    let new_mark = max_mark(&model.tabs[active].root).saturating_add(1);
+    // Globally unique ids: a per-tab max would reuse ids another tab
+    // already has, and everything from focus to the tab menu resolves
+    // leaves by id across tabs.
+    let (leaf_n, mark_n) = crate::tabs::next_ids(model);
+    let new_id = LeafId(leaf_n);
+    let new_mark = mark_n;
     let other = Leaf {
         id: new_id,
         surface: 0,
@@ -668,22 +672,6 @@ fn leaf_surface(node: &Node, id: LeafId) -> Option<term_vt::SurfaceId> {
 }
 
 #[cfg_attr(any(not(test), feature = "pty"), allow(dead_code))]
-fn max_leaf(node: &Node) -> u32 {
-    match node {
-        Node::Leaf(leaf) => leaf.id.0,
-        Node::Split { left, right, .. } => max_leaf(left).max(max_leaf(right)),
-    }
-}
-
-#[cfg_attr(any(not(test), feature = "pty"), allow(dead_code))]
-fn max_mark(node: &Node) -> u32 {
-    match node {
-        Node::Leaf(leaf) => leaf.mark,
-        Node::Split { left, right, .. } => max_mark(left).max(max_mark(right)),
-    }
-}
-
-#[cfg_attr(any(not(test), feature = "pty"), allow(dead_code))]
 fn lone(id: LeafId) -> Node {
     Node::Leaf(Leaf {
         id,
@@ -716,6 +704,27 @@ mod tests {
                 all
             }
         }
+    }
+
+    #[test]
+    fn a_split_does_not_reuse_a_leaf_id_another_tab_has() {
+        // Tab A opens with leaf 1, tab B with leaf 2. A split used to take
+        // the per-tab max + 1 and land on 2, colliding with B; everything
+        // that resolves a leaf by id across tabs, like the tab menu, then
+        // found the wrong tab.
+        let mut model = host();
+        assert!(crate::tabs::open(&mut model));
+        assert!(crate::tabs::select(&mut model, 0));
+        assert!(split_focused(&mut model, Axis::Horizontal));
+        let mut ids: Vec<u32> = model
+            .tabs
+            .iter()
+            .flat_map(|tab| leaves(&tab.root))
+            .map(|leaf| leaf.id.0)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "leaf ids {ids:?}");
     }
 
     #[test]
