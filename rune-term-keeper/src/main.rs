@@ -115,6 +115,13 @@ fn serve(
     }
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
+    // The socket hands the master to whoever connects; the state-dir fallback
+    // is world-traversable, unlike XDG_RUNTIME_DIR.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(socket, fs::Permissions::from_mode(0o600));
+    }
     let mut ring: Vec<u8> = Vec::with_capacity(RING);
     let mut fds = [
         pollfd {
