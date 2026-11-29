@@ -1144,16 +1144,27 @@ fn tab_menu(model: &Model, index: usize, at: rune::PointerPress, tx: &mut Tx) {
     } else {
         PopupMenu::new().item(PopupItem::new("close", "Close Tab"))
     };
+    // The strip can change while the menu is open, so the pick resolves a
+    // stable leaf id back to an index instead of trusting menu time's
+    // (closing.rs takes the same care).
+    let leaf = model.tabs[index].focused;
     tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
+        let Some(index) = model
+            .tabs
+            .iter()
+            .position(|tab| crate::split::contains_leaf(&tab.root, leaf))
+        else {
+            return;
+        };
         tab_action(model, index, picked, tx)
     });
 }
 
 /// The session as a whole: leaving it, and saving it.
 fn group_menu(model: &Model, group: TabGroupId, at: rune::PointerPress, tx: &mut Tx) {
-    let Some(index) = model.tabs.iter().position(|tab| tab.group == Some(group)) else {
+    if !model.tabs.iter().any(|tab| tab.group == Some(group)) {
         return;
-    };
+    }
     let lost = group_of(model, group).is_some_and(|group| group.lost);
     let mut menu = PopupMenu::new();
     if lost {
@@ -1165,6 +1176,9 @@ fn group_menu(model: &Model, group: TabGroupId, at: rune::PointerPress, tx: &mut
         .item(PopupItem::new("detach", "Detach Session"))
         .item(PopupItem::new("save-profile", "Save as Profile…"));
     tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
+        let Some(index) = model.tabs.iter().position(|tab| tab.group == Some(group)) else {
+            return;
+        };
         tab_action(model, index, picked, tx)
     });
 }
