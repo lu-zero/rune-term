@@ -7,12 +7,10 @@ publish.workspace = true
 description = "Terminal state and host transport for rune-term, extracted from librio. No C ABI and no Rune."
 
 [dependencies]
-bitflags.workspace = true
 rio-graphics.workspace = true
 rio-vt.workspace = true
 rustc-hash.workspace = true
 term-input.workspace = true
-tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 teletypewriter = { workspace = true, optional = true }

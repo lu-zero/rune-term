@@ -16,7 +16,6 @@ term-vt.workspace = true
 term-grid.workspace = true
 term-host.workspace = true
 term-input.workspace = true
-wgpu.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
