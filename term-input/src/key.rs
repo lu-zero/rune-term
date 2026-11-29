@@ -382,7 +382,9 @@ fn ctrl_byte(c: char) -> Option<u8> {
         '\\' => 0x1c,
         ']' => 0x1d,
         '^' => 0x1e,
-        '_' => 0x1f,
+        // The minus key arrives unshifted, so ctrl+- lands here rather than
+        // at '_', and xterm sends it as ^_ like ctrl+/ and ctrl+_.
+        '-' | '_' => 0x1f,
         // ctrl+? is DEL, which is how ctrl+backspace is usually spelled.
         '?' => 0x7f,
         // ctrl+2 and ctrl+3 through ctrl+8 alias the block above on most
@@ -1066,6 +1068,7 @@ mod tests {
             ('[', 0x1b),
             ('\\', 0x1c),
             (']', 0x1d),
+            ('-', 0x1f),
             ('_', 0x1f),
             ('/', 0x1f),
             ('?', 0x7f),
