@@ -223,6 +223,9 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     // the keeper's poll accept and send first.
     std::thread::sleep(Duration::from_millis(200));
     let fd = recv_master(stream.as_raw_fd())?;
+    // Owned from here, so a failed adoption closes the master instead of
+    // leaking it; the keeper's dup keeps the shell alive either way.
+    let master = unsafe { File::from_raw_fd(fd) };
     let mut reader = BufReader::new(stream);
     let blob = read_capped(&mut reader)?;
     let scrollback = read_capped(&mut reader)?;
@@ -276,7 +279,7 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .unwrap_or_default();
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
-        fd: unsafe { File::from_raw_fd(fd) },
+        fd: master,
         shell,
         profile,
         title,
@@ -390,7 +393,9 @@ pub(crate) fn hand_over_fd(
     }
     let sock = dir.join(format!("{shell}.sock"));
     let _ = fs::remove_file(&sock);
-    let (sender, keeper_stdin) = socketpair();
+    let Some((sender, keeper_stdin)) = socketpair() else {
+        return;
+    };
     let mut sender = unsafe { UnixStream::from_raw_fd(sender) };
     if send_fd(sender.as_raw_fd(), master.as_raw_fd()).is_err() {
         return;
@@ -438,12 +443,12 @@ pub(crate) fn keepers_dir() -> Option<PathBuf> {
     )
 }
 
-fn socketpair() -> (RawFd, RawFd) {
+fn socketpair() -> Option<(RawFd, RawFd)> {
     let mut fds = [0 as libc::c_int; 2];
     if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) } < 0 {
-        return (-1, -1);
+        return None;
     }
-    (fds[0], fds[1])
+    Some((fds[0], fds[1]))
 }
 
 /// The sibling `rune-term-keeper`, next to the running `rune-term`; a test
