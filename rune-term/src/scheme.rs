@@ -406,7 +406,9 @@ fn parse_color(text: &str) -> Result<u32, String> {
 fn hex_color(text: &str) -> Option<u32> {
     let body = text.strip_prefix('#')?;
     let expanded;
-    let digits: &str = match body.len() {
+    // Counted in chars: matching on byte length and slicing at 6 panicked
+    // the config load on a multi-byte char.
+    let digits: &str = match body.chars().count() {
         3 | 4 => {
             expanded = body
                 .chars()
@@ -415,7 +417,7 @@ fn hex_color(text: &str) -> Option<u32> {
                 .collect::<String>();
             &expanded
         }
-        6 | 8 => &body[..6],
+        6 | 8 => body.get(..6)?,
         _ => return None,
     };
     let packed = u32::from_str_radix(digits, 16).ok()?;
@@ -612,5 +614,16 @@ ansi = ["#010101", "#020202", "#030303", "#040404", "#050505", "#060606", "#0707
             Scheme::from_toml(&dark).expect("dark").appearance,
             Appearance::Dark
         );
+    }
+
+    #[test]
+    fn a_hex_color_with_a_multibyte_char_is_rejected_not_a_panic() {
+        // 6 bytes: the old byte-length match sliced inside the emoji.
+        assert_eq!(hex_color("#ab😀"), None);
+        // 8 bytes: byte 6 landed inside it too.
+        assert_eq!(hex_color("#abcd😀"), None);
+        assert_eq!(hex_color("#123456"), Some(0x123456));
+        assert_eq!(hex_color("#12345678"), Some(0x123456));
+        assert_eq!(hex_color("#123"), Some(0x112233));
     }
 }
