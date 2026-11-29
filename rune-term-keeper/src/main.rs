@@ -72,6 +72,11 @@ fn read_grid() -> (Vec<u8>, usize) {
     }
     let len = u32::from_ne_bytes(len) as usize;
     if len > LIMIT {
+        // Past the cap the grid is refused; drain it and its offset anyway,
+        // or the offset read below would eat grid bytes and go wrong.
+        let _ = std::io::copy(&mut stdin.by_ref().take(len as u64), &mut std::io::sink());
+        let mut raw = [0u8; 4];
+        let _ = stdin.read_exact(&mut raw);
         return (Vec::new(), 0);
     }
     let mut scrollback = vec![0u8; len];
