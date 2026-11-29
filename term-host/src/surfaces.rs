@@ -179,14 +179,4 @@ impl Surfaces {
     pub fn by_mark_mut(&mut self, mark: u32) -> Option<&mut HostSurface> {
         self.inner.values_mut().find(|host| host.mark == mark)
     }
-
-    /// Whether the surface with this mark is focused.
-    pub fn focus(&self, mark: u32) -> bool {
-        if let Some(host) = self.by_mark(mark) {
-            host.surface.set_focus(true);
-            true
-        } else {
-            false
-        }
-    }
 }

@@ -119,11 +119,6 @@ impl State {
         self.surfaces.is_empty()
     }
 
-    /// Whether the surface with this mark is focused.
-    pub fn focus(&self, mark: u32) -> bool {
-        self.surfaces.focus(mark)
-    }
-
     /// Iterate over all surfaces mutably.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut HostSurface> {
         self.surfaces.iter_mut()
