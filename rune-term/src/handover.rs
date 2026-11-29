@@ -198,6 +198,24 @@ pub(crate) fn adopt(model: &mut Model) {
     }
 }
 
+/// The longest length-prefixed payload trusted from the keeper, matching
+/// its own 64 MiB write cap. A corrupt answer must not become a giant
+/// allocation.
+const PAYLOAD_CAP: usize = 64 * 1024 * 1024;
+
+/// One length-prefixed payload from the keeper, refused over the cap.
+fn read_capped(reader: &mut BufReader<UnixStream>) -> Option<Vec<u8>> {
+    let mut len = [0u8; 4];
+    reader.read_exact(&mut len).ok()?;
+    let n = u32::from_ne_bytes(len) as usize;
+    if n > PAYLOAD_CAP {
+        return None;
+    }
+    let mut out = vec![0u8; n];
+    reader.read_exact(&mut out).ok()?;
+    Some(out)
+}
+
 fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     let stream = UnixStream::connect(sock).ok()?;
     stream.set_read_timeout(Some(ADOPT_TIMEOUT)).ok()?;
@@ -206,13 +224,8 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     std::thread::sleep(Duration::from_millis(200));
     let fd = recv_master(stream.as_raw_fd())?;
     let mut reader = BufReader::new(stream);
-    let mut len = [0u8; 4];
-    reader.read_exact(&mut len).ok()?;
-    let mut blob = vec![0u8; u32::from_ne_bytes(len) as usize];
-    reader.read_exact(&mut blob).ok()?;
-    reader.read_exact(&mut len).ok()?;
-    let mut scrollback = vec![0u8; u32::from_ne_bytes(len) as usize];
-    reader.read_exact(&mut scrollback).ok()?;
+    let blob = read_capped(&mut reader)?;
+    let scrollback = read_capped(&mut reader)?;
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let shell = line.strip_prefix("shell=")?.trim().parse().ok()?;
