@@ -933,13 +933,16 @@ pub fn encode(event: &KeyEvent, ctx: &EncodeContext) -> Option<Vec<u8>> {
 
         // An unmodified numpad key types under kitty's lower levels, whatever
         // the keypad mode: DECKPAM is the legacy encoding's, and kitty gives
-        // the numpad codes of its own for when they're asked for.
+        // the numpad codes of its own for when they're asked for. Super
+        // chords stay with the window, like every other key below.
         if let Key::Keypad(keypad) = key {
-            let typing = EncodeContext {
-                app_keypad: false,
-                ..*ctx
-            };
-            return Some(encode_keypad(keypad, mods, text, &typing));
+            if !mods.contains(Modifiers::SUPER) {
+                let typing = EncodeContext {
+                    app_keypad: false,
+                    ..*ctx
+                };
+                return Some(encode_keypad(keypad, mods, text, &typing));
+            }
         }
     }
 
@@ -1080,6 +1083,21 @@ mod tests {
                 "ctrl+{c:?}"
             );
         }
+    }
+
+    #[test]
+    fn super_stays_with_the_window_in_kitty_mode_too() {
+        // The numpad fast path used to type the digit under the same chord
+        // every other key swallowed.
+        let event = with_mods(Key::Keypad(Keypad::Digit(1)), Modifiers::SUPER);
+        assert_eq!(encode(&event, &kitty(KittyFlags::DISAMBIGUATE)), None);
+        assert_eq!(encode(&event, &legacy()), None);
+        // Without super the fast path still types.
+        let event = with_mods(Key::Keypad(Keypad::Digit(1)), Modifiers::empty());
+        assert_eq!(
+            encode(&event, &kitty(KittyFlags::DISAMBIGUATE)),
+            Some(b"1".to_vec())
+        );
     }
 
     #[test]
