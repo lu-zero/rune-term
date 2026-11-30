@@ -1968,6 +1968,28 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "bundled-font"))]
     #[test]
+    fn the_starship_prompt_emoji_reach_the_cascade() {
+        let mut atlas = Atlas::with_cell(18, 34);
+        for ch in ['🌐', '🦕'] {
+            let g = atlas
+                .ensure(ch, 2)
+                .unwrap_or_else(|| panic!("{ch} did not render"));
+            assert_eq!(g.atlas, 1, "{ch} not in the color atlas");
+            assert_eq!((g.w, g.h), (36, 34), "{ch} size");
+            let pixels = atlas.color_pixels().expect("color atlas");
+            let mut alpha = 0u8;
+            for y in 0..g.h {
+                for x in 0..g.w {
+                    let i = (((g.y + y) * COLOR_ATLAS_SIZE + g.x + x) * 4) as usize;
+                    alpha = alpha.max(pixels[i + 3]);
+                }
+            }
+            assert!(alpha > 16, "{ch} alpha {alpha}");
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "bundled-font"))]
+    #[test]
     fn emoji_comes_from_the_system_cascade() {
         let mut atlas = Atlas::with_cell(18, 34);
         let snake = atlas.ensure('🐍', 2).expect("snake");
