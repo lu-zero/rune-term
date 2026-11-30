@@ -18,8 +18,14 @@ Inspect configured profiles.
 \fBtabs\fR
 Inspect live tabs/panes (requires a running rune\-term control endpoint).
 .TP
+\fBping\fR
+Check the running instance answers on its control socket.
+.TP
 \fBhandover\fR
 Flip the running instance\*(Aqs handover on: its exit hands its shells to keepers.
+.TP
+\fBquit\fR
+Ask the running instance to quit, running its exit hooks.
 .SH OPTIONS
 .TP
 \fB\-\-json\fR

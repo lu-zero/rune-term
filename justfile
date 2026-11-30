@@ -52,18 +52,25 @@ rerun:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
-    if ! ./target/release/rune-term-ctl handover >/dev/null 2>&1; then
+    ctl=./target/release/rune-term-ctl
+    if ! $ctl handover >/dev/null 2>&1; then
         keepers="${XDG_STATE_HOME:-$HOME/.local/state}/rune-term/keepers"
         mkdir -p "$keepers"
         touch "$keepers/handover.on"
     fi
-    ./target/release/rune-term-ctl quit >/dev/null 2>&1 || true
-    # The quit hands shells to keepers before the process ends; that can take
-    # longer than a few frames, so wait for the process to be gone (30 s cap).
+    $ctl quit >/dev/null 2>&1 || true
+    # Wait until the running instance is really gone: `ping` fails once the
+    # control socket stops answering (it is removed at exit). Handing shells
+    # to keepers takes a moment, so allow 30 s — and if the instance still
+    # answers after that, do not start a second one next to it.
     for _ in $(seq 1 300); do
-        pgrep -f 'target/release/rune-term$' >/dev/null || break
+        $ctl ping >/dev/null 2>&1 || break
         sleep 0.1
     done
+    if $ctl ping >/dev/null 2>&1; then
+        echo "rune-term still answers after 30 s; not relaunching" >&2
+        exit 1
+    fi
     log="${TMPDIR:-/tmp}/rune-term-rerun.log"
     nohup ./target/release/rune-term >"$log" 2>&1 &
     echo "rune-term relaunched; log: $log"

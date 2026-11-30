@@ -29,6 +29,8 @@ enum Command {
     Profiles(ProfilesArgs),
     /// Inspect live tabs/panes (requires a running rune-term control endpoint).
     Tabs(TabsArgs),
+    /// Check the running instance answers on its control socket.
+    Ping,
     /// Flip the running instance's handover on: its exit hands its shells
     /// to keepers.
     Handover,
@@ -92,6 +94,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Tabs(args) => match args.command {
             TabsCommand::List => cmd_tabs_list(cli.json, socket.as_deref()),
         },
+        Command::Ping => cmd_ping(socket.as_deref()),
         Command::Handover => cmd_handover(socket.as_deref()),
         Command::Quit => cmd_quit(socket.as_deref()),
     }
@@ -306,6 +309,21 @@ fn cmd_quit(socket: Option<&std::path::Path>) -> Result<(), String> {
     };
     term_control::write_quit_request(Some(&socket))
         .map_err(|write| format!("cannot quit: {failed}; marker: {write}"))
+}
+
+fn cmd_ping(socket: Option<&std::path::Path>) -> Result<(), String> {
+    let socket = socket
+        .map(PathBuf::from)
+        .or_else(term_control::default_socket_path)
+        .ok_or("no control socket path available")?;
+    match term_control::transport::round_trip(&socket, &term_control::Request::Info) {
+        Ok(term_control::Response::Info { app }) => {
+            println!("pong: {} pid {}", app.name, app.pid.unwrap_or_default());
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("cannot connect to control socket: {err}")),
+    }
 }
 
 fn cmd_handover(socket: Option<&std::path::Path>) -> Result<(), String> {
