@@ -47,30 +47,56 @@ run:
     cargo build -p rune-term-keeper
     cargo run -p rune-term
 
-# Build, hand local shells to the keeper, quit gracefully, then relaunch and adopt them.
+# Build, hand every running instance's local shells to the keeper, quit them
+# all, then relaunch once and adopt them. Any live instance can hold the setup
+# to reload, not just the one with the well-known socket.
 rerun:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
     ctl=./target/release/rune-term-ctl
-    if ! $ctl handover >/dev/null 2>&1; then
+    dir="${TMPDIR:-/tmp}/rune-term"
+    sockets=()
+    for sock in "$dir"/control.sock "$dir"/control-*.sock; do
+        [ -S "$sock" ] || continue
+        if $ctl --socket "$sock" ping >/dev/null 2>&1; then
+            sockets+=("$sock")
+        fi
+    done
+    if [ ${#sockets[@]} -eq 0 ]; then
         keepers="${XDG_STATE_HOME:-$HOME/.local/state}/rune-term/keepers"
         mkdir -p "$keepers"
         touch "$keepers/handover.on"
+    else
+        for sock in "${sockets[@]}"; do
+            $ctl --socket "$sock" handover >/dev/null 2>&1 || true
+        done
+        for sock in "${sockets[@]}"; do
+            $ctl --socket "$sock" quit >/dev/null 2>&1 || true
+        done
     fi
-    $ctl quit >/dev/null 2>&1 || true
-    # Wait until the running instance is really gone: `ping` fails once the
-    # control socket stops answering (it is removed at exit). Handing shells
-    # to keepers takes a moment, so allow 30 s — and if the instance still
-    # answers after that, do not start a second one next to it.
+    # Wait until no instance answers: `ping` fails once its socket stops
+    # answering (each instance removes its sockets last at exit). Handing
+    # shells to keepers takes a moment, so allow 30 s — and if one still
+    # answers after that, do not start another next to it.
     for _ in $(seq 1 300); do
-        $ctl ping >/dev/null 2>&1 || break
+        any=0
+        for sock in "$dir"/control.sock "$dir"/control-*.sock; do
+            [ -S "$sock" ] || continue
+            if $ctl --socket "$sock" ping >/dev/null 2>&1; then
+                any=1
+            fi
+        done
+        [ "$any" -eq 0 ] && break
         sleep 0.1
     done
-    if $ctl ping >/dev/null 2>&1; then
-        echo "rune-term still answers after 30 s; not relaunching" >&2
-        exit 1
-    fi
+    for sock in "$dir"/control.sock "$dir"/control-*.sock; do
+        [ -S "$sock" ] || continue
+        if $ctl --socket "$sock" ping >/dev/null 2>&1; then
+            echo "rune-term still answers on $sock after 30 s; not relaunching" >&2
+            exit 1
+        fi
+    done
     log="${TMPDIR:-/tmp}/rune-term-rerun.log"
     nohup ./target/release/rune-term >"$log" 2>&1 &
     echo "rune-term relaunched; log: $log"

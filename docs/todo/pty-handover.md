@@ -57,7 +57,9 @@ well-known `control.sock` goes only to the instance that finds it free at
 startup and is what `rune-term-ctl` targets by default (`--socket` reaches
 any instance; `rune-term-ctl instances` lists them all, live or stale).
 A fast exit (which never runs `Drop`) removes its own sockets, so a stale
-file never reads as a live instance.
+file never reads as a live instance. `just rerun` hands over and quits every
+live instance, not only the default socket's, so the setup to reload is
+whichever window holds it.
 
 ### The keeper: `rune-term-keeper` (new member, bin + lib)
 
