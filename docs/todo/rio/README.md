@@ -22,8 +22,11 @@ this tree.
 ## Upstream since our fork
 
 Rio `main` moved from `e7c05e43` (19 Nov) to `d2400983` (22 Nov), then to
-`b13db0193c` (25 Nov). The new commits include #2128 (desktop notifications
-reach embedders) and #2123 (glyph protocol through the C ABI); neither is
+`b13db0193c` (25 Nov), then to `f34722ed33` (28 Nov, #2138: OSC 7 takes a
+bare absolute path as the working directory — rune-term's tab titles read
+cwd, so this lands for free on the next fork rebase, done). The commits
+include #2128 (desktop notifications reach embedders) and #2123 (glyph
+protocol through the C ABI); neither is
 needed by the current build. Triage
 against the host layer rune-term actually uses:
 
@@ -68,14 +71,21 @@ against the host layer rune-term actually uses:
 ## On the fork
 
 rune-term builds against `lu-zero/rio` branch `for-rune-term`, rebased on
-`origin/main` at `d2400983` (fork head `993a7cb3`). Current upstream `main` is
-`b13db0193c`. Its non-merge changes are `d7f496b2b9` (prompt rows on
-resize) and `993a7cb3` (PTY size after resizes settle), both in `rio-vt`
-and described in [`reflow.md`](./reflow.md), plus `e82cba2c` (saturating
-arithmetic so an unbounded `usize::MAX` history cap survives reflow). Both are drafted upstream as
+`origin/main` at `f34722ed33` on 2026-11-30 (fork head `33a0dde0f2`; the
+pin lives in the gitignored `Cargo.lock`). Upstream `main` is `f34722ed33`
+(#2138: OSC 7 takes a bare absolute path). The fork's non-merge changes are
+`2b1f25230e` (prompt rows on resize) and `3e1f29a79e` (PTY size after
+resizes settle), both in `rio-vt` and described in
+[`reflow.md`](./reflow.md), plus `33a0dde0f2` (saturating arithmetic so an
+unbounded `usize::MAX` history cap survives reflow). Both are drafted
+upstream as
 [#2132](https://github.com/raphamorim/rio/pull/2132) (prompt layout) and
 [#2133](https://github.com/raphamorim/rio/pull/2133) (resize debounce),
-against open issue #1707. The rest is
+against open issue #1707, and both PR branches are rebased on `f34722ed33`.
+Watch [#2126](https://github.com/raphamorim/rio/pull/2126) (OSC 133
+semantic tags): it edits the same `crosswords/mod.rs` and
+`performer/handler.rs` as #2132, so #2132 will need a rebase when it merges.
+The rest is
 obsolete: librio's key
 encoding moved to `term-input`, `update_rearm` landed as #2053 and lives in
 `term-vt`, #2084 made the empty-input patch unnecessary, and #2121 carried the
