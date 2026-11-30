@@ -990,6 +990,34 @@ impl Surface {
         self.terminal.lock().mode().bits()
     }
 
+    /// The mode bits and kitty keyboard flags that decide how keys encode, for
+    /// a host that reattaches to a pane later: the pane's escape history is
+    /// not replayed on reattach, only its current cells are.
+    pub fn input_modes(&self) -> (u32, u8) {
+        let terminal = self.terminal.lock();
+        (terminal.mode().bits(), terminal.keyboard_mode().bits())
+    }
+
+    /// Replay modes saved by [`Self::input_modes`] into a fresh surface.
+    pub fn restore_input_modes(&self, mode: u32, kitty: u8) {
+        let mut seq = Vec::new();
+        if mode & Mode::APP_CURSOR.bits() != 0 {
+            seq.extend_from_slice(b"\x1b[?1h");
+        }
+        if mode & Mode::APP_KEYPAD.bits() != 0 {
+            seq.extend_from_slice(b"\x1b[?66h");
+        }
+        if mode & Mode::ALT_SCREEN.bits() != 0 {
+            seq.extend_from_slice(b"\x1b[?1049h");
+        }
+        if kitty != 0 {
+            seq.extend_from_slice(format!("\x1b[>{kitty}u").as_bytes());
+        }
+        if !seq.is_empty() {
+            self.inject_output(&seq);
+        }
+    }
+
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
     /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2

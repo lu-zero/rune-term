@@ -6,6 +6,19 @@ use std::path::PathBuf;
 use etcetera::BaseStrategy;
 use serde::{Deserialize, Serialize};
 
+/// One pane's input modes when the app closed, replayed into its fresh
+/// surface on reattach: the multiplexer replays only the pane's current
+/// cells, not the escape sequences that set its modes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedPaneModes {
+    /// The multiplexer's pane id.
+    pub pane: u32,
+    /// Terminal mode bits, as `Surface::input_modes` reads them.
+    pub mode: u32,
+    /// Kitty keyboard flags, as `Surface::input_modes` reads them.
+    pub kitty: u8,
+}
+
 /// One session a tab group was attached to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedSession {
@@ -21,6 +34,9 @@ pub(crate) struct SavedSession {
     pub transport: String,
     /// The tab's position when the app closed.
     pub index: usize,
+    /// Each live pane's input modes when the app closed.
+    #[serde(default)]
+    pub modes: Vec<SavedPaneModes>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -49,4 +65,16 @@ pub(crate) fn take() -> Vec<SavedSession> {
     };
     let _ = fs::remove_file(&path);
     serde_json::from_str(&text).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_session_from_before_modes_were_saved_still_reads() {
+        let old = r#"{"program":"tmux","host":"thalia","socket":null,"session":"s","transport":"ssh","index":0}"#;
+        let saved: SavedSession = serde_json::from_str(old).expect("the old format reads");
+        assert!(saved.modes.is_empty());
+    }
 }

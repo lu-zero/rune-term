@@ -73,6 +73,9 @@ pub(crate) struct Mux {
     windows: Vec<Window>,
     /// A session reattached at startup must not take focus on its first listing.
     restored: bool,
+    /// Input modes saved at the last exit, replayed into each pane's fresh
+    /// surface on the first listing after a reattach.
+    saved_modes: HashMap<u32, (u32, u8)>,
     /// The surface of each pane in a shown window.
     surfaces: HashMap<u32, SurfaceId>,
     hidden: BTreeSet<u32>,
@@ -127,6 +130,22 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 Via::Pipes => "ssh",
                 Via::Agent(_) => "agent",
             };
+            let panes = mux.panes.lock().expect("panes");
+            let modes = mux
+                .surfaces
+                .keys()
+                .filter_map(|pane| {
+                    panes.live.get(pane).map(|surface| {
+                        let (mode, kitty) = surface.input_modes();
+                        crate::session_state::SavedPaneModes {
+                            pane: *pane,
+                            mode,
+                            kitty,
+                        }
+                    })
+                })
+                .collect();
+            drop(panes);
             Some(crate::session_state::SavedSession {
                 program: mux.target.program.name().to_owned(),
                 host: mux.target.host.clone(),
@@ -134,6 +153,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 session: Some(session),
                 transport: transport.to_owned(),
                 index,
+                modes,
             })
         })
         .collect()
@@ -169,6 +189,11 @@ pub(crate) fn restore_saved(model: &mut Model) {
             Ok(group) => {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                     mux.restored = true;
+                    mux.saved_modes = saved
+                        .modes
+                        .iter()
+                        .map(|pane| (pane.pane, (pane.mode, pane.kitty)))
+                        .collect();
                 }
             }
             Err(err) => {
@@ -532,6 +557,7 @@ fn attach_via(
         panes,
         windows: Vec::new(),
         restored: false,
+        saved_modes: HashMap::new(),
         surfaces: HashMap::new(),
         hidden: BTreeSet::new(),
         slot: None,
@@ -1057,11 +1083,21 @@ fn open_pane(
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
     let mux = &mut model.muxes[index];
+    // A reattach does not replay the pane's mode-setting escapes, so the modes
+    // saved at the last exit stand in for them until the pane emits again.
+    let saved = if mux.restored {
+        mux.saved_modes.remove(&pane)
+    } else {
+        None
+    };
     model.shared.route_to_mux(id, mux.input.clone(), pane);
     let mut panes = mux.panes.lock().expect("panes");
     if let Some(early) = panes.early.remove(&pane) {
         surface.inject_output(&early);
         model.shared.raise(id);
+    }
+    if let Some((mode, kitty)) = saved {
+        surface.restore_input_modes(mode, kitty);
     }
     panes.live.insert(pane, surface);
     panes.sizes.insert(pane, (cols, rows));
@@ -1852,7 +1888,9 @@ mod tests {
     }
 
     fn until(model: &mut Model, mut done: impl FnMut(&mut Model) -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Generous: with the whole suite running, a dozen tmux servers answer
+        // in their own time. A passing wait returns as soon as it is true.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             delegate::poll(model, 0.0, &mut Tx::default());
             if done(model) {
@@ -1946,13 +1984,59 @@ mod tests {
         }
     }
 
+    /// Read a local file once it holds `len` bytes, or when 20 s pass.
+    fn read_when(path: &str, len: usize) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let got = std::fs::read(path).unwrap_or_default();
+            if got.len() >= len || Instant::now() >= deadline {
+                return got;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Whether a file exists on the server's host, or locally when it has none.
+    fn host_exists(server: &Server, path: &str) -> bool {
+        match &server.0.host {
+            Some(host) => Command::new("ssh")
+                .args([
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "--",
+                    host,
+                ])
+                .arg(format!("test -e {}", target::quote(path)))
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success()),
+            None => std::path::Path::new(path).exists(),
+        }
+    }
+
+    /// Read a file once it holds `len` bytes, or when 20 s pass: under a full
+    /// test suite the round trip through tmux can outlast a fixed sleep.
+    fn host_read_when(server: &Server, path: &str, len: usize) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let got = host_read(server, path);
+            if got.len() >= len || Instant::now() >= deadline {
+                return got;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Keys sent to a session's pane arrive there in the form its own modes
     /// ask for: legacy bytes by default, application SS3 and kitty CSI u once
     /// the pane turns those modes on.
     fn session_pane_receives_keys_as_its_modes_say(name: &str, ssh: bool) {
         let harness: fn(&str) -> Option<(Server, Model, TabGroupId)> =
             if ssh { attached_over_ssh } else { attached };
-        let wait = Duration::from_millis(if ssh { 1500 } else { 800 });
         let legacy = format!("/tmp/rune-term-pane-keys-{name}-{}", std::process::id());
         let Some((server, mut model, _group)) = harness(name) else {
             return;
@@ -1966,7 +2050,16 @@ mod tests {
             .unwrap()
             .surface
             .text(&format!("stty raw -echo; cat > {legacy}\r"));
-        assert!(until(&mut model, |m| screen(m, pane).contains("stty raw")));
+        // cat creates the file only after stty ran; before that the tty is
+        // still canonical and its VKILL would eat a control byte like ctrl+u.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !host_exists(&server, &legacy) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            host_exists(&server, &legacy),
+            "cat never started in the pane"
+        );
         send_key(
             &mut model,
             pane,
@@ -1985,9 +2078,7 @@ mod tests {
             term_vt::Key::End,
             term_vt::Modifiers::empty(),
         );
-        thread::sleep(wait);
-        delegate::poll(&mut model, 0.0, &mut Tx::default());
-        let got = host_read(&server, &legacy);
+        let got = host_read_when(&server, &legacy, 7);
         assert_eq!(
             got,
             b"\x15\x1b[H\x1b[F".to_vec(),
@@ -2031,9 +2122,7 @@ mod tests {
             term_vt::Key::End,
             term_vt::Modifiers::empty(),
         );
-        thread::sleep(wait);
-        delegate::poll(&mut model2, 0.0, &mut Tx::default());
-        let got = host_read(&server2, &modes);
+        let got = host_read_when(&server2, &modes, 13);
         assert_eq!(
             got,
             b"\x1bOH\x1b[117;5u\x1bOF".to_vec(),
@@ -2061,14 +2150,15 @@ mod tests {
         };
         assert!(until(&mut model, |m| m.tabs.len() == 2));
         let before = model.active;
+        let before_window = model.tabs[before].window;
         assert!(open_window(&model));
         assert!(
-            until(&mut model, |m| m.tabs.len() == 3),
-            "the new window did not become a tab"
-        );
-        assert!(
-            model.tabs[model.active].group == Some(group)
-                && model.tabs[model.active].window != model.tabs[before].window,
+            until(&mut model, |m| {
+                m.tabs.len() == 3
+                    && m.tabs[m.active].group == Some(group)
+                    && m.tabs[m.active].window.is_some()
+                    && m.tabs[m.active].window != before_window
+            }),
             "focus did not move to the new session tab (active={} before={before})",
             model.active
         );
@@ -2083,6 +2173,103 @@ mod tests {
     fn a_new_window_on_a_session_over_ssh_takes_focus() {
         new_session_window_takes_focus("winfocussh", true);
     }
+
+    #[cfg(feature = "pty")]
+    #[test]
+    fn a_restored_session_replays_its_panes_input_modes() {
+        let file = format!("/tmp/rune-term-modesnap-{}", std::process::id());
+        let _ = std::fs::remove_file(&file);
+        let Some((_s1, mut m1, _g1)) = attached("modesnap") else {
+            return;
+        };
+        assert!(until(&mut m1, |m| m.tabs.len() == 2));
+        let pane1 = crate::tabs::surface_of(&m1.tabs[m1.active]).unwrap();
+        m1.terminal.get(pane1).unwrap().surface.text(&format!(
+            "stty raw -echo; printf '\\033[?1h\\033[>1u'; cat > {file}\r"
+        ));
+        assert!(until(&mut m1, |m| {
+            m.terminal.get(pane1).unwrap().surface.full_mode() & (1 << 1) != 0
+        }));
+        send_key(
+            &mut m1,
+            pane1,
+            term_vt::Key::Char('c'),
+            term_vt::Modifiers::CTRL,
+        );
+        let before = read_when(&file, 7);
+        assert_eq!(
+            before,
+            b"\x1b[99;5u".to_vec(),
+            "ctrl+c on the first attach: {before:02x?}"
+        );
+
+        // What the exit hook saves for a restart.
+        let snap = snapshot(&m1);
+        let entry = snap
+            .iter()
+            .find(|s| s.session.as_deref() == Some("modesnap"))
+            .expect("the snapshot has the session");
+        assert!(
+            entry
+                .modes
+                .iter()
+                .any(|m| m.mode & (1 << 1) != 0 && m.kitty & 1 != 0),
+            "the snapshot lacks the pane's modes: {:?}",
+            entry.modes
+        );
+
+        // A restart: a fresh attach to the same session. tmux replays only the
+        // pane's current cells, so the fresh surface starts with no modes...
+        let Some((_s2, mut m2, _g2)) = attached("modesnap") else {
+            return;
+        };
+        assert!(until(&mut m2, |m| m.tabs.len() == 2));
+        let index = m2
+            .muxes
+            .iter()
+            .position(|m| m.session.as_deref() == Some("modesnap"))
+            .unwrap();
+        let pane2 = crate::tabs::surface_of(&m2.tabs[m2.active]).unwrap();
+        assert!(
+            m2.terminal.get(pane2).unwrap().surface.full_mode() & (1 << 1) == 0,
+            "the reattached surface should start without the pane's modes"
+        );
+
+        // ...and the saved modes are replayed when the surface is created, as
+        // restore_saved leaves them on the mux.
+        m2.muxes[index].restored = true;
+        m2.muxes[index].saved_modes = entry
+            .modes
+            .iter()
+            .map(|m| (m.pane, (m.mode, m.kitty)))
+            .collect();
+        let (tmux_pane, old_id) = m2.muxes[index]
+            .surfaces
+            .iter()
+            .find(|(_, id)| **id == pane2)
+            .map(|(pane, id)| (*pane, *id))
+            .unwrap();
+        release(&mut m2, index, tmux_pane, old_id);
+        sync_tabs(&mut m2, index);
+        let pane2 = crate::tabs::surface_of(&m2.tabs[m2.active]).unwrap();
+        assert!(
+            m2.terminal.get(pane2).unwrap().surface.full_mode() & (1 << 1) != 0,
+            "the saved modes were not replayed into the reattached pane"
+        );
+        send_key(
+            &mut m2,
+            pane2,
+            term_vt::Key::Char('c'),
+            term_vt::Modifiers::CTRL,
+        );
+        let after = read_when(&file, 14);
+        assert_eq!(
+            after,
+            b"\x1b[99;5u\x1b[99;5u".to_vec(),
+            "ctrl+c after the restore: {after:02x?}"
+        );
+    }
+
     #[test]
     fn a_session_is_a_group_and_its_pane_takes_keys() {
         session_takes_keys(Program::Tmux);

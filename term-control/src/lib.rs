@@ -397,11 +397,16 @@ mod tests {
 
     #[test]
     fn quit_markers_are_scoped_to_their_instance() {
+        // A private runtime dir: a live instance's tokens in the real one
+        // would answer for it here.
+        let dir = std::env::temp_dir().join(format!("rune-term-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("XDG_RUNTIME_DIR");
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
         let socket = default_socket_path().expect("socket path");
         let token_path = instance_token_path().expect("token path");
         let marker = socket_dir().expect("dir").join(QUIT_MARKER);
-        std::fs::remove_file(&token_path).ok();
-        std::fs::remove_file(&marker).ok();
         assert!(write_quit_request(Some(&socket)).is_err(), "no instance");
         publish_instance_token("one").expect("publish token");
         write_quit_request(Some(&socket)).expect("write marker");
@@ -412,7 +417,11 @@ mod tests {
         );
         assert!(take_quit_request("one"));
         assert!(!take_quit_request("one"), "taken once");
-        std::fs::remove_file(&token_path).ok();
+        match old {
+            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
