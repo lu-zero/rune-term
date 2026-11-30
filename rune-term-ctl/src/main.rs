@@ -31,6 +31,8 @@ enum Command {
     Tabs(TabsArgs),
     /// Check the running instance answers on its control socket.
     Ping,
+    /// List every control socket and which instance answers on it.
+    Instances,
     /// Flip the running instance's handover on: its exit hands its shells
     /// to keepers.
     Handover,
@@ -95,6 +97,7 @@ fn run(cli: Cli) -> Result<(), String> {
             TabsCommand::List => cmd_tabs_list(cli.json, socket.as_deref()),
         },
         Command::Ping => cmd_ping(socket.as_deref()),
+        Command::Instances => cmd_instances(cli.json),
         Command::Handover => cmd_handover(socket.as_deref()),
         Command::Quit => cmd_quit(socket.as_deref()),
     }
@@ -309,6 +312,39 @@ fn cmd_quit(socket: Option<&std::path::Path>) -> Result<(), String> {
     };
     term_control::write_quit_request(Some(&socket))
         .map_err(|write| format!("cannot quit: {failed}; marker: {write}"))
+}
+
+fn cmd_instances(json: bool) -> Result<(), String> {
+    let sockets = term_control::list_socket_paths();
+    let default = term_control::default_socket_path();
+    let mut rows: Vec<(String, String, bool)> = Vec::new();
+    for sock in &sockets {
+        let is_default = Some(sock) == default.as_ref();
+        let state = match term_control::transport::round_trip(sock, &term_control::Request::Info) {
+            Ok(term_control::Response::Info { app }) => {
+                format!("live pid={}", app.pid.unwrap_or_default())
+            }
+            Ok(_) => "live".to_owned(),
+            Err(_) => "stale".to_owned(),
+        };
+        rows.push((sock.display().to_string(), state, is_default));
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?
+        );
+    } else if rows.is_empty() {
+        println!("no control sockets");
+    } else {
+        for (path, state, is_default) in rows {
+            println!(
+                "{state}\t{path}{}",
+                if is_default { " (default)" } else { "" }
+            );
+        }
+    }
+    Ok(())
 }
 
 fn cmd_ping(socket: Option<&std::path::Path>) -> Result<(), String> {

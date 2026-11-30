@@ -25,11 +25,20 @@ use crate::delegate::{HostEvent, Shared};
 use crate::model::Model;
 use crate::settings::ConfigFile;
 
-pub struct Server {
-    /// The socket file this server bound, by path and by device and inode.
-    bound: Option<(PathBuf, (u64, u64))>,
-    stop: Arc<AtomicBool>,
+/// One control socket this instance bound.
+struct Bound {
+    path: PathBuf,
+    /// Device and inode at bind time, so a file another instance rebound is
+    /// never removed or woken by this one.
+    id: (u64, u64),
     thread: Option<JoinHandle<()>>,
+}
+
+pub struct Server {
+    /// The sockets this instance bound: its own pid-named one, and the
+    /// well-known one when no live instance held it.
+    bound: Vec<Bound>,
+    stop: Arc<AtomicBool>,
     #[cfg(unix)]
     quit_stop: Arc<AtomicBool>,
     #[cfg(unix)]
@@ -46,20 +55,22 @@ impl Drop for Server {
                 let _ = thread.join();
             }
         }
-        let Some((path, id)) = &self.bound else {
-            return;
-        };
-        // Another instance that bound the same path replaced the file. The accept loop can
-        // only be woken through it, so the thread is left to the exiting process.
-        if file_id(path) != Some(*id) {
-            return;
+        // Wake each accept loop this instance still owns; one whose file was
+        // rebound by another instance is left to the exiting process.
+        for bound in &self.bound {
+            if file_id(&bound.path) == Some(bound.id) {
+                #[cfg(unix)]
+                let _ = std::os::unix::net::UnixStream::connect(&bound.path);
+            }
         }
-        #[cfg(unix)]
-        let _ = std::os::unix::net::UnixStream::connect(path);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+        for bound in &mut self.bound {
+            if file_id(&bound.path) == Some(bound.id) {
+                if let Some(handle) = bound.thread.take() {
+                    let _ = handle.join();
+                }
+                term_control::transport::cleanup_socket(&bound.path);
+            }
         }
-        term_control::transport::cleanup_socket(path);
     }
 }
 
@@ -77,9 +88,8 @@ fn file_id(_path: &std::path::Path) -> Option<(u64, u64)> {
 
 fn idle() -> Server {
     Server {
-        bound: None,
+        bound: Vec::new(),
         stop: Arc::new(AtomicBool::new(true)),
-        thread: None,
         #[cfg(unix)]
         quit_stop: Arc::new(AtomicBool::new(true)),
         #[cfg(unix)]
@@ -91,15 +101,30 @@ pub fn start(shared: Arc<Shared>) -> Server {
     if cfg!(test) || std::env::var_os("RUNE_TERM_DISABLE_IPC").is_some() {
         return idle();
     }
-    let Some(path) = term_control::default_socket_path() else {
+    let Some(dir) = term_control::socket_dir() else {
         return idle();
     };
+    let mut server = idle();
+    server.stop = Arc::new(AtomicBool::new(false));
+    // This instance's own socket, named by pid: no other live instance holds
+    // that name, so instances cannot steal each other's socket.
+    let own = term_control::instance_socket_path(std::process::id())
+        .unwrap_or_else(|| dir.join(format!("control-{}.sock", std::process::id())));
+    listen(own, Arc::clone(&shared), &mut server);
+    // The well-known socket only when no live instance holds it; otherwise this
+    // instance still answers on its own pid-named socket.
+    let primary = dir.join(term_control::SOCKET_NAME);
     #[cfg(unix)]
-    if live_instance(&path) {
-        eprintln!("rune-term: another instance owns the control socket; this one runs without IPC");
-        return idle();
+    let primary_free = !live_instance(&primary);
+    #[cfg(not(unix))]
+    let primary_free = true;
+    if primary_free {
+        listen(primary, Arc::clone(&shared), &mut server);
+    } else {
+        eprintln!(
+            "rune-term: another instance owns the default control socket; this one answers on its own pid-named socket only"
+        );
     }
-    let mut server = listen(path, Arc::clone(&shared));
     #[cfg(unix)]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -108,8 +133,9 @@ pub fn start(shared: Arc<Shared>) -> Server {
             .unwrap_or_default()
             .as_nanos();
         let token = format!("{}-{nanos}", std::process::id());
-        *MY_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
-        let _ = term_control::publish_instance_token(&token);
+        for bound in &server.bound {
+            let _ = term_control::publish_token_for(&bound.path, &token);
+        }
         server.watch_quit_requests(shared, token);
     }
     server
@@ -125,23 +151,20 @@ fn live_instance(path: &Path) -> bool {
     )
 }
 
-/// The token this instance published, so a fast exit removes the control
-/// socket only while this instance still owns it.
+/// The sockets this instance bound, for the fast-exit hook.
 #[cfg(unix)]
-static MY_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static MY_BOUND: std::sync::Mutex<Vec<(PathBuf, (u64, u64))>> = std::sync::Mutex::new(Vec::new());
 
-/// Remove the control socket at a fast exit, where `Server::drop` never runs.
-pub(crate) fn cleanup_socket_if_ours() {
+/// Remove this instance's control sockets at a fast exit, where `Server::drop`
+/// never runs. Only files still bound by this instance are removed.
+pub(crate) fn cleanup_own_sockets() {
     #[cfg(unix)]
     {
-        let Some(path) = term_control::default_socket_path() else {
-            return;
-        };
-        let mine = MY_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if mine
-            .is_some_and(|token| term_control::instance_token().as_deref() == Some(token.as_str()))
-        {
-            term_control::transport::cleanup_socket(&path);
+        let bound = std::mem::take(&mut *MY_BOUND.lock().unwrap_or_else(|e| e.into_inner()));
+        for (path, id) in bound {
+            if file_id(&path) == Some(id) {
+                term_control::transport::cleanup_socket(&path);
+            }
         }
     }
 }
@@ -170,12 +193,10 @@ impl Server {
 }
 
 #[cfg(not(unix))]
-fn listen(_path: PathBuf, _shared: Arc<Shared>) -> Server {
-    idle()
-}
+fn listen(_path: PathBuf, _shared: Arc<Shared>, _server: &mut Server) {}
 
 #[cfg(unix)]
-fn listen(path: PathBuf, shared: Arc<Shared>) -> Server {
+fn listen(path: PathBuf, shared: Arc<Shared>, server: &mut Server) {
     let listener = match term_control::transport::bind(&path) {
         Ok(l) => l,
         Err(err) => {
@@ -183,26 +204,23 @@ fn listen(path: PathBuf, shared: Arc<Shared>) -> Server {
                 "rune-term: failed to bind control socket {}: {err}",
                 path.display()
             );
-            return idle();
+            return;
         }
     };
     let Some(id) = file_id(&path) else {
-        return idle();
+        return;
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_thread = Arc::clone(&stop);
+    let stop = Arc::clone(&server.stop);
     let path_thread = path.clone();
     let thread = thread::Builder::new()
         .name("rune-term-ipc".to_owned())
-        .spawn(move || serve(listener, path_thread, stop_thread, shared))
+        .spawn(move || serve(listener, path_thread, stop, shared))
         .ok();
-    Server {
-        bound: Some((path, id)),
-        stop,
-        thread,
-        quit_stop: Arc::new(AtomicBool::new(true)),
-        quit_thread: None,
-    }
+    MY_BOUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((path.clone(), id));
+    server.bound.push(Bound { path, id, thread });
 }
 
 #[cfg(unix)]
@@ -483,9 +501,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("control.sock");
         let shared = Arc::clone(&crate::model::init().shared);
-        let first = listen(path.clone(), Arc::clone(&shared));
+        let mut first = idle();
+        listen(path.clone(), Arc::clone(&shared), &mut first);
         // A second instance binds the same path, which replaces the first one's file.
-        let second = listen(path.clone(), shared);
+        let mut second = idle();
+        listen(path.clone(), shared, &mut second);
         let (done, closed) = mpsc::channel();
         thread::spawn(move || {
             drop(first);

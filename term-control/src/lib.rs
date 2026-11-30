@@ -254,29 +254,81 @@ pub struct ProfileInfo {
     pub cwd: Option<String>,
 }
 
-/// The control socket is runtime state: XDG's runtime directory, or the per-user
-/// temporary directory where none is set, as on macOS.
-pub fn default_socket_path() -> Option<PathBuf> {
+/// The directory holding the control sockets: XDG's runtime directory, or the
+/// per-user temporary directory where none is set, as on macOS.
+pub fn socket_dir() -> Option<PathBuf> {
     use etcetera::BaseStrategy;
     let xdg = etcetera::base_strategy::Xdg::new().ok()?;
     let dir = xdg.runtime_dir().unwrap_or_else(std::env::temp_dir);
-    Some(dir.join("rune-term").join(SOCKET_NAME))
+    Some(dir.join("rune-term"))
+}
+
+/// The well-known control socket, owned by at most one live instance: the one
+/// that found it free at startup. `rune-term-ctl` targets it by default.
+pub fn default_socket_path() -> Option<PathBuf> {
+    socket_dir().map(|dir| dir.join(SOCKET_NAME))
+}
+
+/// One instance's own socket, named by its pid: no other live instance can hold
+/// that name, so instances never steal each other's socket.
+pub fn instance_socket_path(pid: u32) -> Option<PathBuf> {
+    socket_dir().map(|dir| dir.join(format!("control-{pid}.sock")))
+}
+
+/// Every control socket file in the directory, sorted by name.
+pub fn list_socket_paths() -> Vec<PathBuf> {
+    let Some(dir) = socket_dir() else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Name of the short-lived marker used to quit when the control socket is
 /// unavailable.
 pub const QUIT_MARKER: &str = "quit.request";
 
-/// Name of the file naming the running instance, so a marker left for an
-/// earlier instance cannot quit a later one.
+/// Name of the file naming the default socket's instance, so a marker left for
+/// an earlier instance cannot quit a later one.
 pub const INSTANCE_TOKEN: &str = "instance.token";
 
-/// Path of the running instance's token, beside the control socket.
+/// Path of the default socket's instance token.
 pub fn instance_token_path() -> Option<PathBuf> {
     default_socket_path().map(|socket| socket.with_file_name(INSTANCE_TOKEN))
 }
 
-/// Publish the token of the instance starting here.
+/// Path of the token file beside a given socket, naming the instance that
+/// bound it.
+pub fn token_path_for(socket: &std::path::Path) -> PathBuf {
+    let name = socket
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("control");
+    socket.with_file_name(format!("{name}.token"))
+}
+
+/// Publish `token` beside `socket` (and as the default instance token when
+/// `socket` is the well-known one).
+pub fn publish_token_for(socket: &std::path::Path, token: &str) -> std::io::Result<()> {
+    if let Some(dir) = socket.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(token_path_for(socket), token)?;
+    if default_socket_path().is_some_and(|default| default == socket) {
+        publish_instance_token(token)?;
+    }
+    Ok(())
+}
+
+/// Publish the token of the instance starting here as the default instance.
 pub fn publish_instance_token(token: &str) -> std::io::Result<()> {
     let Some(path) = instance_token_path() else {
         return Ok(());
@@ -287,7 +339,14 @@ pub fn publish_instance_token(token: &str) -> std::io::Result<()> {
     std::fs::write(path, token)
 }
 
-/// The token of the instance a CLI can see, if one published it.
+/// The token beside `socket`, if that instance published one.
+pub fn token_for(socket: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(token_path_for(socket))
+        .ok()
+        .map(|token| token.trim().to_owned())
+}
+
+/// The token of the default instance a CLI can see, if one published it.
 pub fn instance_token() -> Option<String> {
     let path = instance_token_path()?;
     std::fs::read_to_string(path)
@@ -295,16 +354,18 @@ pub fn instance_token() -> Option<String> {
         .map(|token| token.trim().to_owned())
 }
 
-/// Leave a quit request for the instance named by its token. The app consumes
-/// it off the UI thread, so the CLI works even when the control socket is
-/// missing.
+/// Leave a quit request for the instance named by the token beside `socket`
+/// (the default instance's token when `socket` is none or the well-known one).
+/// The app consumes it off the UI thread, so the CLI works even when the
+/// control socket is missing.
 pub fn write_quit_request(socket: Option<&std::path::Path>) -> std::io::Result<()> {
-    let token = instance_token()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no running instance"))?;
     let socket = match socket.map(PathBuf::from).or_else(default_socket_path) {
         Some(path) => path,
         None => return Ok(()),
     };
+    let token = token_for(&socket)
+        .or_else(instance_token)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no running instance"))?;
     let Some(dir) = socket.parent() else {
         return Ok(());
     };
@@ -312,17 +373,22 @@ pub fn write_quit_request(socket: Option<&std::path::Path>) -> std::io::Result<(
     std::fs::write(dir.join(QUIT_MARKER), token)
 }
 
-/// Take a quit request meant for `token`. A marker for another instance is
-/// removed and ignored.
+/// Take a quit request meant for `token`. A marker for another instance is left
+/// for it: with several instances watching, removing a foreign marker could
+/// eat it before its instance reads it.
 pub fn take_quit_request(token: &str) -> bool {
-    let Some(path) = default_socket_path().map(|socket| socket.with_file_name(QUIT_MARKER)) else {
+    let Some(path) = socket_dir().map(|dir| dir.join(QUIT_MARKER)) else {
         return false;
     };
     let Ok(marker) = std::fs::read_to_string(&path) else {
         return false;
     };
-    let _ = std::fs::remove_file(&path);
-    marker.trim() == token
+    if marker.trim() == token {
+        let _ = std::fs::remove_file(&path);
+        true
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -333,15 +399,37 @@ mod tests {
     fn quit_markers_are_scoped_to_their_instance() {
         let socket = default_socket_path().expect("socket path");
         let token_path = instance_token_path().expect("token path");
+        let marker = socket_dir().expect("dir").join(QUIT_MARKER);
         std::fs::remove_file(&token_path).ok();
+        std::fs::remove_file(&marker).ok();
         assert!(write_quit_request(Some(&socket)).is_err(), "no instance");
         publish_instance_token("one").expect("publish token");
         write_quit_request(Some(&socket)).expect("write marker");
         assert!(!take_quit_request("two"), "another instance ignores it");
-        publish_instance_token("one").expect("publish token");
-        write_quit_request(Some(&socket)).expect("write marker");
+        assert!(
+            marker.exists(),
+            "a foreign take leaves the marker for its instance"
+        );
         assert!(take_quit_request("one"));
         assert!(!take_quit_request("one"), "taken once");
         std::fs::remove_file(&token_path).ok();
+    }
+
+    #[test]
+    fn instance_sockets_are_pid_named_and_tokens_sit_beside_them() {
+        let own = instance_socket_path(4242).expect("path");
+        assert!(
+            own.ends_with("control-4242.sock"),
+            "pid-named: {}",
+            own.display()
+        );
+        let dir = std::env::temp_dir().join(format!("rune-term-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("control-4242.sock");
+        publish_token_for(&sock, "4242-7").expect("publish beside the socket");
+        assert_eq!(token_for(&sock).as_deref(), Some("4242-7"));
+        assert!(token_path_for(&sock).ends_with("control-4242.sock.token"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

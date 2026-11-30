@@ -14,6 +14,7 @@ rune-term-ctl [OPTIONS] <COMMAND>
 * [`profiles`](rune-term-ctl-profiles.md) — Inspect configured profiles.
 * [`tabs`](rune-term-ctl-tabs.md) — Inspect live tabs/panes (requires a running rune-term control endpoint).
 * [`ping`](rune-term-ctl-ping.md) — Check the running instance answers on its control socket.
+* [`instances`](rune-term-ctl-instances.md) — List every control socket and which instance answers on it.
 * [`handover`](rune-term-ctl-handover.md) — Flip the running instance's handover on: its exit hands its shells to keepers.
 * [`quit`](rune-term-ctl-quit.md) — Ask the running instance to quit, running its exit hooks.
 

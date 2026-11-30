@@ -51,10 +51,13 @@ Opt-in: by default closing the app kills the shells, as before.
 running instance is up, `rune-term-ctl handover` flips its exit handover
 on — the next launch adopts the keepers (the flip writes the marker).
 
-The control socket belongs to one instance: a new launch that finds a live
-instance answering on it runs without IPC instead of unlinking the socket
-out from under it, and a fast exit (which never runs `Drop`) removes the
-socket itself, so a stale file never reads as a live instance.
+Every instance binds its own pid-named control socket
+(`control-<pid>.sock`), so instances never steal each other's socket; the
+well-known `control.sock` goes only to the instance that finds it free at
+startup and is what `rune-term-ctl` targets by default (`--socket` reaches
+any instance; `rune-term-ctl instances` lists them all, live or stale).
+A fast exit (which never runs `Drop`) removes its own sockets, so a stale
+file never reads as a live instance.
 
 ### The keeper: `rune-term-keeper` (new member, bin + lib)
 
