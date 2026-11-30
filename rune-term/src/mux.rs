@@ -1881,6 +1881,208 @@ mod tests {
         }
     }
 
+    /// A key event straight to a pane's surface, as the input path delivers it.
+    fn send_key(model: &mut Model, pane: SurfaceId, key: term_vt::Key, mods: term_vt::Modifiers) {
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .key(&term_vt::KeyEvent {
+                action: term_vt::KeyAction::Press,
+                key: Some(key),
+                mods,
+                consumed_mods: term_vt::Modifiers::empty(),
+                text: None,
+                composing: false,
+            });
+    }
+
+    /// Read a file on the server's host, or locally when it has none.
+    fn host_read(server: &Server, path: &str) -> Vec<u8> {
+        match &server.0.host {
+            Some(host) => Command::new("ssh")
+                .args([
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "--",
+                    host,
+                ])
+                .arg(format!("cat {}", target::quote(path)))
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map(|out| out.stdout)
+                .unwrap_or_default(),
+            None => std::fs::read(path).unwrap_or_default(),
+        }
+    }
+
+    /// Remove a file on the server's host, or locally when it has none.
+    fn host_rm(server: &Server, path: &str) {
+        match &server.0.host {
+            Some(host) => {
+                let _ = Command::new("ssh")
+                    .args([
+                        "-T",
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=10",
+                        "--",
+                        host,
+                    ])
+                    .arg(format!("rm -f {}", target::quote(path)))
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Keys sent to a session's pane arrive there in the form its own modes
+    /// ask for: legacy bytes by default, application SS3 and kitty CSI u once
+    /// the pane turns those modes on.
+    fn session_pane_receives_keys_as_its_modes_say(name: &str, ssh: bool) {
+        let harness: fn(&str) -> Option<(Server, Model, TabGroupId)> =
+            if ssh { attached_over_ssh } else { attached };
+        let wait = Duration::from_millis(if ssh { 1500 } else { 800 });
+        let legacy = format!("/tmp/rune-term-pane-keys-{name}-{}", std::process::id());
+        let Some((server, mut model, _group)) = harness(name) else {
+            return;
+        };
+        assert!(until(&mut model, |m| m.tabs.len() == 2));
+        let pane = crate::tabs::surface_of(&model.tabs[model.active]).unwrap();
+        host_rm(&server, &legacy);
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .text(&format!("stty raw -echo; cat > {legacy}\r"));
+        assert!(until(&mut model, |m| screen(m, pane).contains("stty raw")));
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Char('u'),
+            term_vt::Modifiers::CTRL,
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Home,
+            term_vt::Modifiers::empty(),
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::End,
+            term_vt::Modifiers::empty(),
+        );
+        thread::sleep(wait);
+        delegate::poll(&mut model, 0.0, &mut Tx::default());
+        let got = host_read(&server, &legacy);
+        assert_eq!(
+            got,
+            b"\x15\x1b[H\x1b[F".to_vec(),
+            "legacy ctrl-u/home/end wrong: {got:02x?}"
+        );
+
+        // The pane turns on application cursor mode (vim's DECCKM) and kitty
+        // disambiguation (a TUI's push) before cat starts, in a fresh session:
+        // the mux surface must see them through %output, so the same keys go
+        // out in the new modes' forms.
+        let modes = format!("{legacy}-modes");
+        let Some((server2, mut model2, _group2)) = harness(&format!("{name}b")) else {
+            return;
+        };
+        assert!(until(&mut model2, |m| m.tabs.len() == 2));
+        let pane2 = crate::tabs::surface_of(&model2.tabs[model2.active]).unwrap();
+        host_rm(&server2, &modes);
+        model2.terminal.get(pane2).unwrap().surface.text(&format!(
+            "stty raw -echo; printf '\\033[?1h\\033[>1u'; cat > {modes}\r"
+        ));
+        // Raw mode has no echo: wait for the DECCKM byte to return instead.
+        let mode_seen = until(&mut model2, |m| {
+            m.terminal.get(pane2).unwrap().surface.full_mode() & (1 << 1) != 0
+        });
+        assert!(mode_seen, "the pane's DECCKM never reached the mux surface");
+        send_key(
+            &mut model2,
+            pane2,
+            term_vt::Key::Home,
+            term_vt::Modifiers::empty(),
+        );
+        send_key(
+            &mut model2,
+            pane2,
+            term_vt::Key::Char('u'),
+            term_vt::Modifiers::CTRL,
+        );
+        send_key(
+            &mut model2,
+            pane2,
+            term_vt::Key::End,
+            term_vt::Modifiers::empty(),
+        );
+        thread::sleep(wait);
+        delegate::poll(&mut model2, 0.0, &mut Tx::default());
+        let got = host_read(&server2, &modes);
+        assert_eq!(
+            got,
+            b"\x1bOH\x1b[117;5u\x1bOF".to_vec(),
+            "app-cursor/kitty home/ctrl-u/end wrong: {got:02x?}"
+        );
+    }
+
+    #[test]
+    fn a_session_pane_receives_keys_as_its_modes_say() {
+        session_pane_receives_keys_as_its_modes_say("keymodes", false);
+    }
+
+    #[test]
+    fn a_session_pane_over_ssh_receives_keys_as_its_modes_say() {
+        session_pane_receives_keys_as_its_modes_say("keymodessh", true);
+    }
+
+    /// A new window on the session behind the selected tab becomes the
+    /// selected tab once tmux reports it back.
+    fn new_session_window_takes_focus(name: &str, ssh: bool) {
+        let harness: fn(&str) -> Option<(Server, Model, TabGroupId)> =
+            if ssh { attached_over_ssh } else { attached };
+        let Some((_server, mut model, group)) = harness(name) else {
+            return;
+        };
+        assert!(until(&mut model, |m| m.tabs.len() == 2));
+        let before = model.active;
+        assert!(open_window(&model));
+        assert!(
+            until(&mut model, |m| m.tabs.len() == 3),
+            "the new window did not become a tab"
+        );
+        assert!(
+            model.tabs[model.active].group == Some(group)
+                && model.tabs[model.active].window != model.tabs[before].window,
+            "focus did not move to the new session tab (active={} before={before})",
+            model.active
+        );
+    }
+
+    #[test]
+    fn a_new_window_on_a_session_takes_focus() {
+        new_session_window_takes_focus("winfocus", false);
+    }
+
+    #[test]
+    fn a_new_window_on_a_session_over_ssh_takes_focus() {
+        new_session_window_takes_focus("winfocussh", true);
+    }
     #[test]
     fn a_session_is_a_group_and_its_pane_takes_keys() {
         session_takes_keys(Program::Tmux);
