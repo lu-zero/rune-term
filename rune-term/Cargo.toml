@@ -60,3 +60,4 @@ graphics = ["term-vt/graphics", "rune-term-core/graphics"]
 
 [dev-dependencies]
 png.workspace = true
+libc.workspace = true

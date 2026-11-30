@@ -41,6 +41,19 @@ Since our base, dev also added #2310 (`QuitResponse` and
 (`ResizeSync`) and #2330 (`GpuLossPolicy`). None is required by the current
 build.
 
+Synced to `dev` at `6fc63df0` on 2026-11-30 (454 commits past `53d1d339`).
+Notable additions: #2754 (browser keys, clipboard copy ack, TextEdit
+multi-caret), #2810 (`Tx::hold_frame`), #2777 (`Tx::window_maximized`),
+#2895 (vsync opt-out honoured on every desktop platform), #2838
+(`work_area`, clamped resize), #2876/#2878 (min/max size, aspect ratio
+while resizing), #2906 (`WindowHandle::display`), #2917
+(`El::directional_focus`), #2921 (`modal_wheel_outside` on menus and
+fields), #2923 (`Cx::press_on_return`), #2924 (per-window pointer mode),
+#2925 (rune-kit `SplitPane`/`SplitAxis`), #2911 (rune-notify permission
+APIs), #2880 (`Runtime::elements_at*` picking), #2919 (`App::on_power`).
+None is required by the current build. No commit answers #2543: dev still
+has no TabStrip group support.
+
 ## Drafted, not sent
 
 - [`tab-strip-groups.md`](./tab-strip-groups.md): rune-kit's `TabStrip` has no
@@ -48,7 +61,9 @@ build.
 
 ## On the pin
 
-The build uses `anomalyco/rune` branch `dev` directly: the input, IME, menu
-and rune-kit APIs all live there. The `lu-zero/rune` branches
-`rune-term-kit`, `physical-key-text` and `rune-term-input` are left as they
-were; nothing here builds against them.
+The build uses `anomalyco/rune` branch `dev` directly, at `6fc63df0`
+(2026-11-30; `Cargo.lock` is gitignored, so the pin lives in the lockfile
+and the last sync commit). The input, IME, menu and rune-kit APIs all live
+there. The `lu-zero/rune` branches `rune-term-kit`, `physical-key-text`
+and `rune-term-input` are left as they were; nothing here builds against
+them.

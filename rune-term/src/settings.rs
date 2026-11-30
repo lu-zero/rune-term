@@ -1315,16 +1315,22 @@ args = ["-l"]
     #[test]
     fn a_webbrowser_style_helper_asks_the_terminal_to_open_the_url() {
         use base64::Engine as _;
+        use std::os::unix::process::CommandExt as _;
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace root")
             .join("scripts/open-url");
         let url = "https://example.com/a?b=1";
-        let out = std::process::Command::new("sh")
-            .arg(&script)
-            .arg(url)
-            .output()
-            .expect("run the helper");
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg(&script).arg(url);
+        // No controlling tty, so the helper's /dev/tty write fails and the escape lands on stdout.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            })
+        };
+        let out = cmd.output().expect("run the helper");
         assert!(
             out.status.success(),
             "{}",

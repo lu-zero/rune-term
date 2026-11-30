@@ -1,8 +1,10 @@
 # Tab groups: why rune-term keeps its own strip
 
-Checked against `anomalyco/rune` `dev` at `53d1d339`. Group support is not
-needed by rune-term; we asked upstream whether group drag and tear-out are
-planned in [#2543](https://github.com/anomalyco/rune/issues/2543).
+Checked against `anomalyco/rune` `dev` at `6fc63df0` (2026-11-30). Group
+support is not needed by rune-term; we asked upstream whether group drag
+and tear-out are planned in
+[#2543](https://github.com/anomalyco/rune/issues/2543), which is still open
+with no answering commit on `dev`.
 
 `TabStrip` is a rune-kit widget, not part of Rune core. A tmux session is a
 group of tabs in rune-term's strip — one per tmux window — and the strip in

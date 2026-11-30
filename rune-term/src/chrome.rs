@@ -1619,8 +1619,8 @@ mod tests {
         for _ in 0..4 {
             crate::tabs::open(&mut model);
         }
-        for index in 1..=4 {
-            model.tabs[index].group = Some(group);
+        for tab in model.tabs.iter_mut().skip(1).take(4) {
+            tab.group = Some(group);
         }
         let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);

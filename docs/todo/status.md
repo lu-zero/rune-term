@@ -340,7 +340,11 @@ itself takes any 30.x.
 - [ ] **New upstream APIs to consider.** #2310 (`QuitResponse` and
       `App::on_quit_request` for macOS quit consent), #2339 (default Open Link
       and Copy Link menu), #2291 (`TabStrip::breaks`), #2317/#2335
-      (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`).
+      (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`),
+      and, after the 2026-11-30 sync to `dev` at `6fc63df0`, the APIs listed in
+      [`rune/README.md`](./rune/README.md) — `Tx::hold_frame`, vsync honoured
+      everywhere, `work_area`, window size limits, `modal_wheel_outside`,
+      `SplitPane`, rune-notify permission APIs, and the rest.
 - [~] **3. Reflow.** `lu-zero/rio` branch `for-rune-term`: Rio main at
       `d2400983` plus our prompt (`d7f496b2b9`) and resize (`993a7cb3`)
       commits, the only rio-vt fixes still needed. Both are drafted upstream
