@@ -1,0 +1,9 @@
+#!/bin/sh
+# webbrowser-style BROWSER handlers null stdout, so the escape goes to /dev/tty;
+# stdout is a fallback for harnesses without one.
+set -u
+url=${1:-}
+[ -n "$url" ] || exit 2
+encoded=$(printf '%s' "$url" | base64 | tr -d '\n')
+printf '\033]1337;OpenURL=:%s\007' "$encoded" 2>/dev/null >/dev/tty ||
+    printf '\033]1337;OpenURL=:%s\007' "$encoded"

@@ -81,6 +81,8 @@ args = ["-l"]
 - `cwd` (optional): starting directory for a local shell or a session created with this profile.
 - `option_as_alt` (optional, macOS): `"left"`, `"right"` or `"both"`, the Option keys that send Esc and the key, as Meta, rather than the layout's characters (Option+B as `∫`). Without it, both keys type characters. As in iTerm2, one key can stay for accents.
 - `browse` (optional, default `false`): inject a POSIX `BROWSER` helper that emits iTerm2 `OSC 1337;OpenURL` instead of starting a browser on the shell's machine. rune-term opens the URL on the machine running the terminal. tmux/rmux sessions get the helper in the multiplexer environment.
+
+  The injected helper uses the shell convention: the program receives the URL as `$1`. Clients that follow `webbrowser`'s convention instead — maki, for example — split `BROWSER` on whitespace, do not interpret shell quoting, and pass the URL as an argv element. For those, set `BROWSER` to the path of [`scripts/open-url`](../scripts/open-url): it takes the URL as argv, base64-encodes it and writes the `OSC 1337` request to `/dev/tty` (stdout only as a fallback), so it works even when stdout is nulled. It needs no rune-term binary on the remote host, only `sh` and `base64`. It also works inside tmux when `allow-passthrough` is on, which rune-term sets for its sessions.
 - `[shell]` (optional): `program` and `args`. When `program` is empty and `args` is empty, the platform shell is used.
 
 ## `themes/<name>.toml`

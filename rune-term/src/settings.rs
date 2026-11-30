@@ -1311,6 +1311,36 @@ args = ["-l"]
         assert!(cfg.validate_backend("Remote").is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_webbrowser_style_helper_asks_the_terminal_to_open_the_url() {
+        use base64::Engine as _;
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root")
+            .join("scripts/open-url");
+        let url = "https://example.com/a?b=1";
+        let out = std::process::Command::new("sh")
+            .arg(&script)
+            .arg(url)
+            .output()
+            .expect("run the helper");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).expect("helper output");
+        let body = text
+            .strip_prefix("\x1b]1337;OpenURL=:")
+            .and_then(|rest| rest.strip_suffix('\x07'))
+            .expect("an OpenURL request");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(body.as_bytes())
+            .expect("base64 payload");
+        assert_eq!(String::from_utf8(decoded).expect("utf8 url"), url);
+    }
+
     #[test]
     fn an_unreadable_config_is_not_overwritten() {
         let cfg = ConfigFile {
