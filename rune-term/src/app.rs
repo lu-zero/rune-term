@@ -3,8 +3,6 @@
 use std::collections::HashMap;
 
 use rune::compose::DeviceKey;
-#[cfg(all(unix, feature = "pty"))]
-use rune::fast_exit;
 use rune::render::{Instance, KIND_EFFECT};
 use rune::{App, AppSpec, Compositor, Frame, Titlebar, Tx};
 use rune_term_core::terminal::PaneGrid;
@@ -56,10 +54,18 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
     })
 }
 
+/// The fast exit's last step: the control socket goes with this instance (a
+/// fast exit never runs `Server::drop`), and the shells go to their keepers.
+fn exit_hook() {
+    crate::ipc::cleanup_socket_if_ours();
+    #[cfg(all(unix, feature = "pty"))]
+    delegate::handover_all();
+}
+
 /// Build the app with its settings window attached.
 pub fn app() -> App<Model> {
-    #[cfg(all(unix, feature = "pty"))]
-    fast_exit(delegate::handover_all);
+    #[cfg(not(target_arch = "wasm32"))]
+    rune::fast_exit(exit_hook);
     App::new(spec())
         .compositor(GridCompositor::default())
         .on_ime(ime::on_ime)

@@ -58,7 +58,9 @@ rerun:
         touch "$keepers/handover.on"
     fi
     ./target/release/rune-term-ctl quit >/dev/null 2>&1 || true
-    for _ in $(seq 1 50); do
+    # The quit hands shells to keepers before the process ends; that can take
+    # longer than a few frames, so wait for the process to be gone (30 s cap).
+    for _ in $(seq 1 300); do
         pgrep -f 'target/release/rune-term$' >/dev/null || break
         sleep 0.1
     done

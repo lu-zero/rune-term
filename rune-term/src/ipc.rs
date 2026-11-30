@@ -91,10 +91,15 @@ pub fn start(shared: Arc<Shared>) -> Server {
     if cfg!(test) || std::env::var_os("RUNE_TERM_DISABLE_IPC").is_some() {
         return idle();
     }
-    let mut server = match term_control::default_socket_path() {
-        Some(path) => listen(path, Arc::clone(&shared)),
-        None => idle(),
+    let Some(path) = term_control::default_socket_path() else {
+        return idle();
     };
+    #[cfg(unix)]
+    if live_instance(&path) {
+        eprintln!("rune-term: another instance owns the control socket; this one runs without IPC");
+        return idle();
+    }
+    let mut server = listen(path, Arc::clone(&shared));
     #[cfg(unix)]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -103,10 +108,42 @@ pub fn start(shared: Arc<Shared>) -> Server {
             .unwrap_or_default()
             .as_nanos();
         let token = format!("{}-{nanos}", std::process::id());
+        *MY_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
         let _ = term_control::publish_instance_token(&token);
         server.watch_quit_requests(shared, token);
     }
     server
+}
+
+/// Whether a live instance answers on `path`: a stale socket file from an
+/// earlier fast exit refuses the connection and reads as not live.
+#[cfg(unix)]
+fn live_instance(path: &Path) -> bool {
+    matches!(
+        term_control::transport::round_trip(path, &term_control::Request::Info),
+        Ok(term_control::Response::Info { .. })
+    )
+}
+
+/// The token this instance published, so a fast exit removes the control
+/// socket only while this instance still owns it.
+#[cfg(unix)]
+static MY_TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Remove the control socket at a fast exit, where `Server::drop` never runs.
+pub(crate) fn cleanup_socket_if_ours() {
+    #[cfg(unix)]
+    {
+        let Some(path) = term_control::default_socket_path() else {
+            return;
+        };
+        let mine = MY_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if mine
+            .is_some_and(|token| term_control::instance_token().as_deref() == Some(token.as_str()))
+        {
+            term_control::transport::cleanup_socket(&path);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -461,6 +498,41 @@ mod tests {
         assert!(path.exists(), "the other instance's socket was removed");
         drop(second);
         assert!(!path.exists(), "the owner removes its own socket");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_live_instance_answers_info_and_a_stale_socket_does_not() {
+        let dir = std::env::temp_dir().join(format!("rune-term-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let acceptor = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let req = read_message(&mut reader).unwrap();
+            assert!(matches!(req, Some(Request::Info)));
+            let mut writer = BufWriter::new(stream);
+            write_message(
+                &mut writer,
+                &Response::Info {
+                    app: AppInfo {
+                        name: "rune-term".to_owned(),
+                        version: "0".to_owned(),
+                        pid: None,
+                        socket: None,
+                    },
+                },
+            )
+            .unwrap();
+        });
+        assert!(live_instance(&path), "a serving instance is live");
+        acceptor.join().unwrap();
+        // The listener is gone but its file remains, as after a fast exit.
+        assert!(path.exists());
+        assert!(!live_instance(&path), "a stale socket reads as not live");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!live_instance(&path), "no socket at all is not live");
         let _ = std::fs::remove_dir(&dir);
     }
 }

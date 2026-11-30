@@ -51,6 +51,11 @@ Opt-in: by default closing the app kills the shells, as before.
 running instance is up, `rune-term-ctl handover` flips its exit handover
 on — the next launch adopts the keepers (the flip writes the marker).
 
+The control socket belongs to one instance: a new launch that finds a live
+instance answering on it runs without IPC instead of unlinking the socket
+out from under it, and a fast exit (which never runs `Drop`) removes the
+socket itself, so a stale file never reads as a live instance.
+
 ### The keeper: `rune-term-keeper` (new member, bin + lib)
 
 - `rune-term-keeper/src/lib.rs` — the wire protocol:
