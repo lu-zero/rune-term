@@ -230,7 +230,12 @@ enum Core {
   the saved offset. Selections, cursor position and image placements are not
   carried.
 - The ring is 8 KiB of gap output.
-- Mux sessions: not part of this feature; tmux owns its panes.
+- Mux sessions: tmux owns its panes; the app only saves which session each
+  group had (`session_state.rs`, `sessions.json`) and reattaches on launch.
+  A control-mode reattach replays just the pane's cells, not the escapes that
+  set its modes, so each saved entry also carries the pane's mode bits and
+  kitty flags (`Surface::input_modes`), replayed into the fresh surface via
+  `Surface::restore_input_modes` until the pane emits mode changes again.
 - The keeper keeps the shell's master open for as long as the shell lives.
   If the user never relaunches, the shell runs on (the keeper reads and drops
   the output). When the shell exits, the keeper unlinks the socket and exits.
