@@ -54,12 +54,14 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
     })
 }
 
-/// The fast exit's last step: the control socket goes with this instance (a
-/// fast exit never runs `Server::drop`), and the shells go to their keepers.
+/// The fast exit's last step. The shells go to their keepers and the sessions
+/// are saved first; the control socket is removed last (a fast exit never runs
+/// `Server::drop`), so a failed `rune-term-ctl ping` means the exit is fully
+/// done and the next instance can adopt.
 fn exit_hook() {
-    crate::ipc::cleanup_socket_if_ours();
     #[cfg(all(unix, feature = "pty"))]
     delegate::handover_all();
+    crate::ipc::cleanup_socket_if_ours();
 }
 
 /// Build the app with its settings window attached.

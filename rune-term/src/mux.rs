@@ -140,34 +140,49 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
 }
 
 #[cfg(feature = "pty")]
-/// Attach the sessions the previous instance had open.
+/// Attach the sessions the previous instance had open. One that fails stays
+/// saved, so a later launch can retry it.
 pub(crate) fn restore_saved(model: &mut Model) {
+    let mut failed = Vec::new();
     for saved in crate::session_state::take() {
         let Some(program) = Program::from_name(&saved.program) else {
             continue;
         };
-        let Some(session) = saved.session else {
+        let Some(session) = saved.session.clone() else {
             continue;
         };
         let target = Target {
             program,
-            host: saved.host,
-            socket: saved.socket,
+            host: saved.host.clone(),
+            socket: saved.socket.clone(),
         };
         let via = match saved.transport.as_str() {
             "agent" => Via::Agent(agent::Shared::default()),
             _ => Via::Pipes,
         };
-        if let Ok(group) = attach_via(
+        match attach_via(
             model,
             &target,
             via,
             &session_args(Session::Attach(&session)),
         ) {
-            if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
-                mux.restored = true;
+            Ok(group) => {
+                if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
+                    mux.restored = true;
+                }
+            }
+            Err(err) => {
+                let title = format!(
+                    "Could not reattach {} session {session}",
+                    target.program.name()
+                );
+                notify(model, title, err.to_string());
+                failed.push(saved);
             }
         }
+    }
+    if !failed.is_empty() {
+        crate::session_state::save(&failed);
     }
 }
 
