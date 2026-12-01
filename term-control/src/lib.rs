@@ -405,7 +405,6 @@ mod tests {
         let old = std::env::var_os("XDG_RUNTIME_DIR");
         std::env::set_var("XDG_RUNTIME_DIR", &dir);
         let socket = default_socket_path().expect("socket path");
-        let token_path = instance_token_path().expect("token path");
         let marker = socket_dir().expect("dir").join(QUIT_MARKER);
         assert!(write_quit_request(Some(&socket)).is_err(), "no instance");
         publish_instance_token("one").expect("publish token");
