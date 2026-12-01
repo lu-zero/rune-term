@@ -25,8 +25,9 @@ images, IME, search, selection and sprites are now implemented.
   go-ahead so more fixes and improvements can land in the same release.
 - `docs/todo/` is committed. It is the design, so nothing cites it as
   scratch and nothing gitignores it.
-- A commit you assisted carries `Assisted-by: AGENT:MODEL`
-  (`Assisted-by: Grok:grok-4.7`). Never add `Co-Authored-By` or a
+- A commit you assisted carries `Assisted-by: <agent>:<model>` naming the
+  agent that actually did the work, e.g. `Assisted-by: Vibe:mistral-large-4`;
+  never copy the example verbatim. Never add `Co-Authored-By` or a
   `Signed-off-by`: the sign-off is the human's.
 - `cargo run -p rune-term` opens a window. Run it when the user asked to see
   the shell.
