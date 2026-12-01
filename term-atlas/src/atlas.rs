@@ -1929,6 +1929,19 @@ mod tests {
 
     #[cfg(feature = "emoji-fallback")]
     #[test]
+    fn the_bundled_emoji_cover_the_newer_codepoints() {
+        let mut atlas = Atlas::with_cell(18, 34);
+        let (blob, index) = crate::face::bundled_emoji();
+        for ch in ['🌐', '🦕', '🪿', '🫎'] {
+            let g = atlas
+                .rasterize_cluster_with(&ch.to_string(), 2, blob.data(), index)
+                .unwrap_or_else(|| panic!("{ch} is not in the bundled face"));
+            assert!(ink_count(&atlas, g) > 0, "{ch} drew no ink");
+        }
+    }
+
+    #[cfg(feature = "emoji-fallback")]
+    #[test]
     fn a_two_glyph_cluster_keeps_both_glyphs() {
         let mut atlas = Atlas::with_cell(18, 34);
         let (blob, index) = crate::face::bundled_emoji();

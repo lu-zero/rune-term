@@ -11,6 +11,7 @@ host layer over [Rio](https://github.com/raphamorim/rio)'s VT and grid;
 - [Search](./docs/images/terminal-search.png), [selection](./docs/images/terminal-selection.png) and [scrollback](./docs/images/terminal-scrollback.png).
 - [OSC 8 and plain-URL links](./docs/images/terminal-link.png), with the address shown on hover and Cmd-click to open.
 - [Multilingual text](./docs/images/terminal-multilingual.png) using the bundled font fallback tiers.
+- Monochrome emoji out of the box: the bundled Noto Emoji fallback covers every emoji up to Unicode 15, and flags, ZWJ sequences and keycaps shape into one glyph. When the system has a color emoji face (Apple Color Emoji, Noto Color Emoji, Segoe UI Emoji), emoji are picked from there in color instead; without one the bundled face keeps prompts such as starship readable on hosts that ship no fonts at all.
 - A settings window for profiles, themes and app behaviour: [theme editor](./docs/images/settings-themes.png), [General](./docs/images/settings-general-dark.png), [Profiles](./docs/images/settings-profiles-dark.png), [theme menu](./docs/images/settings-theme-menu-dark.png), [themes](./docs/images/settings-themes-dark.png) and [color editing](./docs/images/settings-color-dark.png).
 - tmux and rmux sessions as tab groups, with splits inside a session; `rune-term-agent` keeps a session alive across a network change ([docs](./docs/agent.md)).
 
