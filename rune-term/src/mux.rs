@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{PopupItem, PopupMenu, Tx};
 use term_mux::tmux::{self, Update, Window};
@@ -1601,10 +1601,25 @@ pub(crate) fn session_tree(model: &Model) -> Vec<MenuTree> {
     menu_sections(model, false)
 }
 
+/// The last time any window asked the targets for their sessions: the
+/// refresh cadence is shared, so more windows do not mean more asking.
+static REFRESHED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long the listings go unasked for, across every window.
+const REFRESH: Duration = Duration::from_secs(5);
+
 /// Ask every target the menus name what it hosts, so the menu bar's answer
-/// is fresh. A question per target is already out only while it runs, so
-/// this is cheap to repeat.
+/// is fresh. A question per target is already out only while it runs, and
+/// the asking itself is throttled across every window, so this is cheap to
+/// call as often as the menus are rebuilt.
 pub(crate) fn refresh_listings(model: &Model) {
+    {
+        let mut refreshed = REFRESHED.lock().expect("refreshed");
+        if refreshed.is_some_and(|at| at.elapsed() < REFRESH) {
+            return;
+        }
+        *refreshed = Some(Instant::now());
+    }
     for program in [Program::Tmux, Program::Rmux] {
         remote::listing(&Target::local(program));
     }

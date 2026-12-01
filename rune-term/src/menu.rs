@@ -9,9 +9,11 @@ use rune::{MenuItem, Tx};
 use crate::model::Model;
 use crate::mux::MenuTree;
 
-/// How long the Session menu's listings go unasked for. A menu that sits
-/// open is stale at most this long.
-const REFRESH: Duration = Duration::from_secs(5);
+/// How long a Session menu's tree stands before it is rebuilt from the
+/// listings. A shape change rebuilds at once, so the menu greys with the
+/// selected tab right away. The listings themselves are re-asked on a
+/// slower cadence the mux owns.
+const REBUILD: Duration = Duration::from_millis(250);
 
 /// What the Session menu greys out, from the selected tab.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,21 +40,29 @@ pub(crate) fn shape(model: &Model) -> Shape {
 }
 
 /// Puts the menu that fits the selected tab and the session listings in the
-/// menu bar, when either changed.
+/// menu bar, when either changed. Between rebuilds a poll costs a shape
+/// check and two timestamps.
 pub(crate) fn sync(model: &mut Model) {
-    if model
-        .menu_refresh
-        .is_none_or(|asked| asked.elapsed() >= REFRESH)
-    {
-        model.menu_refresh = Some(Instant::now());
-        crate::mux::refresh_listings(model);
-    }
     let shape = shape(model);
-    let tree = crate::mux::session_tree(model);
-    if model
+    let changed = !model
         .menu_shape
         .as_ref()
-        .is_some_and(|(had, had_tree)| *had == shape && *had_tree == tree)
+        .is_some_and(|(had, _)| *had == shape);
+    let due = model
+        .menu_built
+        .is_none_or(|built| built.elapsed() >= REBUILD);
+    if !changed && !due {
+        return;
+    }
+    let now = Instant::now();
+    crate::mux::refresh_listings(model);
+    let tree = crate::mux::session_tree(model);
+    model.menu_built = Some(now);
+    if !changed
+        && model
+            .menu_shape
+            .as_ref()
+            .is_some_and(|(had, had_tree)| *had == shape && *had_tree == tree)
     {
         return;
     }
