@@ -1,10 +1,17 @@
-//! The menu bar: Settings in the app menu, and a Session menu that acts on the selected tab.
-//! A menu bar item has no submenu and no id of its own, so the sessions to attach stay in
-//! the pane's menu.
+//! The menu bar: Settings in the app menu, and a Session menu that acts on
+//! the selected tab and offers what the muxers and the hosts do, built from
+//! the same tree as the pane's menu.
+
+use std::time::{Duration, Instant};
 
 use rune::{MenuItem, Tx};
 
 use crate::model::Model;
+use crate::mux::MenuTree;
+
+/// How long the Session menu's listings go unasked for. A menu that sits
+/// open is stale at most this long.
+const REFRESH: Duration = Duration::from_secs(5);
 
 /// What the Session menu greys out, from the selected tab.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,54 +37,101 @@ pub(crate) fn shape(model: &Model) -> Shape {
     }
 }
 
-/// Puts the menu that fits the selected tab in the menu bar, when it changed.
+/// Puts the menu that fits the selected tab and the session listings in the
+/// menu bar, when either changed.
 pub(crate) fn sync(model: &mut Model) {
+    if model
+        .menu_refresh
+        .is_none_or(|asked| asked.elapsed() >= REFRESH)
+    {
+        model.menu_refresh = Some(Instant::now());
+        crate::mux::refresh_listings(model);
+    }
     let shape = shape(model);
-    if model.menu_shape == Some(shape) {
+    let tree = crate::mux::session_tree(model);
+    if model
+        .menu_shape
+        .as_ref()
+        .is_some_and(|(had, had_tree)| *had == shape && *had_tree == tree)
+    {
         return;
     }
     let Some(handle) = &model.terminal_handle else {
         return;
     };
-    if handle.set_menu(items(shape)).is_ok() {
-        model.menu_shape = Some(shape);
+    if handle.set_menu(items(shape, &tree)).is_ok() {
+        model.menu_shape = Some((shape, tree));
     }
 }
 
-fn items(shape: Shape) -> Vec<MenuItem<Model>> {
-    let session =
-        |title: &str, action: fn(&mut Model, &mut Tx)| MenuItem::new(title, action).menu("Session");
-    vec![
+fn items(shape: Shape, tree: &[MenuTree]) -> Vec<MenuItem<Model>> {
+    let mut items = vec![
         MenuItem::new("Settings…", |model, _| crate::settings_ui::open(model))
             .key_equivalent("cmd+,".parse().expect("a shortcut")),
-        session("New Session", |model, _| new(model, "tmux-new")),
-        session("New Named Session…", |model, _| new(model, "tmux-named")),
-        session("Connect to Host…", |model, _| new(model, "tmux-host")),
-        MenuItem::separator().menu("Session"),
+    ];
+    for section in tree {
+        items.push(menu_item(section).menu("Session"));
+    }
+    let session =
+        |title: &str, action: fn(&mut Model, &mut Tx)| MenuItem::new(title, action).menu("Session");
+    items.push(MenuItem::separator().menu("Session"));
+    items.push(
         session("Hide Window", |model, tx| {
             crate::tabs::close(model, model.active, tx)
         })
         .enabled(shape.window),
+    );
+    items.push(
         session("Close Window", |model, tx| {
             crate::tabs::kill_window(model, model.active, tx)
         })
         .enabled(shape.window),
+    );
+    items.push(
         session("Reconnect", |model, _| {
             crate::mux::reconnect(model, model.active)
         })
         .enabled(shape.lost),
-        MenuItem::separator().menu("Session"),
+    );
+    items.push(MenuItem::separator().menu("Session"));
+    items.push(
         session("Detach Session", |model, tx| {
             crate::mux::detach(model, model.active, tx)
         })
         .enabled(shape.grouped),
+    );
+    items.push(
         session("Save as Profile…", |model, _| {
             crate::mux::ask_profile_name(model, model.active)
         })
         .enabled(shape.grouped),
-    ]
+    );
+    items
 }
 
-fn new(model: &mut Model, id: &str) {
-    crate::mux::menu_action(model, id);
+/// The tree as menu-bar items. Its ids are the pane menu's, so an entry acts
+/// as it does there.
+fn menu_item(tree: &MenuTree) -> MenuItem<Model> {
+    match tree {
+        MenuTree::Item { id, label, enabled } => {
+            let captured = id.clone();
+            MenuItem::with_action(label.clone(), move |model: &mut Model, tx: &mut Tx| {
+                if let Some(rest) = captured.strip_prefix("show-window:") {
+                    if crate::mux::show(model, rest) {
+                        crate::tabs::reveal(model, tx);
+                    }
+                } else {
+                    crate::mux::menu_action(model, &captured);
+                }
+            })
+            .id(id.clone())
+            .enabled(*enabled)
+        }
+        MenuTree::Separator => MenuItem::separator(),
+        MenuTree::Submenu {
+            label,
+            enabled,
+            items,
+        } => MenuItem::submenu(label.clone(), items.iter().map(menu_item)).enabled(*enabled),
+    }
 }

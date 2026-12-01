@@ -42,6 +42,17 @@ pub(crate) fn listing(target: &Target) -> Listed {
     entry.0.clone()
 }
 
+/// What the host last said, asking nothing: a target never asked reads as
+/// asking, so a menu shows that until an answer lands.
+pub(crate) fn cached(target: &Target) -> Listed {
+    LISTINGS
+        .lock()
+        .expect("listings")
+        .as_ref()
+        .and_then(|listings| listings.get(target))
+        .map_or(Listed::Asking, |(listed, _)| listed.clone())
+}
+
 /// ssh exits 255 for its own failures, and a remote shell 127 for a missing command.
 pub(crate) fn list(target: &Target) -> Listed {
     let out = target
@@ -69,6 +80,15 @@ pub(crate) fn list(target: &Target) -> Listed {
                 .collect(),
         ),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn seed(target: &Target, sessions: Vec<String>) {
+    LISTINGS
+        .lock()
+        .expect("listings")
+        .get_or_insert_with(HashMap::new)
+        .insert(target.clone(), (Listed::Sessions(sessions), false));
 }
 
 #[cfg(test)]

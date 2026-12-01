@@ -1538,11 +1538,85 @@ pub(crate) fn report(model: &mut Model) {
     }
 }
 
+/// One entry of a menu, shared by the pane's popup and the menu bar: the
+/// same ids, labels, and greying out, so both act alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MenuTree {
+    Item {
+        id: String,
+        label: String,
+        enabled: bool,
+    },
+    Separator,
+    Submenu {
+        label: String,
+        enabled: bool,
+        items: Vec<MenuTree>,
+    },
+}
+
+impl MenuTree {
+    fn popup(&self, menu: PopupMenu) -> PopupMenu {
+        match self {
+            MenuTree::Item { id, label, enabled } => {
+                menu.item(PopupItem::new(id.clone(), label.clone()).enabled(*enabled))
+            }
+            MenuTree::Separator => menu.separator(),
+            MenuTree::Submenu {
+                label,
+                enabled,
+                items,
+            } => {
+                let inner = items
+                    .iter()
+                    .fold(PopupMenu::new(), |menu, item| item.popup(menu));
+                match enabled {
+                    true => menu.submenu(label.clone(), inner),
+                    false => menu.submenu_enabled(label.clone(), inner, false),
+                }
+            }
+        }
+    }
+}
+
+/// The sections the Session menus hold: the hidden windows, then each
+/// program with its sessions here and on the hosts a profile or an open
+/// group names. `live` asks a local program synchronously, as the popup may;
+/// the menu bar reads what each target answered last, so it never waits.
+pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
+    let mut sections = Vec::new();
+    if let Some(hidden) = hidden_section(model) {
+        sections.push(hidden);
+    }
+    for program in [Program::Tmux, Program::Rmux] {
+        if let Some(section) = program_section(model, &Target::local(program), live) {
+            sections.push(section);
+        }
+    }
+    sections
+}
+
+/// The sections for the menu bar's Session menu, from the listings already in.
+pub(crate) fn session_tree(model: &Model) -> Vec<MenuTree> {
+    menu_sections(model, false)
+}
+
+/// Ask every target the menus name what it hosts, so the menu bar's answer
+/// is fresh. A question per target is already out only while it runs, so
+/// this is cheap to repeat.
+pub(crate) fn refresh_listings(model: &Model) {
+    for program in [Program::Tmux, Program::Rmux] {
+        remote::listing(&Target::local(program));
+    }
+    for target in remote_targets(model) {
+        remote::listing(&target);
+    }
+}
+
 /// Every hidden window, and the sessions to open.
 pub(crate) fn menu(model: &Model, mut menu: PopupMenu) -> PopupMenu {
-    menu = hidden(model, menu);
-    for program in [Program::Tmux, Program::Rmux] {
-        menu = program_menu(model, &Target::local(program), menu);
+    for section in menu_sections(model, true) {
+        menu = section.popup(menu.separator());
     }
     menu
 }
@@ -1575,7 +1649,7 @@ fn remote_targets(model: &Model) -> Vec<Target> {
 
 /// A host's or server's entry in its program's submenu: a new session there,
 /// and the sessions it last listed.
-fn host_menu(model: &Model, target: &Target, menu: PopupMenu) -> PopupMenu {
+fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
     let place = target.place();
     let id = |action: &str| {
         let server = target
@@ -1588,70 +1662,135 @@ fn host_menu(model: &Model, target: &Target, menu: PopupMenu) -> PopupMenu {
             .map_or(String::new(), |h| format!("@{h}"));
         format!("{}-{action}{server}{host}", target.program.name())
     };
-    let sessions = match remote::listing(target) {
+    let listed = match live {
+        true => remote::listing(target),
+        false => remote::cached(target),
+    };
+    let sessions = match listed {
         remote::Listed::Missing => {
-            let missing = PopupItem::new(id("missing"), "Not Installed").enabled(false);
-            return menu.submenu(place, PopupMenu::new().item(missing));
+            return MenuTree::Submenu {
+                label: place,
+                enabled: true,
+                items: vec![MenuTree::Item {
+                    id: id("missing"),
+                    label: "Not Installed".to_owned(),
+                    enabled: false,
+                }],
+            };
         }
-        remote::Listed::Asking => vec![PopupItem::new(id("asking"), "Listing…").enabled(false)],
-        remote::Listed::Unreachable(said) => {
-            vec![PopupItem::new(id("unreachable"), said.as_str()).enabled(false)]
-        }
+        remote::Listed::Asking => vec![MenuTree::Item {
+            id: id("asking"),
+            label: "Listing…".to_owned(),
+            enabled: false,
+        }],
+        remote::Listed::Unreachable(said) => vec![MenuTree::Item {
+            id: id("unreachable"),
+            label: said,
+            enabled: false,
+        }],
         remote::Listed::Sessions(sessions) => sessions
             .iter()
             .filter(|session| !attached_here(model, target, session))
-            .map(|session| PopupItem::new(format!("{}:{session}", id("attach")), session.as_str()))
+            .map(|session| MenuTree::Item {
+                id: format!("{}:{session}", id("attach")),
+                label: session.clone(),
+                enabled: true,
+            })
             .collect(),
     };
-    menu.submenu(
-        place,
-        PopupMenu::new()
-            .item(PopupItem::new(id("new"), "New Session"))
-            .item(PopupItem::new(id("named"), "New Named Session…"))
-            .separator()
-            .items(sessions),
-    )
+    let mut items = vec![
+        MenuTree::Item {
+            id: id("new"),
+            label: "New Session".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Item {
+            id: id("named"),
+            label: "New Named Session…".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Separator,
+    ];
+    items.extend(sessions);
+    MenuTree::Submenu {
+        label: place,
+        enabled: true,
+        items,
+    }
 }
 
 /// A program's submenu, when it is installed here or a host names it. Its ids
 /// are the program's name, a dash, and the action.
-fn program_menu(model: &Model, target: &Target, menu: PopupMenu) -> PopupMenu {
+fn program_section(model: &Model, target: &Target, live: bool) -> Option<MenuTree> {
     let name = target.program.name();
     let remote: Vec<Target> = remote_targets(model)
         .into_iter()
         .filter(|remote| remote.program == target.program)
         .collect();
-    let submenu = match sessions(target) {
-        None if remote.is_empty() => return menu,
-        None => PopupMenu::new(),
-        Some(sessions) => {
-            // Greyed out, rather than gone, when every session is already open here.
-            let attach: Vec<PopupItem> = sessions
-                .iter()
-                .filter(|session| !attached_here(model, target, session))
-                .map(|session| PopupItem::new(format!("{name}-attach:{session}"), session.as_str()))
-                .collect();
-            let open = !attach.is_empty();
-            let submenu = PopupMenu::new()
-                .item(PopupItem::new(format!("{name}-new"), "New Session"))
-                .item(PopupItem::new(
-                    format!("{name}-named"),
-                    "New Named Session…",
-                ))
-                .separator()
-                .submenu_enabled("Attach Session", PopupMenu::new().items(attach), open);
-            match remote.is_empty() {
-                true => submenu,
-                false => submenu.separator(),
-            }
-        }
+    let sessions = match sessions_of(target, live) {
+        None if remote.is_empty() => return None,
+        None => Vec::new(),
+        Some(sessions) => sessions,
     };
-    let submenu = remote
+    let attach: Vec<MenuTree> = sessions
         .iter()
-        .fold(submenu, |submenu, remote| host_menu(model, remote, submenu))
-        .separator()
-        .item(PopupItem::new(format!("{name}-host"), "Connect to Host…"));
-    menu.separator().submenu(name, submenu)
+        .filter(|session| !attached_here(model, target, session))
+        .map(|session| MenuTree::Item {
+            id: format!("{name}-attach:{session}"),
+            label: session.clone(),
+            enabled: true,
+        })
+        .collect();
+    let open = !attach.is_empty();
+    let mut submenu = vec![
+        MenuTree::Item {
+            id: format!("{name}-new"),
+            label: "New Session".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Item {
+            id: format!("{name}-named"),
+            label: "New Named Session…".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Separator,
+        MenuTree::Submenu {
+            label: "Attach Session".to_owned(),
+            enabled: open,
+            items: attach,
+        },
+    ];
+    if !remote.is_empty() {
+        submenu.push(MenuTree::Separator);
+        submenu.extend(
+            remote
+                .iter()
+                .map(|remote| host_section(model, remote, live)),
+        );
+    }
+    submenu.push(MenuTree::Separator);
+    submenu.push(MenuTree::Item {
+        id: format!("{name}-host"),
+        label: "Connect to Host…".to_owned(),
+        enabled: true,
+    });
+    Some(MenuTree::Submenu {
+        label: name.to_owned(),
+        enabled: true,
+        items: submenu,
+    })
+}
+
+/// The sessions a target offers. A local program is asked synchronously for
+/// the popup; otherwise what it answered last stands, asking nothing.
+fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
+    match (&target.host, live) {
+        (None, true) => sessions(target),
+        _ => match remote::cached(target) {
+            remote::Listed::Sessions(sessions) => Some(sessions),
+            _ => None,
+        },
+    }
 }
 
 /// A menu id from [`program_menu`]. True when it was one.
@@ -1718,18 +1857,17 @@ fn parse_action(program: Program, action: &str) -> Option<(Target, Action<'_>)> 
 
 /// One Hidden Windows entry. Its windows, or with several sessions a submenu each. A
 /// window goes by its tmux index, since windows running the same program share a name.
-fn hidden(model: &Model, menu: PopupMenu) -> PopupMenu {
-    let mut sessions: Vec<(&str, Vec<PopupItem>)> = Vec::new();
+fn hidden_section(model: &Model) -> Option<MenuTree> {
+    let mut sessions: Vec<(&str, Vec<MenuTree>)> = Vec::new();
     for mux in &model.muxes {
-        let windows: Vec<PopupItem> = mux
+        let windows: Vec<MenuTree> = mux
             .windows
             .iter()
             .filter(|window| mux.hidden.contains(&window.id))
-            .map(|window| {
-                PopupItem::new(
-                    format!("show-window:{}:{}", mux.group.0, window.id),
-                    format!("{}: {}", window.index, window.name),
-                )
+            .map(|window| MenuTree::Item {
+                id: format!("show-window:{}:{}", mux.group.0, window.id),
+                label: format!("{}: {}", window.index, window.name),
+                enabled: true,
             })
             .collect();
         if windows.is_empty() {
@@ -1742,16 +1880,23 @@ fn hidden(model: &Model, menu: PopupMenu) -> PopupMenu {
             .map_or("tmux", |group| group.label.as_str());
         sessions.push((session, windows));
     }
-    let list = match sessions.len() {
-        0 => return menu,
-        1 => PopupMenu::new().items(sessions.pop().expect("one session").1),
+    let items = match sessions.len() {
+        0 => return None,
+        1 => sessions.pop().expect("one session").1,
         _ => sessions
             .into_iter()
-            .fold(PopupMenu::new(), |list, (session, windows)| {
-                list.submenu(session, PopupMenu::new().items(windows))
-            }),
+            .map(|(session, windows)| MenuTree::Submenu {
+                label: session.to_owned(),
+                enabled: true,
+                items: windows,
+            })
+            .collect(),
     };
-    menu.separator().submenu("Hidden Windows", list)
+    Some(MenuTree::Submenu {
+        label: "Hidden Windows".to_owned(),
+        enabled: true,
+        items,
+    })
 }
 
 fn attached_here(model: &Model, target: &Target, session: &str) -> bool {
@@ -2317,6 +2462,64 @@ mod tests {
         assert!(model.muxes.is_empty());
         assert!(model.tab_groups.iter().all(|entry| entry.id != group));
         assert!(drain(&rx).contains("detach-client"), "the client detached");
+    }
+
+    /// The menu bar's tree offers what the listings answered, under the
+    /// pane menu's ids, and skips what is already open here. The target is a
+    /// server of its own, since a refresh from another test would overwrite
+    /// the default server's answer.
+    #[test]
+    fn the_menu_bars_tree_offers_what_the_listings_answered() {
+        let mut model = crate::model::init();
+        let target = Target {
+            program: Program::Tmux,
+            host: None,
+            socket: Some(format!("rune-term-{}-menu", std::process::id())),
+        };
+        model.hosts.push(target.clone());
+        remote::seed(&target, vec!["work".to_owned(), "play".to_owned()]);
+        let mut ids = Vec::new();
+        collect_ids(&session_tree(&model), &mut ids);
+        let socket = target.socket.as_deref().unwrap();
+        let id = |action: &str| format!("tmux-{action}/{socket}");
+        let attach = |session: &str| format!("tmux-attach/{socket}:{session}");
+        for id in [
+            id("new"),
+            id("named"),
+            attach("work"),
+            attach("play"),
+            "tmux-host".to_owned(),
+        ] {
+            assert!(ids.contains(&id), "{id} missing from {ids:?}");
+        }
+
+        // A session open here is not offered again.
+        let (group, _rx) = attach_by_hand(&mut model);
+        model.muxes[0].target = target.clone();
+        model.muxes[0].session = Some("work".to_owned());
+        let entry = model
+            .tab_groups
+            .iter_mut()
+            .find(|entry| entry.id == group)
+            .expect("the group");
+        entry.label = target.label("work");
+        let mut ids = Vec::new();
+        collect_ids(&session_tree(&model), &mut ids);
+        assert!(
+            !ids.contains(&attach("work")),
+            "the open session was offered again: {ids:?}"
+        );
+        assert!(ids.contains(&attach("play")));
+    }
+
+    fn collect_ids(tree: &[MenuTree], ids: &mut Vec<String>) {
+        for entry in tree {
+            match entry {
+                MenuTree::Item { id, .. } => ids.push(id.clone()),
+                MenuTree::Submenu { items, .. } => collect_ids(items, ids),
+                MenuTree::Separator => {}
+            }
+        }
     }
 
     #[test]
