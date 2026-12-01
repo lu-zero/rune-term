@@ -24,6 +24,9 @@ pub const TITLEBAR_H: f32 = 38.0;
 pub const TITLEBAR_DETAILED_H: f32 = 54.0;
 /// The band for group labels above a row of detailed tabs.
 pub const TITLEBAR_GROUPED_H: f32 = 66.0;
+/// The grouped band before a tab needs the taller row: the label row, a
+/// compact tab row, and the same slack the tall band keeps.
+pub const TITLEBAR_GROUPED_COMPACT_H: f32 = 52.0;
 /// The label row above each group in the grouped style.
 const GROUP_LABEL_H: f32 = 18.0;
 /// A tab in the grouped style: two text rows inside a slightly taller band.
@@ -41,23 +44,37 @@ pub(crate) fn wants_detailed(model: &Model) -> bool {
     })
 }
 
-/// Whether the group layout is in use: the two-row strip only earns its
-/// extra row when a tab has a subtitle to show, as the detailed band does.
-/// Until then the group's name rides inline, as the compact strip puts it.
+/// Whether the group layout is in use.
 pub(crate) fn wants_grouped(model: &Model) -> bool {
-    model.config.settings.tab_style == crate::settings::TabStyle::Grouped && wants_detailed(model)
+    model.config.settings.tab_style == crate::settings::TabStyle::Grouped
 }
 
-/// Titleband height for the terminal window.
-pub(crate) fn titlebar_height(detailed: bool, grouped: bool) -> f32 {
-    if grouped {
-        TITLEBAR_GROUPED_H
-    } else if detailed {
+/// A tab row's height in the grouped strip: the tall two-line row when a
+/// subtitle or a collapsed group's card needs it, the compact one otherwise.
+fn group_tab_h(model: &Model) -> f32 {
+    if wants_detailed(model) || model.tab_groups.iter().any(|group| group.collapsed) {
+        GROUP_TAB_H
+    } else {
+        tab_box_height(TITLEBAR_H)
+    }
+}
+
+/// The titleband height for the terminal window. The grouped style keeps its
+/// label row always; its tab row grows when a tab needs the taller one.
+pub(crate) fn titlebar_height(model: &Model) -> f32 {
+    if wants_grouped(model) {
+        if group_tab_h(model) == GROUP_TAB_H {
+            TITLEBAR_GROUPED_H
+        } else {
+            TITLEBAR_GROUPED_COMPACT_H
+        }
+    } else if wants_detailed(model) {
         TITLEBAR_DETAILED_H
     } else {
         TITLEBAR_H
     }
 }
+
 /// The narrowest tab still fits its dots, five characters and a close button.
 const TAB_MIN: f32 = TAB_OVERHEAD + 5.0 * TAB_CHAR_W;
 /// How far the tabs may extend past the holder before they narrow again: 2x.
@@ -180,7 +197,7 @@ pub struct Notice {
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    cx.titlebar_height(titlebar_height(wants_detailed(model), wants_grouped(model)));
+    cx.titlebar_height(titlebar_height(model));
     let p = model.palette.as_ref();
     let tab = tab_strip(model, cx);
     let pane = chrome_view::area(model, cx);
@@ -546,8 +563,9 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
     let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
         .key("tabs")
         .scroll_x();
+    let tab_h = group_tab_h(model);
     if model.tabs.is_empty() {
-        return strip.child(new_tab_button(GROUP_TAB_H, p));
+        return strip.child(new_tab_button(tab_h, p));
     }
     let blocks = crate::tabs::blocks(&model.tabs);
     let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
@@ -614,7 +632,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                         .grow(1.0),
                 ),
         });
-        let mut row_el = row().h(GROUP_TAB_H).w(group_w).gap(STRIP_GAP);
+        let mut row_el = row().h(tab_h).w(group_w).gap(STRIP_GAP);
         if collapsed {
             let group = group.expect("a collapsed block belongs to a group");
             let hue = group_color(group, p);
@@ -651,7 +669,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             row_el = row_el.child(
                 row()
                     .key(format!("tab-group-collapsed-{}", group.label))
-                    .h(GROUP_TAB_H)
+                    .h(tab_h)
                     .w(group_w)
                     .pl(TAB_PAD_X)
                     .pr(4.0)
@@ -680,7 +698,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             for index in block.clone() {
                 let at_in = index - block.start;
                 let pitch = pitches[index];
-                let tab = tab_el(model, index, GROUP_TAB_H, p, pitch - STRIP_GAP);
+                let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
                 let tab = match tab_group {
                     Some(id) => {
                         let lane = Rc::clone(&inside);
@@ -711,9 +729,9 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
     }
     strip.child(
         col()
-            .w(GROUP_TAB_H)
+            .w(tab_h)
             .child(el().h(GROUP_LABEL_H))
-            .child(new_tab_button(GROUP_TAB_H + 8.0, p)),
+            .child(new_tab_button(tab_h + 8.0, p)),
     )
 }
 
@@ -889,7 +907,7 @@ fn tab_desired(model: &Model, index: usize) -> f32 {
 /// renders it: the tabs leave room for exactly this.
 fn new_tab_width(model: &Model, cx: &Cx<Model>) -> f32 {
     if wants_grouped(model) {
-        GROUP_TAB_H
+        group_tab_h(model)
     } else {
         tab_box_height(band_height(cx.chrome_insets().height)) - 8.0
     }
@@ -1581,10 +1599,10 @@ mod tests {
         assert!(rt.find("tab-group-frame-0").is_some());
     }
 
-    /// The grouped style rides the compact band until a tab has a subtitle
-    /// that needs the taller rows: the label moves above and the tabs grow.
+    /// The grouped style always shows the label row; only the tab row grows
+    /// when a tab first has a subtitle that needs the taller layout.
     #[test]
-    fn the_grouped_stays_compact_until_a_tab_has_a_subtitle() {
+    fn the_grouped_label_row_stays_and_the_tab_row_grows_with_a_subtitle() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         model.tabs[0].title = "rune-term".into();
@@ -1593,6 +1611,10 @@ mod tests {
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(0.0);
+        assert!(
+            rt.find("thin-caption-0").is_some(),
+            "the label row shows while compact"
+        );
         let tab = rect(&rt, "tab-1");
         assert!((tab[3] - tab_h()).abs() < 0.5, "compact height: {}", tab[3]);
 
@@ -1602,9 +1624,9 @@ mod tests {
                 ..crate::chrome::TabStatus::default()
             });
         });
-        rt.frame(0.0);
-        rt.frame(0.0);
-        rt.frame(0.0);
+        for _ in 0..100 {
+            rt.frame(1.0 / 60.0);
+        }
         let tab = rect(&rt, "tab-1");
         assert!(
             (tab[3] - GROUP_TAB_H).abs() < 0.5,
