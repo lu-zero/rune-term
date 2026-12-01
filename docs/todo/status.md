@@ -170,7 +170,7 @@ The public-item documentation sweep is recorded in
 
 These items extend [`rune-term.md`](./rune-term.md). Each links its design.
 
-- [x] **20. Profiles and creation.** The grouped tab style puts a session name above its tabs and a plain `host @ cwd` line above ungrouped tabs. Named/default profiles and “open with
+- [x] **20. Profiles and creation.** The grouped tab style puts a session name above its tabs and a plain `host @ cwd` line above ungrouped tabs, riding the compact band until a tab has a subtitle and the two-row layout is needed. Named/default profiles and “open with
       profile”, applied at session/tab/pane creation (settings, shell/cwd/env),
       then a versioned, capability-validated `backend`/target stanza as the
       uniform creation/attach template. Config supports named profile files
