@@ -883,16 +883,22 @@ fn tab_desired(model: &Model, index: usize) -> f32 {
 /// The cap depends on how many tabs share the bar: an equal share, never less
 /// than twice the minimum. A strip too dense for half its tabs at twice the
 /// minimum gets a doubled allowance and scrolls instead of squeezing further.
+/// The width the new-tab button takes at the strip's end, as each style
+/// renders it: the tabs leave room for exactly this.
+fn new_tab_width(model: &Model, cx: &Cx<Model>) -> f32 {
+    if wants_grouped(model) {
+        GROUP_TAB_H
+    } else {
+        tab_box_height(band_height(cx.chrome_insets().height)) - 8.0
+    }
+}
+
 fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
     let insets = cx.chrome_insets();
     let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
     let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
-    let trailer = if model.config.settings.tab_style == crate::settings::TabStyle::Grouped {
-        GROUP_TAB_H + STRIP_GAP
-    } else {
-        TITLEBAR_DETAILED_H - 10.0 + STRIP_GAP
-    };
+    let trailer = new_tab_width(model, cx) + STRIP_GAP;
     let n = indices.len().max(1) as f32;
     let mut available = (holder - edges - gaps - trailer).max(0.0);
     if available < n * TAB_MIN {
@@ -1351,6 +1357,32 @@ mod tests {
                 (tab[3] - tab_h()).abs() < 0.5,
                 "tab {index} height {}",
                 tab[3]
+            );
+        }
+    }
+
+    /// Every style fills the strip: the new-tab button ends where the
+    /// padding begins, with no dead gap after it.
+    #[test]
+    fn every_tab_style_fills_the_strip_to_its_button() {
+        for style in [
+            crate::settings::TabStyle::Compact,
+            crate::settings::TabStyle::Detailed,
+            crate::settings::TabStyle::Grouped,
+        ] {
+            let mut model = host();
+            model.config.settings.tab_style = style;
+            model.tabs[0].title = "rune-term".into();
+            crate::tabs::open(&mut model);
+            model.tabs[1].title = "ssh thalia".into();
+            let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let strip = rect(&rt, "tabs");
+            let button = rect(&rt, "tab-new");
+            let gap_after = strip[0] + strip[2] - 10.0 - (button[0] + button[2]);
+            assert!(
+                gap_after.abs() < 1.5,
+                "{style:?}: {gap_after} wasted after the button"
             );
         }
     }
