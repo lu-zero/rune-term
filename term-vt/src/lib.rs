@@ -1000,15 +1000,24 @@ impl Surface {
 
     /// Replay modes saved by [`Self::input_modes`] into a fresh surface.
     pub fn restore_input_modes(&self, mode: u32, kitty: u8) {
+        let mode = Mode::from_bits_truncate(mode);
         let mut seq = Vec::new();
-        if mode & Mode::APP_CURSOR.bits() != 0 {
-            seq.extend_from_slice(b"\x1b[?1h");
-        }
-        if mode & Mode::APP_KEYPAD.bits() != 0 {
-            seq.extend_from_slice(b"\x1b[?66h");
-        }
-        if mode & Mode::ALT_SCREEN.bits() != 0 {
-            seq.extend_from_slice(b"\x1b[?1049h");
+        for (set, bytes) in [
+            (Mode::MOUSE_REPORT_X10, &b"\x1b[?9h"[..]),
+            (Mode::MOUSE_REPORT_CLICK, b"\x1b[?1000h"),
+            (Mode::MOUSE_DRAG, b"\x1b[?1002h"),
+            (Mode::MOUSE_MOTION, b"\x1b[?1003h"),
+            (Mode::UTF8_MOUSE, b"\x1b[?1005h"),
+            (Mode::SGR_MOUSE, b"\x1b[?1006h"),
+            (Mode::FOCUS_IN_OUT, b"\x1b[?1004h"),
+            (Mode::BRACKETED_PASTE, b"\x1b[?2004h"),
+            (Mode::APP_CURSOR, b"\x1b[?1h"),
+            (Mode::APP_KEYPAD, b"\x1b[?66h"),
+            (Mode::ALT_SCREEN, b"\x1b[?1049h"),
+        ] {
+            if mode.intersects(set) {
+                seq.extend_from_slice(bytes);
+            }
         }
         if kitty != 0 {
             seq.extend_from_slice(format!("\x1b[>{kitty}u").as_bytes());

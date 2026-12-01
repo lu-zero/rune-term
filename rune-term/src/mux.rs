@@ -131,21 +131,23 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 Via::Agent(_) => "agent",
             };
             let panes = mux.panes.lock().expect("panes");
-            let modes = mux
-                .surfaces
-                .keys()
-                .filter_map(|pane| {
-                    panes.live.get(pane).map(|surface| {
-                        let (mode, kitty) = surface.input_modes();
-                        crate::session_state::SavedPaneModes {
-                            pane: *pane,
-                            mode,
-                            kitty,
-                        }
-                    })
-                })
-                .collect();
+            let mut modes: HashMap<u32, (u32, u8)> = mux.saved_modes.clone();
+            for pane in mux.surfaces.keys() {
+                if let Some(surface) = panes.live.get(pane) {
+                    modes.insert(*pane, surface.input_modes());
+                }
+            }
             drop(panes);
+            let modes = modes
+                .into_iter()
+                .map(
+                    |(pane, (mode, kitty))| crate::session_state::SavedPaneModes {
+                        pane,
+                        mode,
+                        kitty,
+                    },
+                )
+                .collect();
             Some(crate::session_state::SavedSession {
                 program: mux.target.program.name().to_owned(),
                 host: mux.target.host.clone(),
@@ -1083,13 +1085,10 @@ fn open_pane(
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
     let mux = &mut model.muxes[index];
-    // A reattach does not replay the pane's mode-setting escapes, so the modes
-    // saved at the last exit stand in for them until the pane emits again.
-    let saved = if mux.restored {
-        mux.saved_modes.remove(&pane)
-    } else {
-        None
-    };
+    // A fresh surface starts from the pane's last known modes: a reattach
+    // does not replay the escapes that set them, and a re-shown window's
+    // panes kept running with theirs.
+    let saved = mux.saved_modes.remove(&pane);
     model.shared.route_to_mux(id, mux.input.clone(), pane);
     let mut panes = mux.panes.lock().expect("panes");
     if let Some(early) = panes.early.remove(&pane) {
@@ -1113,6 +1112,8 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
         held.live.remove(&pane);
         held.sizes.remove(&pane);
     }
+    // tmux reuses pane ids; a new pane must not inherit the dead one's modes.
+    mux.saved_modes.remove(&pane);
     mux.surfaces.remove(&pane);
     model.shared.forget(id);
     model.terminal.remove(id);
@@ -1259,6 +1260,11 @@ pub(crate) fn hide(model: &mut Model, index: usize) {
         .unwrap_or_default();
     let mut live = mux.panes.lock().expect("panes");
     for pane in panes {
+        // The panes keep running with their modes set; a fresh surface here
+        // or after a restart starts from the saved ones.
+        if let Some(surface) = live.live.get(&pane) {
+            mux.saved_modes.insert(pane, surface.input_modes());
+        }
         live.live.remove(&pane);
         live.sizes.remove(&pane);
         mux.surfaces.remove(&pane);
@@ -2143,7 +2149,12 @@ mod tests {
         let (group, _rx) = attach_by_hand(&mut first);
         push(&mut first, group, Update::Windows(vec![window(0, 0, true)]));
         let pane = surface_of(&first);
-        deliver(&first.muxes[0].panes, &first.shared, 0, b"\x1b[?1h\x1b[>1u");
+        deliver(
+            &first.muxes[0].panes,
+            &first.shared,
+            0,
+            b"\x1b[?1h\x1b[>1u\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h",
+        );
         let saved = first.terminal.get(pane).unwrap().surface.input_modes();
 
         let mut again = model();
@@ -2171,6 +2182,49 @@ mod tests {
         assert!(
             drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
             "the replayed modes encode the keys"
+        );
+    }
+
+    /// A hidden window's panes keep running with their modes set; the pane
+    /// that comes back when the window is shown starts from them, here and
+    /// after a restart.
+    #[test]
+    fn a_reshown_pane_gets_the_modes_it_kept_hidden() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
+        );
+        let at = model
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .expect("the session's tab");
+        let pane = crate::tabs::surface_of(&model.tabs[at]).unwrap();
+        deliver(
+            &model.muxes[0].panes,
+            &model.shared,
+            0,
+            b"\x1b[?1h\x1b[?2004h\x1b[?1002h\x1b[?1006h",
+        );
+        let saved = model.terminal.get(pane).unwrap().surface.input_modes();
+
+        crate::tabs::close(&mut model, at, &mut Tx::default());
+        assert_eq!(model.muxes[0].saved_modes.get(&0), Some(&saved));
+
+        assert!(show(&mut model, &format!("{}:0", group.0)));
+        let at = model
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group) && tab.window == Some(0))
+            .expect("the window's tab is back");
+        let pane = crate::tabs::surface_of(&model.tabs[at]).unwrap();
+        assert_eq!(
+            model.terminal.get(pane).unwrap().surface.input_modes(),
+            saved,
+            "the shown pane lost the modes it kept hidden"
         );
     }
 
