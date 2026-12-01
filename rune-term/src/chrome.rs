@@ -614,23 +614,21 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
 
         let top = row().h(GROUP_LABEL_H).w(group_w).child(match group {
             Some(group) => group_label(group, block.len(), GROUP_LABEL_H, true, false, false, p)
-                .w(group_w)
                 .on_drag(on_block.clone()),
-            None => row()
-                .h(GROUP_LABEL_H)
-                .pl(10.0)
-                .pr(10.0)
-                .center_y()
-                .grow(1.0)
-                .on_drag(on_block.clone())
-                .child(
-                    text(thin_caption(model, &model.tabs[index]))
-                        .key(format!("thin-caption-{index}"))
-                        .font(crate::settings_ui::kit(p).ty.caption())
-                        .color(theme::linear(p.muted))
-                        .truncate()
-                        .grow(1.0),
-                ),
+            None => row().h(GROUP_LABEL_H).grow(1.0).center_y().child(
+                row()
+                    .pl(10.0)
+                    .pr(10.0)
+                    .max_w(group_w)
+                    .on_drag(on_block.clone())
+                    .child(
+                        text(thin_caption(model, &model.tabs[index]))
+                            .key(format!("thin-caption-{index}"))
+                            .font(crate::settings_ui::kit(p).ty.caption())
+                            .color(theme::linear(p.muted))
+                            .truncate(),
+                    ),
+            ),
         });
         let mut row_el = row().h(tab_h).w(group_w).gap(STRIP_GAP);
         if collapsed {
@@ -1687,6 +1685,34 @@ mod tests {
         );
         assert_eq!(rt.state.tabs[0].group, Some(group));
         assert_eq!(rt.state.tabs[1].group, Some(group));
+    }
+
+    #[test]
+    fn the_group_label_grabs_only_its_text() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: false,
+            lost: false,
+        });
+        crate::tabs::open(&mut model);
+        crate::tabs::open(&mut model);
+        model.tabs[1].group = Some(group);
+        model.tabs[2].group = Some(group);
+        let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let label = rect(&rt, "tab-group-dev");
+        let frame = rect(&rt, "tab-group-frame-dev");
+        assert!(
+            label[2] < frame[2] - 1.0,
+            "the label is text-sized, not group-wide: {} vs {}",
+            label[2],
+            frame[2]
+        );
     }
 
     #[test]
