@@ -899,8 +899,28 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
     let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
     let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
     let trailer = new_tab_width(model, cx) + STRIP_GAP;
+    // The group labels sit beside their tabs and take their own width, as
+    // their last layout measured. The grouped style rows them above the tabs
+    // and needs none of it here.
+    let labels = if wants_grouped(model) {
+        0.0
+    } else {
+        crate::tabs::blocks(&model.tabs)
+            .iter()
+            .filter_map(|block| {
+                let group = model.tabs[block.start]
+                    .group
+                    .and_then(|id| group_of(model, id))?;
+                Some(
+                    cx.layout_size(&format!("tab-group-{}", group.label))
+                        .map_or(0.0, |size| size[0])
+                        + STRIP_GAP,
+                )
+            })
+            .sum::<f32>()
+    };
     let n = indices.len().max(1) as f32;
-    let mut available = (holder - edges - gaps - trailer).max(0.0);
+    let mut available = (holder - edges - gaps - trailer - labels).max(0.0);
     if available < n * TAB_MIN {
         available *= TAB_SCROLL_LIMIT;
     }
@@ -1362,7 +1382,9 @@ mod tests {
     }
 
     /// Every style fills the strip: the new-tab button ends where the
-    /// padding begins, with no dead gap after it.
+    /// padding begins, with no dead gap after it. A session group's label
+    /// sits beside its tabs and takes its own width, which the tabs leave
+    /// room for once it has been measured.
     #[test]
     fn every_tab_style_fills_the_strip_to_its_button() {
         for style in [
@@ -1373,13 +1395,33 @@ mod tests {
             let mut model = host();
             model.config.settings.tab_style = style;
             model.tabs[0].title = "rune-term".into();
-            crate::tabs::open(&mut model);
-            model.tabs[1].title = "ssh thalia".into();
+            let group = crate::chrome::TabGroupId(7);
+            model.tab_groups.push(crate::chrome::TabGroup {
+                id: group,
+                label: "testing-rune-term@thalia".to_owned(),
+                collapsed: false,
+                lost: false,
+            });
+            for title in ["vibe-rs", "opencode", "vibe-rs"] {
+                crate::tabs::open(&mut model);
+                let index = model.tabs.len() - 1;
+                model.tabs[index].title = title.into();
+                model.tabs[index].group = Some(group);
+            }
             let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
             rt.frame(0.0);
+            rt.frame(0.0);
             let strip = rect(&rt, "tabs");
+            let label = rect(&rt, "tab-group-testing-rune-term@thalia");
+            assert!(label[2] > 40.0, "the label was measured: {label:?}");
             let button = rect(&rt, "tab-new");
-            let gap_after = strip[0] + strip[2] - 10.0 - (button[0] + button[2]);
+            let end = button[0] + button[2];
+            assert!(
+                end <= strip[0] + strip[2] - 9.0,
+                "{style:?}: the strip overruns its end by {}",
+                end - (strip[0] + strip[2] - 10.0)
+            );
+            let gap_after = strip[0] + strip[2] - 10.0 - end;
             assert!(
                 gap_after.abs() < 1.5,
                 "{style:?}: {gap_after} wasted after the button"
