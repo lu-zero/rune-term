@@ -144,7 +144,9 @@ impl PtyLink {
         let copy = unsafe { libc::dup(fd) };
         if copy >= 0 {
             thread::spawn(move || {
-                thread::sleep(Duration::from_millis(100));
+                // Wide enough that a loaded shell's WINCH trap sees the
+                // wider size before it goes back.
+                thread::sleep(Duration::from_millis(500));
                 let file = unsafe { File::from_raw_fd(copy) };
                 set_winsize(&file, size);
             });
