@@ -41,9 +41,11 @@ pub(crate) fn wants_detailed(model: &Model) -> bool {
     })
 }
 
-/// Whether the group layout is in use.
+/// Whether the group layout is in use: the two-row strip only earns its
+/// extra row when a tab has a subtitle to show, as the detailed band does.
+/// Until then the group's name rides inline, as the compact strip puts it.
 pub(crate) fn wants_grouped(model: &Model) -> bool {
-    model.config.settings.tab_style == crate::settings::TabStyle::Grouped
+    model.config.settings.tab_style == crate::settings::TabStyle::Grouped && wants_detailed(model)
 }
 
 /// Titleband height for the terminal window.
@@ -1579,6 +1581,38 @@ mod tests {
         assert!(rt.find("tab-group-frame-0").is_some());
     }
 
+    /// The grouped style rides the compact band until a tab has a subtitle
+    /// that needs the taller rows: the label moves above and the tabs grow.
+    #[test]
+    fn the_grouped_stays_compact_until_a_tab_has_a_subtitle() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        model.tabs[0].title = "rune-term".into();
+        crate::tabs::open(&mut model);
+        model.tabs[1].title = "opencode".into();
+        let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tab = rect(&rt, "tab-1");
+        assert!((tab[3] - tab_h()).abs() < 0.5, "compact height: {}", tab[3]);
+
+        rt.update(|model, _| {
+            model.tabs[1].status = Some(crate::chrome::TabStatus {
+                subtitle: "working · opencode".to_owned(),
+                ..crate::chrome::TabStatus::default()
+            });
+        });
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tab = rect(&rt, "tab-1");
+        assert!(
+            (tab[3] - GROUP_TAB_H).abs() < 0.5,
+            "the tab took the taller row: {}",
+            tab[3]
+        );
+    }
+
     #[test]
     fn the_group_label_drags_the_whole_group() {
         let mut model = host();
@@ -1594,6 +1628,10 @@ mod tests {
         crate::tabs::open(&mut model);
         model.tabs[1].group = Some(group);
         model.tabs[2].group = Some(group);
+        model.tabs[1].status = Some(crate::chrome::TabStatus {
+            subtitle: "working · opencode".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let [a, b, c] = order(&rt)[..] else {
@@ -1644,6 +1682,10 @@ mod tests {
         crate::tabs::open(&mut model);
         model.tabs[1].group = Some(group);
         model.tabs[2].group = Some(group);
+        model.tabs[1].status = Some(crate::chrome::TabStatus {
+            subtitle: "working · opencode".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let frame_w = |rt: &Runtime<Model>| {
@@ -1694,6 +1736,10 @@ mod tests {
             crate::tabs::open(&mut model);
         }
         for tab in model.tabs.iter_mut().skip(1).take(4) {
+            tab.status = Some(crate::chrome::TabStatus {
+                subtitle: "working · opencode".to_owned(),
+                ..crate::chrome::TabStatus::default()
+            });
             tab.group = Some(group);
         }
         let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
@@ -1719,6 +1765,10 @@ mod tests {
         for _ in 0..3 {
             crate::tabs::open(&mut model);
         }
+        model.tabs[1].status = Some(crate::chrome::TabStatus {
+            subtitle: "working · opencode".to_owned(),
+            ..crate::chrome::TabStatus::default()
+        });
         model.tabs[1].group = Some(group);
         model.tabs[2].group = Some(group);
         let mut rt = Runtime::new(model, view, (1100.0, 500.0), Env::new(true, 1.0));
