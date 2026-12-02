@@ -34,6 +34,7 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
     if crate::mux::open_profile(model, &profile) {
         return true;
     }
+    let inherited = inherited_cwd(model);
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
     let tab_profile = profile.clone();
@@ -55,7 +56,7 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         mru: None,
     });
     model.active = model.tabs.len() - 1;
-    let surface = delegate::open_host(model, mark, 0, 0, Some(&profile));
+    let surface = delegate::open_host(model, mark, 0, 0, Some(&profile), inherited.as_deref());
     if let Some(leaf) = find_leaf_mut(&mut model.tabs[model.active].root, id) {
         leaf.surface = surface;
     }
@@ -404,6 +405,19 @@ pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
         })
 }
 
+/// Where a new local surface starts: the active tab's directory, when the
+/// setting says so. A tmux group's panes take their directory from tmux.
+pub(crate) fn inherited_cwd(model: &Model) -> Option<String> {
+    if !model.config.settings.inherit_cwd {
+        return None;
+    }
+    let tab = model.tabs.get(model.active)?;
+    if tab.group.is_some() {
+        return None;
+    }
+    cwd(model, tab)
+}
+
 /// The tab holding a surface, for events that name a shell rather than a tab.
 pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
     model
@@ -621,6 +635,29 @@ mod tests {
             mru: None,
         };
         assert_eq!(cwd(&model, &tab).as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn a_new_shell_starts_where_the_active_shell_is() {
+        let mut model = host();
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file:///tmp/inherited\x07");
+        assert_eq!(inherited_cwd(&model).as_deref(), Some("/tmp/inherited"));
+
+        model.config.settings.inherit_cwd = false;
+        assert_eq!(inherited_cwd(&model), None, "the setting turns it off");
+        model.config.settings.inherit_cwd = true;
+
+        model.tabs[model.active].group = Some(TabGroupId(3));
+        assert_eq!(
+            inherited_cwd(&model),
+            None,
+            "tmux owns its panes' directory"
+        );
     }
 
     #[test]

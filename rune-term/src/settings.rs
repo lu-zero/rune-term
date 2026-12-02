@@ -99,6 +99,8 @@ pub struct Settings {
     pub on_close: OnClose,
     /// A right-click goes to a program that reports the mouse instead of opening the menu.
     pub report_right_click: bool,
+    /// A new tab or split starts where the current tab's shell is, when it reports one.
+    pub inherit_cwd: bool,
     /// Autohint fallback glyphs; turn off for a faster first render when installed faces look right.
     pub hint_fallback: bool,
     /// Show OSC 9 and OSC 777 notifications as toasts in the window.
@@ -125,6 +127,7 @@ impl Default for Settings {
             confirm_close: true,
             on_close: OnClose::Kill,
             report_right_click: false,
+            inherit_cwd: true,
             hint_fallback: true,
             in_app_notifications: true,
             system_notifications: true,

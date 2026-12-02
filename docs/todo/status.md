@@ -177,7 +177,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       with default-profile resolution/fallback/persistence, and `Profile`
       carries `font_family`/`font_size`/`theme` plus `backend` (default
       `local`), `shell` (program/args), and `cwd` wired into local
-      `SurfaceDesc` creation. Tabs record a profile; `open_with_profile`
+      `SurfaceDesc` creation, with a setting for a new tab or split to
+      start where the active tab's shell is (OSC 7 or the foreground
+      process's cwd; mux panes and tmux keep their own). Tabs record a profile; `open_with_profile`
       (and pane context menu entries) creates a tab for a selected profile,
       falling back to the default for unknown names. The settings window's
       profiles tab views profiles, sets the default, renames, duplicates,

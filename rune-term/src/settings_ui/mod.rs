@@ -1448,7 +1448,7 @@ mod tests {
         let mut rt = runtime(model("tab-style"));
         show_tab(&mut rt.state, Tab::General);
         rt.frame(2.0);
-        rt.wheel(440.0, 280.0, -300.0);
+        rt.wheel(440.0, 280.0, -420.0);
         rt.frame(0.0);
         let group = rt
             .elements()

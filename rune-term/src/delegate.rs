@@ -592,7 +592,7 @@ pub fn setup(model: &mut Model, waker: Waker) {
         crate::mux::attach_queued(model);
         return;
     }
-    let id = open_host(model, PANE_MARK, 0, 0, Some(&profile));
+    let id = open_host(model, PANE_MARK, 0, 0, Some(&profile), None);
     crate::chrome_view::attach_initial(model, id);
     crate::mux::attach_queued(model);
 }
@@ -632,6 +632,28 @@ pub(crate) fn surface_desc_for(
     desc
 }
 
+/// The description a new local surface opens with: the profile's settings,
+/// its directory, overridden by an inherited one.
+pub(crate) fn open_desc(
+    model: &Model,
+    profile: &str,
+    cols: u16,
+    rows: u16,
+    cwd: Option<&str>,
+) -> SurfaceDesc {
+    let resolved = model.config.resolve_profile(profile);
+    let mut desc = surface_desc_for(
+        &resolved,
+        cols,
+        rows,
+        model.config.settings.scrollback_lines,
+    );
+    if let Some(cwd) = cwd {
+        desc.working_dir = Some(expand_tilde(cwd));
+    }
+    desc
+}
+
 fn expand_tilde(path: &str) -> String {
     let rest = match path.strip_prefix('~') {
         Some("") => None,
@@ -656,17 +678,12 @@ pub(crate) fn open_host(
     cols: u16,
     rows: u16,
     profile: Option<&str>,
+    cwd: Option<&str>,
 ) -> SurfaceId {
     let profile = profile
         .map(str::to_owned)
         .unwrap_or_else(|| model.config.default_profile_name().to_owned());
-    let resolved = model.config.resolve_profile(&profile);
-    let desc = surface_desc_for(
-        &resolved,
-        cols,
-        rows,
-        model.config.settings.scrollback_lines,
-    );
+    let desc = open_desc(model, &profile, cols, rows, cwd);
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
     #[cfg(feature = "pty")]
@@ -1155,6 +1172,18 @@ mod tests {
             *CLIPBOARD_WRITE.lock().expect("clipboard write"),
             Some((ClipboardType::Clipboard, "hello".to_owned()))
         );
+    }
+
+    #[test]
+    fn an_inherited_cwd_wins_over_the_profile_directory() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().cwd = Some("/srv/app".into());
+        let desc = open_desc(&model, &profile, 0, 0, Some("/tmp/inherited"));
+        assert_eq!(desc.working_dir.as_deref(), Some("/tmp/inherited"));
+        let desc = open_desc(&model, &profile, 0, 0, None);
+        assert_eq!(desc.working_dir.as_deref(), Some("/srv/app"));
     }
 
     #[test]
