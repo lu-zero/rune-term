@@ -339,7 +339,10 @@ itself takes any 30.x.
       does not use them.
 - [ ] **New upstream APIs to consider.** #2310 (`QuitResponse` and
       `App::on_quit_request` for macOS quit consent), #2339 (default Open Link
-      and Copy Link menu), #2291 (`TabStrip::breaks`), #2317/#2335
+      and Copy Link menu), #2291 (`TabStrip::breaks`; evaluated against
+      #2543's `TabGroup` in a ported branch and dropped — subtitles are
+      vertical-only and the overflow fills the strip, reported in the
+      issue's comments), #2317/#2335
       (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`),
       and, after the 2026-11-30 sync to `dev` at `6fc63df0`, the APIs listed in
       [`rune/README.md`](./rune/README.md) — `Tx::hold_frame`, vsync honoured
