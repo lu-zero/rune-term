@@ -50,7 +50,7 @@ run:
 # Build, hand every running instance's local shells to the keeper, quit them
 # all, then relaunch once and adopt them. Any live instance can hold the setup
 # to reload, not just the one with the well-known socket.
-rerun:
+rerun: bundle
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
@@ -98,7 +98,9 @@ rerun:
         fi
     done
     log="${TMPDIR:-/tmp}/rune-term-rerun.log"
-    nohup ./target/release/rune-term >"$log" 2>&1 &
+    # Launch through the bundle so macOS shows the app's own icon; a bare
+    # binary gets the generic exec tile.
+    nohup "$PWD/target/release/rune-term.app/Contents/MacOS/rune-term" >"$log" 2>&1 &
     echo "rune-term relaunched; log: $log"
 
 # Release build, keeper included: the app hands its local shells to the keeper at exit.
