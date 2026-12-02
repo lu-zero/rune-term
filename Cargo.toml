@@ -104,7 +104,10 @@ corcovado = { git = "https://github.com/lu-zero/rio", branch = "for-rune-term" }
 # The crates Rune vendors, which an app that builds Rune patches as Rune does. Its workspace
 # excludes them, but cargo finds every package in a git checkout.
 [patch.crates-io]
-accesskit_macos = { git = "https://github.com/anomalyco/rune", branch = "dev" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 parley_engine = { git = "https://github.com/anomalyco/rune", branch = "dev" }
 winit = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", branch = "dev" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", branch = "dev" }
