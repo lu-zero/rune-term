@@ -248,6 +248,7 @@ fn notify(model: &mut Model, title: String, detail: String) {
         title,
         detail,
         source: None,
+        group: None,
     });
 }
 
@@ -791,6 +792,7 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
         if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
             entry.lost = false;
         }
+        model.notices.retain(|notice| notice.group != Some(group));
     }
     match update {
         Update::Output { .. } => false,
@@ -1127,11 +1129,7 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     };
     let mux = &model.muxes[index];
     let title = match &mux.session {
-        Some(session) => format!(
-            "Lost {} session {}",
-            mux.target.program.name(),
-            mux.target.label(session)
-        ),
+        Some(session) => format!("Lost {}", mux.target.label(session)),
         None => format!(
             "Could not open {}",
             mux.target.label(mux.target.program.name())
@@ -1141,7 +1139,12 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     let roams = matches!(mux.via, Via::Agent(_));
     let retries = mux.retries;
     if retries == 0 {
-        notify(model, title, reason.to_owned());
+        model.notices.push(crate::chrome::Notice {
+            title,
+            detail: reason.to_owned(),
+            source: None,
+            group: reached.then_some(group),
+        });
     }
     if !reached {
         end(model, index, tx);
@@ -1168,6 +1171,15 @@ pub(crate) fn reconnect(model: &mut Model, index: usize) {
         if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
             entry.lost = false;
         }
+    }
+}
+
+/// The lost-session toast's reconnect. A group that ended or recovered on its
+/// own only dismisses the toast.
+pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
+    model.notices.retain(|notice| notice.group != Some(group));
+    if let Some(index) = model.muxes.iter().position(|mux| mux.group == group) {
+        reconnect(model, index);
     }
 }
 

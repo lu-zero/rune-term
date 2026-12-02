@@ -194,6 +194,8 @@ pub struct Notice {
     pub detail: String,
     /// The pane this came from, so clicking the toast can reveal it.
     pub source: Option<term_vt::SurfaceId>,
+    /// The multiplexer group a reconnect act would bring back.
+    pub group: Option<TabGroupId>,
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
@@ -232,12 +234,23 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         let k = crate::settings_ui::kit(p);
         let mut region = ToastRegion::new();
         for (i, notice) in model.notices.iter().enumerate() {
-            let toast = Toast::new(format!("notice-{i}"), notice.title.as_str())
+            let base = Toast::new(format!("notice-{i}"), notice.title.as_str())
                 .description(notice.detail.as_str())
                 .on_close(move |model: &mut Model| {
                     model.notices.remove(i);
-                })
-                .build(&k);
+                });
+            let toast = match notice.group {
+                Some(group) => base.action(
+                    &k,
+                    "Reconnect",
+                    true,
+                    move |model: &mut Model, _: &mut rune::Tx| {
+                        crate::mux::reconnect_group(model, group);
+                    },
+                ),
+                None => base,
+            }
+            .build(&k);
             let toast = if let Some(surface) = notice.source {
                 toast.on_press_tx(move |model: &mut Model, tx: &mut rune::Tx| {
                     if crate::tabs::focus_surface(model, surface, tx) {
@@ -2174,6 +2187,7 @@ mod tests {
             title: "Lost tmux on thalia".to_owned(),
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
             source: None,
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2186,12 +2200,50 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_session_notice_offers_reconnect_and_dismisses_on_it() {
+        let mut model = host();
+        model.notices.push(Notice {
+            title: "Lost testing-rune-term@thalia".to_owned(),
+            detail: "client_loop: send disconnect: Broken pipe".to_owned(),
+            source: None,
+            group: Some(TabGroupId(7)),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let [x, y, _, h] = rect(&rt, "actions");
+        rt.pointer_down(x + 43.0, y + h * 0.5);
+        rt.pointer_up(x + 43.0, y + h * 0.5);
+        rt.frame(0.0);
+        assert!(rt.state.notices.is_empty(), "the act dismisses the toast");
+    }
+
+    #[test]
+    fn an_ordinary_notice_offers_no_reconnect() {
+        let mut model = host();
+        model.notices.push(Notice {
+            title: "Image too large to paste".to_owned(),
+            detail: "detail".to_owned(),
+            source: None,
+            group: None,
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("actions").is_none(), "no act row without a group");
+        let (x, y) = rt.find("notice-0").expect("the toast");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.notices.len(), 1, "the toast itself does nothing");
+    }
+
+    #[test]
     fn several_notices_show_together_and_close_by_their_own_button() {
         let mut model = host();
         for title in ["First", "Second"] {
             model.notices.push(Notice {
                 title: title.to_owned(),
                 detail: "detail".to_owned(),
+                group: None,
                 source: None,
             });
         }
@@ -2217,6 +2269,7 @@ mod tests {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2239,6 +2292,7 @@ mod tests {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);

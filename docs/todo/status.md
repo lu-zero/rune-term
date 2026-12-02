@@ -264,7 +264,7 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       reaching its session greys its group; the tab menu's Reconnect attaches
       it again into the same tabs, and tmux redraws every pane. Why a link
       failed, ssh's last line when it was ssh, shows in a notice in the
-      window. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
+      window, whose own Reconnect acts as the tab menu's does. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features
       and/or `rune-term-*` helpers) with progressive adapters: local, rmux
       (local), ssh/tmux (wrapper or native), rmux (web-share client), osewa,
