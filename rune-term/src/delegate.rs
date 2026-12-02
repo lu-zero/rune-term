@@ -124,7 +124,7 @@ pub(crate) enum HostEvent {
     Close(SurfaceId),
     Clipboard {
         kind: ClipboardType,
-        len: usize,
+        text: String,
     },
     Mux {
         group: crate::chrome::TabGroupId,
@@ -537,9 +537,7 @@ impl SurfaceDelegate for Delegate {
     }
 
     fn clipboard_write(&self, _surface: SurfaceId, kind: ClipboardType, text: String) {
-        let len = text.len();
-        drop(text);
-        self.shared.push(HostEvent::Clipboard { kind, len });
+        self.shared.push(HostEvent::Clipboard { kind, text });
     }
 
     fn close_surface(&self, surface: SurfaceId) {
@@ -923,11 +921,10 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::ZERO);
             true
         }
-        HostEvent::Clipboard { kind, len, .. } => {
-            eprintln!("clipboard write dropped ({kind:?}, {len} bytes)");
-            #[cfg(all(test, not(feature = "pty")))]
-            record_clipboard_drop(kind, len);
-            false
+        HostEvent::Clipboard { kind, text } => {
+            record_clipboard_write(kind, &text);
+            tx.copy(text);
+            true
         }
     }
 }
@@ -1105,12 +1102,15 @@ fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
 }
 
 #[cfg(all(test, not(feature = "pty")))]
-static CLIPBOARD_DROP: Mutex<Option<(ClipboardType, usize)>> = Mutex::new(None);
+static CLIPBOARD_WRITE: Mutex<Option<(ClipboardType, String)>> = Mutex::new(None);
 
 #[cfg(all(test, not(feature = "pty")))]
-fn record_clipboard_drop(kind: ClipboardType, len: usize) {
-    *CLIPBOARD_DROP.lock().expect("clipboard drop") = Some((kind, len));
+fn record_clipboard_write(kind: ClipboardType, text: &str) {
+    *CLIPBOARD_WRITE.lock().expect("clipboard write") = Some((kind, text.to_owned()));
 }
+
+#[cfg(any(not(test), feature = "pty"))]
+fn record_clipboard_write(_kind: ClipboardType, _text: &str) {}
 
 #[cfg(all(test, not(feature = "pty")))]
 mod tests {
@@ -1140,8 +1140,8 @@ mod tests {
     }
 
     #[test]
-    fn osc52_drops_the_payload_and_keeps_the_length() {
-        *CLIPBOARD_DROP.lock().expect("clipboard drop") = None;
+    fn osc52_stores_the_payload_on_the_clipboard() {
+        *CLIPBOARD_WRITE.lock().expect("clipboard write") = None;
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         {
@@ -1149,11 +1149,11 @@ mod tests {
             // "hello" in base64. The child asks the host to store it.
             host.surface.inject_output(b"\x1b]52;c;aGVsbG8=\x07");
         }
-        poll(&mut model, 0.0, &mut Tx::default());
-        assert!(model.shared.take_output().is_empty());
+        let mut tx = Tx::default();
+        poll(&mut model, 0.0, &mut tx);
         assert_eq!(
-            *CLIPBOARD_DROP.lock().expect("clipboard drop"),
-            Some((ClipboardType::Clipboard, 5))
+            *CLIPBOARD_WRITE.lock().expect("clipboard write"),
+            Some((ClipboardType::Clipboard, "hello".to_owned()))
         );
     }
 
