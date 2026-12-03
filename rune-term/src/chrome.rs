@@ -653,12 +653,26 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             let id = group.id;
             let mut border = hue;
             border.a = 0.5;
-            let dots = group_dots(model, group, &block.clone().collect::<Vec<_>>(), p);
+            let tabs: Vec<usize> = block.clone().collect();
+            // The card speaks for the tab a press on it would reveal.
+            let speaks = tabs
+                .iter()
+                .find(|&&i| i == model.active)
+                .or_else(|| tabs.first())
+                .copied();
+            let caption = speaks.map(|i| tab_caption(model, i)).unwrap_or_default();
+            let caption_color = if tabs.contains(&model.active) {
+                text_color(p)
+            } else {
+                theme::linear(p.muted)
+            };
+            let dots = group_dots(model, group, &tabs, wants_detailed(model), p);
             row_el = row_el.child(
                 row()
                     .key(format!("tab-group-collapsed-{}", group.label))
                     .h(tab_h)
-                    .w(COLLAPSED_TAB_W)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .pl(TAB_PAD_X)
                     .pr(4.0)
                     .gap(6.0)
@@ -679,6 +693,14 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                         }
                         crate::tabs::focus_active(model, tx);
                     })
+                    .child(
+                        text(caption)
+                            .key(format!("tab-group-collapsed-caption-{}", group.label))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .color(caption_color)
+                            .truncate(),
+                    )
                     .child(
                         dots.key(format!("tab-dots-collapsed-{}", group.label))
                             .center_y(),
@@ -988,11 +1010,12 @@ fn collapsed_block_w(model: &Model, cx: &mut Cx<Model>, block: &Range<usize>) ->
     label_w.max(COLLAPSED_TAB_W)
 }
 
-/// One dot per tab in a collapsed group, stacked as a multi-pane tab stacks
-/// its pane dots: a column for two or three, two columns for four, the
-/// selected tab's dot larger, `+N` past four. A dot selects its tab; the
-/// card around it presses open again.
-fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], p: &Palette) -> El {
+/// One dot per tab in a collapsed group, arranged like a multi-pane tab's
+/// pane dots: a column for two or three, two columns for four, the selected
+/// tab's dot larger, `+N` past four. A thin card cannot stack three, so it
+/// caps at two rows and lets the columns carry the rest. A dot selects its
+/// tab; the card around it presses open again.
+fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], tall: bool, p: &Palette) -> El {
     let hue = group_color(group, p);
     let dot = |slot: usize| {
         let index = indices[slot];
@@ -1008,19 +1031,17 @@ fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], p: &Palette) -
                 }
             })
     };
+    let stack = |dots: Vec<El>| col().gap(2.0).children(dots);
     let mut dots = row().gap(4.0);
-    match indices.len().min(4) {
-        1 => dots = dots.child(dot(0)),
-        2 => {
-            dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)));
-        }
-        3 => {
-            dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)).child(dot(2)));
-        }
-        _ => {
-            dots = dots
-                .child(col().gap(2.0).child(dot(0)).child(dot(1)))
-                .child(col().gap(2.0).child(dot(2)).child(dot(3)));
+    match (tall, indices.len().min(4)) {
+        (_, 1) => dots = dots.child(dot(0)),
+        (true, 2) => dots = dots.child(stack(vec![dot(0), dot(1)])),
+        (true, 3) => dots = dots.child(stack(vec![dot(0), dot(1), dot(2)])),
+        (_, n) => {
+            dots = dots.child(stack(vec![dot(0), dot(1)]));
+            if n > 2 {
+                dots = dots.child(stack(vec![dot(2), dot(3)]));
+            }
         }
     }
     if indices.len() > 4 {
@@ -1863,6 +1884,10 @@ mod tests {
             );
         }
         assert!(rt.find("tab-group-dev").is_some(), "the label stays");
+        assert!(
+            rt.find("tab-group-collapsed-caption-dev").is_some(),
+            "the card names the tab it speaks for"
+        );
     }
 
     #[test]
