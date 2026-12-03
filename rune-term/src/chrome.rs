@@ -947,7 +947,7 @@ fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     }
     if count > shown {
         let more = text(format!("+{}", count - shown))
-            .font(crate::settings_ui::kit(p).ty.caption())
+            .font(crate::settings_ui::kit(p).ty.caption().lh(7.0))
             .color(theme::linear(p.muted));
         if let Some(last) = columns.last_mut() {
             last.push(more);
@@ -955,9 +955,10 @@ fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     }
     let mut stack = row().gap(3.0).key(key);
     for column in columns {
+        // Top-aligned: the counter's line height must not lift the dots.
         stack = stack.child(col().gap(2.0).children(column));
     }
-    stack.center_y()
+    stack
 }
 
 /// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
