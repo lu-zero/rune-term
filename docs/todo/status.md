@@ -148,7 +148,7 @@ The public-item documentation sweep is recorded in
       families this tree targets. Other symbols still come from the face or
       cascade.
 - [ ] **18. Sixel and iTerm2.**
-- [~] **19. Hyperlinks and URL opening.** OSC 8 links come from term-vt's
+- [x] **19. Hyperlinks and URL opening.** OSC 8 links come from term-vt's
       render state and plain URLs from `Surface::url_at`; OSC 8 wins. The
       hovered link is underlined in the theme's accent, and with Cmd (Ctrl
       elsewhere) held it takes a pointer cursor and a click opens it, before
