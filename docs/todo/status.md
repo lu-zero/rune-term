@@ -158,9 +158,11 @@ The public-item documentation sweep is recorded in
             is refused, as is a drive letter. Web and mail links open through
             Rune's `Tx::open_url`; a confirmed one through `open`,
             `xdg-open`, or `rundll32` on Windows.
-      - [ ] **Wrapped links.** Only the hovered row is underlined. OSC 8 can
-            walk the rows here; `url_at` clips to the row, so plain URLs need
-            term-vt to return the whole span.
+      - [x] **Wrapped links.** Hovering underlines every row the link
+            occupies. Plain URLs resolve whole from the logical line
+            (`url_spans_at` walks the wrap flags), and OSC 8 fragments
+            sharing a URI group across rows, stopping at the first row
+            without it. The address tooltip sits on the pointer's row.
       - [x] **Where a link goes.** Show the address while Cmd is held, and
             Open Link and Copy Link in the pane's menu.
       - [x] **Holding Cmd still.** `App::on_modifiers` redraws the hovered

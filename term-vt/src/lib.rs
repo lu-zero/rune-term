@@ -482,6 +482,17 @@ impl EventListener for Listener {
 }
 
 /// How to create a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One row's fragment of a plain-text URL match, viewport coordinates.
+pub struct UrlSpan {
+    /// Viewport row.
+    pub line: u16,
+    /// First column of the fragment.
+    pub start: u16,
+    /// Last column of the fragment, inclusive.
+    pub end: u16,
+}
+
 #[derive(Debug, Clone)]
 pub struct SurfaceDesc {
     /// Shell program, or the platform default.
@@ -1576,12 +1587,12 @@ impl Surface {
         }
     }
 
-    /// Plain-text URL under a viewport cell, with the run to underline on
-    /// the hovered row: `(uri, start_col, end_col)`. Detection is regex
-    /// over the logical (unwrapped) line containing the cell, so wrapped
-    /// URLs resolve whole. Hit-test shaped: call it from pointer events;
-    /// OSC 8 links should be checked first, they are explicit.
-    pub fn url_at(&self, viewport_line: u16, col: u16) -> Option<(String, u16, u16)> {
+    /// Plain-text URL under a viewport cell, with the runs to underline,
+    /// hovered row first. Detection is regex over the logical (unwrapped)
+    /// line containing the cell, so wrapped URLs resolve whole. Hit-test
+    /// shaped: call it from pointer events; OSC 8 links should be checked
+    /// first, they are explicit.
+    pub fn url_spans_at(&self, viewport_line: u16, col: u16) -> Option<(String, Vec<UrlSpan>)> {
         use rio_vt::crosswords::pos::Direction;
         use rio_vt::crosswords::search::{RegexIter, RegexSearch};
         use rio_vt::crosswords::square::CellFlags;
@@ -1651,17 +1662,19 @@ impl Surface {
                 let chars = text.chars().count() - trim;
                 text.chars().take(chars).collect()
             };
-            let start_col = if s.row.0 < grid_line {
-                0
-            } else {
-                s.col.0 as u16
-            };
-            let end_col = if e.row.0 > grid_line {
-                (cols - 1) as u16
-            } else {
-                e.col.0 as u16
-            };
-            return Some((uri, start_col, end_col));
+            let mut spans = Vec::with_capacity((e.row.0 - s.row.0 + 1) as usize);
+            for row in s.row.0..=e.row.0 {
+                spans.push(UrlSpan {
+                    line: (row + display_offset) as u16,
+                    start: if row == s.row.0 { s.col.0 as u16 } else { 0 },
+                    end: if row == e.row.0 {
+                        e.col.0 as u16
+                    } else {
+                        (cols - 1) as u16
+                    },
+                });
+            }
+            return Some((uri, spans));
         }
         None
     }

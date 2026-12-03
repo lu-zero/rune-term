@@ -164,10 +164,13 @@ fn link_address(link: &HoverLink, cell_px: (u16, u16), scale: f32, p: &Palette) 
     } else {
         link.uri.clone()
     };
+    let Some(span) = link.hovered() else {
+        return rune::el();
+    };
     let rect = rune_term_core::ime::caret_rect(
         (
-            u16::try_from(link.start).unwrap_or(0),
-            u16::try_from(link.line).unwrap_or(0),
+            u16::try_from(span.start).unwrap_or(0),
+            u16::try_from(span.line).unwrap_or(0),
         ),
         cell_px,
         scale,

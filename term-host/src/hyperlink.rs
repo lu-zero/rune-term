@@ -6,16 +6,33 @@ use term_vt::Modifiers;
 use crate::surfaces::HostSurface;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// A link under the pointer.
-pub struct HoverLink {
+/// One row's fragment of a link.
+pub struct LinkSpan {
     /// Viewport row.
     pub line: usize,
-    /// First column of the link.
+    /// First column of the fragment.
     pub start: usize,
-    /// One past its last column.
+    /// Last column of the fragment, inclusive.
     pub end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// A link under the pointer: its URI and every visible row fragment.
+pub struct HoverLink {
+    /// Viewport row the pointer is on.
+    pub line: usize,
     /// URI to open.
     pub uri: String,
+    /// Fragments, ordered by row. A link wrapped across rows is one
+    /// entry per row; an OSC 8 link groups fragments sharing its URI.
+    pub spans: Vec<LinkSpan>,
+}
+
+impl HoverLink {
+    /// The fragment on the pointer's row. Resolution always includes it.
+    pub fn hovered(&self) -> Option<&LinkSpan> {
+        self.spans.iter().find(|span| span.line == self.line)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,21 +139,55 @@ pub fn resolve_surface(
     col: usize,
 ) -> Option<HoverLink> {
     if let Some(uri) = render.link_at(line, col) {
-        let (start, end) = render.link_run(line, col).unwrap_or((col, col));
-        return Some(HoverLink {
-            line,
-            start,
-            end,
-            uri: uri.to_string(),
-        });
+        let uri = uri.to_string();
+        let mut spans = Vec::new();
+        // Fragments above and below, stopping at the first row without
+        // the URI: soft-wrapped and app-wrapped links are contiguous.
+        let mut above = Vec::new();
+        for row in (0..line).rev() {
+            match osc8_row_run(render, row, &uri) {
+                Some(span) => above.push(span),
+                None => break,
+            }
+        }
+        above.reverse();
+        spans.extend(above);
+        let (start, end) = render.link_run(line, col)?;
+        spans.push(LinkSpan { line, start, end });
+        for row in line + 1..render.lines() {
+            match osc8_row_run(render, row, &uri) {
+                Some(span) => spans.push(span),
+                None => break,
+            }
+        }
+        return Some(HoverLink { line, uri, spans });
     }
-    let (uri, start, end) = surface.url_at(u16::try_from(line).ok()?, u16::try_from(col).ok()?)?;
-    Some(HoverLink {
-        line,
-        start: usize::from(start),
-        end: usize::from(end),
-        uri,
-    })
+    let (uri, runs) = surface.url_spans_at(u16::try_from(line).ok()?, u16::try_from(col).ok()?)?;
+    let spans = runs
+        .into_iter()
+        .map(|span| LinkSpan {
+            line: usize::from(span.line),
+            start: usize::from(span.start),
+            end: usize::from(span.end),
+        })
+        .collect();
+    Some(HoverLink { line, uri, spans })
+}
+
+/// The first contiguous run of `uri` on a row, if the row carries it.
+fn osc8_row_run(render: &term_vt::RenderState, line: usize, uri: &str) -> Option<LinkSpan> {
+    let mut start = 0;
+    while start < render.columns() && render.link_at(line, start) != Some(uri) {
+        start += 1;
+    }
+    if start == render.columns() {
+        return None;
+    }
+    let mut end = start;
+    while end + 1 < render.columns() && render.link_at(line, end + 1) == Some(uri) {
+        end += 1;
+    }
+    Some(LinkSpan { line, start, end })
 }
 
 /// Underlines the hovered link in the theme's accent.
@@ -171,7 +222,11 @@ impl<S: GridSource> GridSource for Tint<S> {
     fn cell(&self, line: usize, col: usize) -> CellSample {
         let mut sample = self.source.cell(line, col);
         if let Some(hover) = &self.hover {
-            if hover.line == line && col >= hover.start && col <= hover.end {
+            if hover
+                .spans
+                .iter()
+                .any(|span| span.line == line && col >= span.start && col <= span.end)
+            {
                 sample.underline = true;
                 sample.fg = self.accent;
             }

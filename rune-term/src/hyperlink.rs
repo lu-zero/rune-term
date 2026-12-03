@@ -1,8 +1,8 @@
 //! OSC 8 hyperlinks and implicitly detected URLs.
 
-#[cfg(all(test, not(feature = "pty")))]
-pub use rune_term_core::hyperlink::HoverLink;
 pub use rune_term_core::hyperlink::{open_confirmed, open_mods};
+#[cfg(all(test, not(feature = "pty")))]
+pub use rune_term_core::hyperlink::{HoverLink, LinkSpan};
 
 #[cfg(all(test, not(feature = "pty")))]
 mod tests {
@@ -46,8 +46,8 @@ mod tests {
         let host = model.terminal.primary().unwrap();
         let link = resolve(host, 0, 1).expect("osc8 link");
         assert_eq!(link.uri, "https://example.com");
-        assert_eq!(link.start, 0);
-        assert!(link.end >= 3);
+        assert_eq!(link.spans[0].start, 0);
+        assert!(link.spans[0].end >= 3);
     }
 
     #[test]
@@ -63,9 +63,12 @@ mod tests {
         let host = model.terminal.primary_mut().unwrap();
         let hover = HoverLink {
             line: 0,
-            start: 0,
-            end: 4,
             uri: "https://example.com".to_string(),
+            spans: vec![LinkSpan {
+                line: 0,
+                start: 0,
+                end: 4,
+            }],
         };
         let source = SurfaceGrid {
             render: &mut host.render,
@@ -102,8 +105,58 @@ mod tests {
         let host = model.terminal.primary().unwrap();
         let link = resolve(host, 0, 0).expect("url from echo output");
         assert!(link.uri.starts_with("https://example.com"), "{}", link.uri);
-        assert_eq!(link.start, 0);
-        assert!(link.end >= 18);
+        assert_eq!(link.spans[0].start, 0);
+        assert!(link.spans[0].end >= 18);
+    }
+
+    #[test]
+    fn a_wrapped_url_groups_its_rows() {
+        let mut model = host();
+        let url = format!("https://example.com/{}", "a".repeat(100));
+        {
+            let host = model.terminal.primary_mut().unwrap();
+            host.surface.inject_output(url.as_bytes());
+            host.render.update();
+        }
+        let host = model.terminal.primary().unwrap();
+        let link = resolve(host, 1, 0).expect("wrapped url from the continuation row");
+        assert_eq!(link.uri, url);
+        assert_eq!(link.spans.len(), 2);
+        assert_eq!(link.spans[0].line, 0);
+        assert_eq!(link.spans[0].start, 0);
+        assert_eq!(link.spans[1].line, 1);
+        assert_eq!(link.spans[1].end, url.len() - 80 - 1);
+    }
+
+    #[test]
+    fn a_wrapped_osc8_link_underlines_both_rows() {
+        let mut model = host();
+        {
+            let host = model.terminal.primary_mut().unwrap();
+            let mut seq = String::from("\x1b]8;;https://example.com/long/path\x07");
+            seq.push_str(&"x".repeat(100));
+            seq.push_str("\x1b]8;;\x07");
+            host.surface.inject_output(seq.as_bytes());
+            host.render.update();
+        }
+        let hover = {
+            let host = model.terminal.primary().unwrap();
+            resolve(host, 1, 0).expect("wrapped osc8 link")
+        };
+        assert_eq!(hover.uri, "https://example.com/long/path");
+        assert_eq!(hover.spans.len(), 2);
+        assert_eq!(hover.spans[0].line, 0);
+        assert_eq!(hover.spans[1].line, 1);
+        let accent = model.palette.accent;
+        let host = model.terminal.primary_mut().unwrap();
+        let source = SurfaceGrid {
+            render: &mut host.render,
+            palette: model.palette,
+        };
+        let tinted = tint(source, Some(&hover), accent);
+        assert!(tinted.cell(0, 0).underline);
+        assert!(tinted.cell(1, 0).underline);
+        assert!(!tinted.cell(1, 79).underline);
     }
 
     #[test]
