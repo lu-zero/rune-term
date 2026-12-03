@@ -148,7 +148,11 @@ impl PtyLink {
                 // wider size before it goes back.
                 thread::sleep(Duration::from_millis(500));
                 let file = unsafe { File::from_raw_fd(copy) };
-                set_winsize(&file, size);
+                // A real resize landed meanwhile and already told the
+                // program; only the wider nudge is ours to undo.
+                if winsize_of(file.as_raw_fd()) == (cols + 1, rows, width, height) {
+                    set_winsize(&file, size);
+                }
             });
         }
     }
