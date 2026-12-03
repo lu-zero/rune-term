@@ -694,6 +694,10 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                         crate::tabs::focus_active(model, tx);
                     })
                     .child(
+                        dots.key(format!("tab-dots-collapsed-{}", group.label))
+                            .center_y(),
+                    )
+                    .child(
                         text(caption)
                             .key(format!("tab-group-collapsed-caption-{}", group.label))
                             .grow(1.0)
@@ -702,8 +706,25 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                             .truncate(),
                     )
                     .child(
-                        dots.key(format!("tab-dots-collapsed-{}", group.label))
-                            .center_y(),
+                        row()
+                            .key(format!("tab-group-detach-{}", group.label))
+                            .w(20.0)
+                            .h(20.0)
+                            .center()
+                            .radius(TAB_RADIUS)
+                            .hover(hover_overlay(p))
+                            .preserve_focus_on_press(true)
+                            .on_press_tx(move |model: &mut Model, tx| {
+                                if std::mem::take(&mut model.strip_dropped) {
+                                    return;
+                                }
+                                if let Some(index) =
+                                    model.tabs.iter().position(|tab| tab.group == Some(id))
+                                {
+                                    crate::mux::detach(model, index, tx);
+                                }
+                            })
+                            .child(text("×").color(theme::linear(p.muted))),
                     ),
             );
         } else {
