@@ -907,26 +907,23 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
 }
 
 /// Dots arranged as a multi-pane tab arranges its panes: a single dot
-/// inline, two in a column, three in a triangle of two columns, four in a
-/// square, and `+N` past four.
+/// inline, then columns of two; the cap is five dots, and `+N` takes the
+/// sixth slot past them.
 fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
-    let mut columns: Vec<Vec<El>> = Vec::new();
-    match dots.len().min(4) {
-        0 => {}
-        1 => columns.push(vec![dots.remove(0)]),
-        n => {
-            columns.push(dots.drain(0..2).collect());
-            if n > 2 {
-                columns.push(std::mem::take(&mut dots));
-            }
+    let shown = dots.len().min(5);
+    let mut columns: Vec<Vec<El>> = (0..shown.div_ceil(2)).map(|_| Vec::new()).collect();
+    for (slot, dot) in dots.drain(..shown).enumerate() {
+        columns[slot / 2].push(dot);
+    }
+    if count > shown {
+        let more = text(format!("+{}", count - shown)).color(theme::linear(p.muted));
+        if let Some(last) = columns.last_mut() {
+            last.push(more);
         }
     }
     let mut stack = row().gap(4.0).key(key);
     for column in columns {
         stack = stack.child(col().gap(2.0).children(column));
-    }
-    if count > 4 {
-        stack = stack.child(text(format!("+{}", count - 4)).color(theme::linear(p.muted)));
     }
     stack.center_y()
 }
@@ -1039,9 +1036,8 @@ fn collapsed_block_w(model: &Model, cx: &mut Cx<Model>, block: &Range<usize>) ->
 }
 
 /// One dot per tab in a collapsed group — the pane dots' layout: the
-/// selected tab's dot larger, `+N` past four, and a thin card caps the
-/// stack at two rows. A dot selects its tab; the card around it presses
-/// open again.
+/// selected tab's dot larger, `+N` in the sixth slot past five dots. A dot
+/// selects its tab; the card around it presses open again.
 fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], p: &Palette) -> El {
     let hue = group_color(group, p);
     let dots = indices
@@ -1931,6 +1927,34 @@ mod tests {
             assert!(rt.find(&format!("tab-dot-{index}")).is_some());
         }
         assert!(rt.find("tab-group-collapsed-dev").is_some());
+    }
+
+    #[test]
+    fn a_collapsed_group_caps_its_dots_at_five_with_a_counter() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: true,
+            lost: false,
+        });
+        for _ in 0..6 {
+            crate::tabs::open(&mut model);
+        }
+        for tab in model.tabs.iter_mut().skip(1).take(6) {
+            tab.group = Some(group);
+        }
+        let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for index in 1..=5 {
+            assert!(rt.find(&format!("tab-dot-{index}")).is_some());
+        }
+        assert!(
+            rt.find("tab-dot-6").is_none(),
+            "the sixth tab is the counter, not a dot"
+        );
     }
 
     #[test]
