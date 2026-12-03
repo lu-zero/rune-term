@@ -500,8 +500,21 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         return strip.child(new_tab_button(tab_h, p));
     }
     let blocks = crate::tabs::blocks(&model.tabs);
-    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
-    let widths_in_order = tab_widths(model, cx, &order);
+    // A collapsed group's hidden tabs take no share of the bar; only the
+    // active tab of the group shows.
+    let is_hidden = |model: &Model, index: usize| {
+        model.tabs[index]
+            .group
+            .and_then(|id| group_of(model, id))
+            .is_some_and(|group| group.collapsed)
+            && index != model.active
+    };
+    let order: Vec<usize> = blocks
+        .iter()
+        .flat_map(|block| block.clone())
+        .filter(|&index| !is_hidden(model, index))
+        .collect();
+    let widths_in_order = tab_widths(model, cx, &order, 0.0);
     let mut by_index = vec![TAB_MIN; model.tabs.len()];
     for (slot, &index) in order.iter().enumerate() {
         by_index[index] = widths_in_order[slot];
@@ -582,8 +595,25 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         return strip.child(new_tab_button(tab_h, p));
     }
     let blocks = crate::tabs::blocks(&model.tabs);
-    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
-    let tab_widths = tab_widths(model, cx, &order);
+    // A collapsed group's tabs fold into its card, so they take no share of
+    // the bar; what remains is theirs to take when the group expands.
+    let is_folded = |model: &Model, index: usize| {
+        model.tabs[index]
+            .group
+            .and_then(|id| group_of(model, id))
+            .is_some_and(|group| group.collapsed)
+    };
+    let reserved: f32 = blocks
+        .iter()
+        .filter(|block| is_folded(model, block.start))
+        .map(|block| collapsed_block_w(model, cx, block) + STRIP_GAP)
+        .sum();
+    let order: Vec<usize> = blocks
+        .iter()
+        .flat_map(|block| block.clone())
+        .filter(|&index| !is_folded(model, index))
+        .collect();
+    let tab_widths = tab_widths(model, cx, &order, reserved);
     let mut by_index = vec![TAB_MIN; model.tabs.len()];
     for (slot, &index) in order.iter().enumerate() {
         by_index[index] = tab_widths[slot];
@@ -908,7 +938,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
 
 /// Dots arranged as a multi-pane tab arranges its panes: a single dot
 /// inline, then columns of two; the cap is five dots, and `+N` takes the
-/// sixth slot past them.
+/// sixth slot past them, in the caption's small face.
 fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     let shown = dots.len().min(5);
     let mut columns: Vec<Vec<El>> = (0..shown.div_ceil(2)).map(|_| Vec::new()).collect();
@@ -916,12 +946,14 @@ fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
         columns[slot / 2].push(dot);
     }
     if count > shown {
-        let more = text(format!("+{}", count - shown)).color(theme::linear(p.muted));
+        let more = text(format!("+{}", count - shown))
+            .font(crate::settings_ui::kit(p).ty.caption())
+            .color(theme::linear(p.muted));
         if let Some(last) = columns.last_mut() {
             last.push(more);
         }
     }
-    let mut stack = row().gap(4.0).key(key);
+    let mut stack = row().gap(3.0).key(key);
     for column in columns {
         stack = stack.child(col().gap(2.0).children(column));
     }
@@ -958,7 +990,10 @@ fn new_tab_width(model: &Model, cx: &Cx<Model>) -> f32 {
     }
 }
 
-fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
+/// The widths the tabs take: their desired widths clamped to an equal share
+/// of what the strip holds, grown to fill the bar. `reserved` is what
+/// collapsed groups take beside the tabs, freed when they expand again.
+fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize], reserved: f32) -> Vec<f32> {
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
     let insets = cx.chrome_insets();
     let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
@@ -985,7 +1020,7 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
             .sum::<f32>()
     };
     let n = indices.len().max(1) as f32;
-    let mut available = (holder - edges - gaps - trailer - labels).max(0.0);
+    let mut available = (holder - edges - gaps - trailer - labels - reserved).max(0.0);
     if available < n * TAB_MIN {
         available *= TAB_SCROLL_LIMIT;
     }
