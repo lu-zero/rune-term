@@ -938,24 +938,25 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
 
 /// Dots arranged as a multi-pane tab arranges its panes: a single dot
 /// inline, then columns of two; the cap is five dots, and `+N` takes the
-/// sixth slot past them, in the caption's small face.
+/// sixth slot past them, in the caption's small face. Every slot is the
+/// focused dot's size, so a larger dot grows in place instead of lifting
+/// its column.
 fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     let shown = dots.len().min(5);
     let mut columns: Vec<Vec<El>> = (0..shown.div_ceil(2)).map(|_| Vec::new()).collect();
     for (slot, dot) in dots.drain(..shown).enumerate() {
-        columns[slot / 2].push(dot);
+        columns[slot / 2].push(el().size(8.0, 8.0).center().child(dot));
     }
     if count > shown {
         let more = text(format!("+{}", count - shown))
             .font(crate::settings_ui::kit(p).ty.caption().lh(7.0))
             .color(theme::linear(p.muted));
         if let Some(last) = columns.last_mut() {
-            last.push(more);
+            last.push(el().size(8.0, 8.0).center().child(more));
         }
     }
     let mut stack = row().gap(3.0).key(key);
     for column in columns {
-        // Top-aligned: the counter's line height must not lift the dots.
         stack = stack.child(col().gap(2.0).children(column));
     }
     stack
@@ -2199,7 +2200,8 @@ mod tests {
             "the followed pane's dot stands out: {a:?} vs {b:?}"
         );
         assert!(a[1] < b[1], "two dots stack vertically: {a:?} vs {b:?}");
-        assert!((a[0] - b[0]).abs() < 0.5, "one column: {a:?} vs {b:?}");
+        // A small dot centers in its 8pt slot; the followed one fills it.
+        assert!((a[0] - b[0]).abs() < 2.0, "one column: {a:?} vs {b:?}");
     }
 
     #[test]
