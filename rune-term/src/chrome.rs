@@ -1037,11 +1037,11 @@ fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], tall: bool, p:
         (_, 1) => dots = dots.child(dot(0)),
         (true, 2) => dots = dots.child(stack(vec![dot(0), dot(1)])),
         (true, 3) => dots = dots.child(stack(vec![dot(0), dot(1), dot(2)])),
+        // A thin card caps at two rows: the first column is full, the
+        // second carries what is left.
         (_, n) => {
             dots = dots.child(stack(vec![dot(0), dot(1)]));
-            if n > 2 {
-                dots = dots.child(stack(vec![dot(2), dot(3)]));
-            }
+            dots = dots.child(stack((2..n).map(dot).collect()));
         }
     }
     if indices.len() > 4 {
@@ -1888,6 +1888,31 @@ mod tests {
             rt.find("tab-group-collapsed-caption-dev").is_some(),
             "the card names the tab it speaks for"
         );
+    }
+
+    #[test]
+    fn a_thin_collapsed_group_of_three_dots_into_two_columns() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: true,
+            lost: false,
+        });
+        for _ in 0..3 {
+            crate::tabs::open(&mut model);
+        }
+        for tab in model.tabs.iter_mut().skip(1).take(3) {
+            tab.group = Some(group);
+        }
+        let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for index in 1..=3 {
+            assert!(rt.find(&format!("tab-dot-{index}")).is_some());
+        }
+        assert!(rt.find("tab-group-collapsed-dev").is_some());
     }
 
     #[test]
