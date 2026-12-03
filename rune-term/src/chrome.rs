@@ -791,6 +791,8 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         );
     } else if let Some(hue) = hue {
         tab = tab.fill(wash(hue)).border(1.0, hue);
+    } else {
+        tab = tab.border(1.0, theme::linear(p.active_border));
     }
     let caption = tab_caption(model, index);
     let mut title = text(caption.clone())
