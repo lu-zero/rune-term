@@ -779,6 +779,11 @@ fn keeper_exe() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// adopt() scans `keepers_dir()`, so a test that points it elsewhere
+    /// holds this; the env is process-wide.
+    static RUNTIME_DIR: Mutex<()> = Mutex::new(());
 
     fn within<T>(secs: u64, mut done: impl FnMut() -> Option<T>) -> Option<T> {
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
@@ -949,6 +954,81 @@ mod tests {
     }
 
     #[test]
+    fn an_alt_screen_pane_restores_its_screen_and_modes() {
+        let root = std::env::temp_dir().join(format!("rune-term-alt-{}", std::process::id()));
+        let dir = root.join("rune-term").join("keepers");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&dir).expect("the keepers dir");
+        let _guard = RUNTIME_DIR.lock().unwrap();
+        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", &root);
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            args: vec![
+                "-c".to_owned(),
+                "printf '\\033[?1049h\\033[?1006h'; printf 'ALT-UI\\r\\n'; cat".to_owned(),
+            ],
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = crate::link::PtyLink::spawn(
+            std::sync::Arc::clone(&surface),
+            &desc,
+            std::sync::Arc::clone(&shared),
+        )
+        .expect("spawn the shell");
+        let want = 1 << 12 | 1 << 5;
+        within(5, || (surface.full_mode() & want == want).then_some(()));
+        let mode = surface.full_mode();
+        let (grid, offset) = link.snapshot();
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            String::new(),
+            String::new(),
+            mode,
+            true,
+            0,
+            1,
+            "1",
+            grid.as_bytes(),
+            offset,
+            &dir,
+        );
+        within(5, || {
+            fs::read_dir(&dir)
+                .map(|entries| entries.count() >= 1)
+                .unwrap_or(false)
+                .then_some(())
+        });
+        let mut model = crate::model::init();
+        adopt(&mut model);
+        // The adopted surface: the tab's pane.
+        let restored = crate::tabs::surface_of(&model.tabs[0]).expect("the adopted pane");
+        let surface = &model.terminal.get(restored).expect("the host").surface;
+        assert_eq!(
+            surface.full_mode() & (1 << 12 | 1 << 5),
+            1 << 12 | 1 << 5,
+            "alt screen and mouse modes came back"
+        );
+        let mut render = term_vt::RenderState::new(surface);
+        render.update();
+        assert!(
+            (0..render.lines()).any(|line| render.text_row(line).contains("ALT-UI")),
+            "the alt screen's content is on the visible screen"
+        );
+        match previous {
+            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_shape_round_trips_through_its_encoding() {
         let tree = Node::Split {
             axis: Axis::Horizontal,
@@ -1002,6 +1082,7 @@ mod tests {
         let dir = root.join("rune-term").join("keepers");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&dir).expect("the keepers dir");
+        let _guard = RUNTIME_DIR.lock().unwrap();
         let previous = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", &root);
         let shared = delegate::Shared::new();

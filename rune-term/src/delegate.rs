@@ -761,8 +761,11 @@ pub(crate) fn open_adopted(
     if let Some(profile) = &ad.profile {
         model.shared.note_profile(id, profile.clone());
     }
-    surface.inject_output(&ad.scrollback);
+    // Modes before the grid: a program on the alternate screen hands its
+    // cells over on that screen, so the switch must happen before the
+    // replay, or ?1049h clears what was just written.
     crate::handover::restore_mode(&surface, ad.mode);
+    surface.inject_output(&ad.scrollback);
     surface.inject_output(&ad.blob);
     surface.scroll(ad.offset as i32);
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
