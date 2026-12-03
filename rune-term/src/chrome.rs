@@ -901,23 +901,22 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             })
             .collect();
         let key = format!("tab-dots-{index}");
-        tab = tab.child(dot_stack(dots, wants_detailed(model), panes.len(), key, p));
+        tab = tab.child(dot_stack(dots, panes.len(), key, p));
     }
     tab.child(lines).child(close)
 }
 
 /// Dots arranged as a multi-pane tab arranges its panes: a single dot
-/// inline, one column while the card is tall, two columns past that — a
-/// thin card caps at two rows — and `+N` past four.
-fn dot_stack(mut dots: Vec<El>, tall: bool, count: usize, key: String, p: &Palette) -> El {
+/// inline, two in a column, three in a triangle of two columns, four in a
+/// square, and `+N` past four.
+fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     let mut columns: Vec<Vec<El>> = Vec::new();
     match dots.len().min(4) {
         0 => {}
         1 => columns.push(vec![dots.remove(0)]),
         n => {
-            let head = if tall && n == 3 { 3 } else { 2 };
-            columns.push(dots.drain(0..head).collect());
-            if !dots.is_empty() {
+            columns.push(dots.drain(0..2).collect());
+            if n > 2 {
                 columns.push(std::mem::take(&mut dots));
             }
         }
@@ -1063,7 +1062,6 @@ fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], p: &Palette) -
         .collect();
     dot_stack(
         dots,
-        wants_detailed(model),
         indices.len(),
         format!("tab-dots-collapsed-{}", group.label),
         p,
