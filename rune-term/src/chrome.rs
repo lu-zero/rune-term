@@ -790,7 +790,9 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             },
         );
     } else if let Some(hue) = hue {
-        tab = tab.fill(wash(hue)).border(1.0, hue);
+        let mut border = hue;
+        border.a = 0.5;
+        tab = tab.fill(wash(hue)).border(1.0, border);
     } else {
         // Quieter than the frame on the focused tab, in every theme.
         let mut border = theme::linear(p.active_border);
@@ -1127,7 +1129,9 @@ fn group_label(
         .center_y()
         .radius(TAB_RADIUS);
     if framed {
-        label_el = label_el.fill(wash(hue)).border(1.0, hue);
+        let mut border = hue;
+        border.a = 0.5;
+        label_el = label_el.fill(wash(hue)).border(1.0, border);
     }
     label_el.child({
         let label = text(caption).color(hue).truncate();
