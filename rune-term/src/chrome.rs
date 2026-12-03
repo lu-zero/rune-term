@@ -666,7 +666,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             } else {
                 theme::linear(p.muted)
             };
-            let dots = group_dots(model, group, &tabs, wants_detailed(model), p);
+            let dots = group_dots(model, group, &tabs, p);
             row_el = row_el.child(
                 row()
                     .key(format!("tab-group-collapsed-{}", group.label))
@@ -880,48 +880,56 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .child(text("×").color(theme::linear(p.muted)));
     let panes = crate::tabs::surfaces_of(&model.tabs[index].root);
     if !panes.is_empty() {
-        let dot = |slot: usize| {
-            let surface = panes[slot];
-            let label = char::from(b'a' + slot as u8).to_string();
-            let color = model
-                .pane_status
-                .get(&surface)
-                .and_then(|status| status.color)
-                .map(theme::linear)
-                .unwrap_or_else(|| theme::linear(p.accent));
-            let current = model.tabs[index].mru == Some(surface);
-            let size = if current { 8.0 } else { 6.0 };
-            el().key(format!("tab-pane-{index}-{label}"))
-                .size(size, size)
-                .radius(size / 2.0)
-                .fill(color)
-                .help(label)
-        };
-        let mut dots = row().gap(4.0);
-        match panes.len().min(4) {
-            1 => dots = dots.child(dot(0)),
-            2 => {
-                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)));
-            }
-            3 => {
-                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)).child(dot(2)));
-            }
-            _ => {
-                dots = dots
-                    .child(col().gap(2.0).child(dot(0)).child(dot(1)))
-                    .child(col().gap(2.0).child(dot(2)).child(dot(3)));
-            }
-        }
-        if panes.len() > 4 {
-            dots = dots.child(
-                text(format!("+{}", panes.len() - 4))
-                    .key(format!("tab-more-{index}"))
-                    .color(theme::linear(p.muted)),
-            );
-        }
-        tab = tab.child(dots.key(format!("tab-dots-{index}")).center_y());
+        let dots = panes
+            .iter()
+            .enumerate()
+            .map(|(slot, &surface)| {
+                let label = char::from(b'a' + slot as u8).to_string();
+                let color = model
+                    .pane_status
+                    .get(&surface)
+                    .and_then(|status| status.color)
+                    .map(theme::linear)
+                    .unwrap_or_else(|| theme::linear(p.accent));
+                let current = model.tabs[index].mru == Some(surface);
+                let size = if current { 8.0 } else { 6.0 };
+                el().key(format!("tab-pane-{index}-{label}"))
+                    .size(size, size)
+                    .radius(size / 2.0)
+                    .fill(color)
+                    .help(label)
+            })
+            .collect();
+        let key = format!("tab-dots-{index}");
+        tab = tab.child(dot_stack(dots, wants_detailed(model), panes.len(), key, p));
     }
     tab.child(lines).child(close)
+}
+
+/// Dots arranged as a multi-pane tab arranges its panes: a single dot
+/// inline, one column while the card is tall, two columns past that — a
+/// thin card caps at two rows — and `+N` past four.
+fn dot_stack(mut dots: Vec<El>, tall: bool, count: usize, key: String, p: &Palette) -> El {
+    let mut columns: Vec<Vec<El>> = Vec::new();
+    match dots.len().min(4) {
+        0 => {}
+        1 => columns.push(vec![dots.remove(0)]),
+        n => {
+            let head = if tall && n == 3 { 3 } else { 2 };
+            columns.push(dots.drain(0..head).collect());
+            if !dots.is_empty() {
+                columns.push(std::mem::take(&mut dots));
+            }
+        }
+    }
+    let mut stack = row().gap(4.0).key(key);
+    for column in columns {
+        stack = stack.child(col().gap(2.0).children(column));
+    }
+    if count > 4 {
+        stack = stack.child(text(format!("+{}", count - 4)).color(theme::linear(p.muted)));
+    }
+    stack.center_y()
 }
 
 /// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
@@ -1031,44 +1039,35 @@ fn collapsed_block_w(model: &Model, cx: &mut Cx<Model>, block: &Range<usize>) ->
     label_w.max(COLLAPSED_TAB_W)
 }
 
-/// One dot per tab in a collapsed group, arranged like a multi-pane tab's
-/// pane dots: a column for two or three, two columns for four, the selected
-/// tab's dot larger, `+N` past four. A thin card cannot stack three, so it
-/// caps at two rows and lets the columns carry the rest. A dot selects its
-/// tab; the card around it presses open again.
-fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], tall: bool, p: &Palette) -> El {
+/// One dot per tab in a collapsed group — the pane dots' layout: the
+/// selected tab's dot larger, `+N` past four, and a thin card caps the
+/// stack at two rows. A dot selects its tab; the card around it presses
+/// open again.
+fn group_dots(model: &Model, group: &TabGroup, indices: &[usize], p: &Palette) -> El {
     let hue = group_color(group, p);
-    let dot = |slot: usize| {
-        let index = indices[slot];
-        let size = if index == model.active { 8.0 } else { 6.0 };
-        el().key(format!("tab-dot-{index}"))
-            .size(size, size)
-            .radius(size / 2.0)
-            .fill(hue)
-            .preserve_focus_on_press(true)
-            .on_press_tx(move |model: &mut Model, tx| {
-                if crate::tabs::select(model, index) {
-                    crate::tabs::focus_active(model, tx);
-                }
-            })
-    };
-    let stack = |dots: Vec<El>| col().gap(2.0).children(dots);
-    let mut dots = row().gap(4.0);
-    match (tall, indices.len().min(4)) {
-        (_, 1) => dots = dots.child(dot(0)),
-        (true, 2) => dots = dots.child(stack(vec![dot(0), dot(1)])),
-        (true, 3) => dots = dots.child(stack(vec![dot(0), dot(1), dot(2)])),
-        // A thin card caps at two rows: the first column is full, the
-        // second carries what is left.
-        (_, n) => {
-            dots = dots.child(stack(vec![dot(0), dot(1)]));
-            dots = dots.child(stack((2..n).map(dot).collect()));
-        }
-    }
-    if indices.len() > 4 {
-        dots = dots.child(text(format!("+{}", indices.len() - 4)).color(theme::linear(p.muted)));
-    }
-    dots
+    let dots = indices
+        .iter()
+        .map(|&index| {
+            let size = if index == model.active { 8.0 } else { 6.0 };
+            el().key(format!("tab-dot-{index}"))
+                .size(size, size)
+                .radius(size / 2.0)
+                .fill(hue)
+                .preserve_focus_on_press(true)
+                .on_press_tx(move |model: &mut Model, tx| {
+                    if crate::tabs::select(model, index) {
+                        crate::tabs::focus_active(model, tx);
+                    }
+                })
+        })
+        .collect();
+    dot_stack(
+        dots,
+        wants_detailed(model),
+        indices.len(),
+        format!("tab-dots-collapsed-{}", group.label),
+        p,
+    )
 }
 
 /// Points a block takes in the strip, its trailing gap included.
