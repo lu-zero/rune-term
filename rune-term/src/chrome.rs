@@ -50,9 +50,10 @@ pub(crate) fn wants_grouped(model: &Model) -> bool {
 }
 
 /// A tab row's height in the grouped strip: the tall two-line row when a
-/// subtitle or a collapsed group's card needs it, the compact one otherwise.
+/// tab has a subtitle, the compact one otherwise. A collapsed group shows
+/// its label and the selected tab, so it needs no extra height.
 fn group_tab_h(model: &Model) -> f32 {
-    if wants_detailed(model) || model.tab_groups.iter().any(|group| group.collapsed) {
+    if wants_detailed(model) {
         GROUP_TAB_H
     } else {
         tab_box_height(TITLEBAR_H)
@@ -596,7 +597,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                 .and_then(|id| group_of(model, id))
                 .is_some_and(|group| group.collapsed);
             if collapsed {
-                COLLAPSED_TAB_W + STRIP_GAP
+                collapsed_block_w(model, cx, block, &pitches)
             } else {
                 pitches[block.clone()].iter().sum()
             }
@@ -619,15 +620,18 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             drag_strip(model, None, at, &lane, drag, tx);
         };
         let collapsed = group.is_some_and(|group| group.collapsed);
+        let selected = block.clone().find(|&i| i == model.active);
         let group_w: f32 = if collapsed {
-            COLLAPSED_TAB_W
+            collapsed_block_w(model, cx, block, &pitches)
         } else {
             pitches[block.clone()].iter().sum::<f32>() - STRIP_GAP
         };
 
         let top = row().h(GROUP_LABEL_H).w(group_w).child(match group {
-            Some(group) => group_label(group, block.len(), GROUP_LABEL_H, true, false, false, p)
-                .on_drag(on_block.clone()),
+            Some(group) => {
+                group_label(group, block.len(), GROUP_LABEL_H, true, false, collapsed, p)
+                    .on_drag(on_block.clone())
+            }
             None => row().h(GROUP_LABEL_H).grow(1.0).center_y().child(
                 row()
                     .pl(10.0)
@@ -644,89 +648,39 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             ),
         });
         let mut row_el = row().h(tab_h).w(group_w).gap(STRIP_GAP);
-        if collapsed {
-            let group = group.expect("a collapsed block belongs to a group");
-            let hue = group_color(group, p);
-            let id = group.id;
-            let count = block.len();
-            let font = crate::settings_ui::kit(p).ty.caption().lh(10.0);
-            let mut shown: Vec<usize> = block.clone().filter(|&i| i == model.active).collect();
-            shown.extend(block.clone().filter(|&i| i != model.active));
-            shown.truncate(3);
-            let mut lines = col().gap(0.0).grow(1.0).min_w(0.0);
-            for (row, &i) in shown.iter().enumerate() {
-                lines = lines.child(
-                    text(tab_caption(model, i))
-                        .key(format!("tab-group-line-{}-{row}", group.label))
-                        .font(font)
-                        .color(if i == model.active {
-                            text_color(p)
-                        } else {
-                            theme::linear(p.muted)
-                        })
-                        .truncate()
-                        .grow(1.0),
-                );
-            }
-            if count > 3 {
-                lines = lines.child(
-                    text("...")
-                        .key(format!("tab-group-more-{}", group.label))
-                        .font(font)
-                        .color(theme::linear(p.muted))
-                        .grow(1.0),
-                );
-            }
-            row_el = row_el.child(
-                row()
-                    .key(format!("tab-group-collapsed-{}", group.label))
-                    .h(tab_h)
-                    .w(group_w)
-                    .pl(TAB_PAD_X)
-                    .pr(4.0)
-                    .gap(6.0)
-                    .center_y()
-                    .radius(TAB_RADIUS)
-                    .fill(wash(hue))
-                    .border(1.0, hue)
-                    .preserve_focus_on_press(true)
-                    .on_drag(on_block.clone())
-                    .on_press_tx(move |model: &mut Model, tx| {
-                        if std::mem::take(&mut model.strip_dropped) {
-                            return;
-                        }
-                        if let Some(group) =
-                            model.tab_groups.iter_mut().find(|group| group.id == id)
-                        {
-                            group.collapsed = false;
-                        }
-                        crate::tabs::focus_active(model, tx);
-                    })
-                    .child(lines),
-            );
+        let shown: Vec<usize> = if collapsed {
+            selected.map(|i| vec![i]).unwrap_or_default()
         } else {
-            let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
-            for index in block.clone() {
-                let at_in = index - block.start;
-                let pitch = pitches[index];
-                let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
-                let tab = match tab_group {
-                    Some(id) => {
-                        let lane = Rc::clone(&inside);
-                        let inner_dx = slide(drag, Some(id), at_in, pitch);
-                        let inner_held = dragged(drag, Some(id), at_in);
-                        follow(
-                            tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                                drag_strip(model, Some(id), at_in, &lane, drag, tx);
-                            }),
-                            inner_dx,
-                            inner_held,
-                        )
-                    }
-                    None => tab.on_drag(on_block.clone()),
-                };
-                row_el = row_el.child(tab);
-            }
+            block.clone().collect()
+        };
+        let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
+        for index in shown {
+            let at_in = index - block.start;
+            let pitch = pitches[index];
+            let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
+            let tab = match tab_group {
+                // A collapsed group shows one tab, which has nowhere to go.
+                Some(id) if collapsed => {
+                    let lane: Rc<[f32]> = Rc::from(vec![pitch]);
+                    tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
+                        drag_strip(model, Some(id), 0, &lane, drag, tx);
+                    })
+                }
+                Some(id) => {
+                    let lane = Rc::clone(&inside);
+                    let inner_dx = slide(drag, Some(id), at_in, pitch);
+                    let inner_held = dragged(drag, Some(id), at_in);
+                    follow(
+                        tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
+                            drag_strip(model, Some(id), at_in, &lane, drag, tx);
+                        }),
+                        inner_dx,
+                        inner_held,
+                    )
+                }
+                None => tab.on_drag(on_block.clone()),
+            };
+            row_el = row_el.child(tab);
         }
         let frame = col()
             .key(match group {
@@ -994,6 +948,29 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
     widths
 }
 
+/// The width a collapsed block takes: its label with the count, and the
+/// selected tab. The label's measured width stands in until the first
+/// layout pass has sized it.
+fn collapsed_block_w(
+    model: &Model,
+    cx: &mut Cx<Model>,
+    block: &Range<usize>,
+    pitches: &[f32],
+) -> f32 {
+    let label_w = model.tabs[block.start]
+        .group
+        .and_then(|id| group_of(model, id))
+        .map_or(0.0, |group| {
+            cx.layout_size(&format!("tab-group-{}", group.label))
+                .map_or(COLLAPSED_TAB_W, |size| size[0])
+        });
+    let tab_w = block
+        .clone()
+        .find(|&i| i == model.active)
+        .map_or(0.0, |i| pitches[i]);
+    label_w.max(tab_w).max(COLLAPSED_TAB_W)
+}
+
 /// Points a block takes in the strip, its trailing gap included.
 fn block_width(model: &Model, block: &Range<usize>, pitches: &[f32], cx: &mut Cx<Model>) -> f32 {
     let Some(group) = model.tabs[block.start]
@@ -1133,8 +1110,11 @@ fn group_label(
         border.a = 0.5;
         label_el = label_el.fill(wash(hue)).border(1.0, border);
     }
+    // Deselected chrome sits a step quieter than the focused tab's frame.
+    let mut dim = hue;
+    dim.a = 0.5;
     label_el.child({
-        let label = text(caption).color(hue).truncate();
+        let label = text(caption).color(dim).truncate();
         if small {
             label.font(crate::settings_ui::kit(p).ty.caption())
         } else {
@@ -1738,7 +1718,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_group_shows_one_placeholder_and_takes_less_room() {
+    fn a_collapsed_group_shows_the_selected_tab_only_and_takes_less_room() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
@@ -1752,10 +1732,7 @@ mod tests {
         crate::tabs::open(&mut model);
         model.tabs[1].group = Some(group);
         model.tabs[2].group = Some(group);
-        model.tabs[1].status = Some(crate::chrome::TabStatus {
-            subtitle: "working · opencode".to_owned(),
-            ..crate::chrome::TabStatus::default()
-        });
+        assert!(crate::tabs::select(&mut model, 1));
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let frame_w = |rt: &Runtime<Model>| {
@@ -1776,23 +1753,23 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.state.tab_groups[0].collapsed);
-        assert!(rt.find("tab-2").is_none(), "tabs fold into the placeholder");
+        assert!(rt.find("tab-2").is_none(), "the unselected tab folds away");
+        assert!(rt.find("tab-1").is_some(), "the selected tab stays");
         let narrow = frame_w(&rt);
         assert!(
-            narrow < wide && (narrow - COLLAPSED_TAB_W).abs() < 1.0,
-            "the group takes a compact placeholder's room: {narrow} vs {wide}"
+            narrow < wide,
+            "the group takes less room: {narrow} vs {wide}"
         );
-        assert!(rt.find("tab-group-collapsed-dev").is_some());
-        assert!(rt.find("tab-group-line-dev-0").is_some());
-        let (x, y) = rt.find("tab-group-collapsed-dev").expect("the placeholder");
+        let (x, y) = rt.find("tab-group-dev").expect("the label");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(!rt.state.tab_groups[0].collapsed, "the placeholder expands");
+        assert!(!rt.state.tab_groups[0].collapsed, "the label expands");
+        assert!(rt.find("tab-2").is_some(), "the fold returns");
     }
 
     #[test]
-    fn a_collapsed_group_lists_three_titles_and_an_ellipsis() {
+    fn a_collapsed_group_shows_the_count_and_hides_the_other_titles() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
@@ -1812,13 +1789,17 @@ mod tests {
             });
             tab.group = Some(group);
         }
+        assert!(crate::tabs::select(&mut model, 3));
         let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        for row in 0..3 {
-            assert!(rt.find(&format!("tab-group-line-dev-{row}")).is_some());
+        assert!(rt.find("tab-3").is_some(), "the selected tab shows");
+        for index in [1, 2, 4] {
+            assert!(
+                rt.find(&format!("tab-{index}")).is_none(),
+                "tab {index} folds away"
+            );
         }
-        assert!(rt.find("tab-group-more-dev").is_some());
-        assert!(rt.find("tab-group-count-dev").is_none());
+        assert!(rt.find("tab-group-dev").is_some(), "the label stays");
     }
 
     #[test]
