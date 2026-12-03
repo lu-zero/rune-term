@@ -41,6 +41,10 @@ fn main() {
     let index = arg("--index")
         .and_then(|value| value.parse().ok())
         .unwrap_or(usize::MAX);
+    let leaf = arg("--leaf")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let tree = arg("--tree").unwrap_or_default();
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
     let (scrollback, offset) = read_grid();
@@ -54,6 +58,8 @@ fn main() {
         mode,
         active,
         index,
+        leaf,
+        &tree,
         &scrollback,
         offset,
     ) {
@@ -112,6 +118,8 @@ fn serve(
     mode: u32,
     active: bool,
     index: usize,
+    leaf: u32,
+    tree: &str,
     scrollback: &[u8],
     offset: usize,
 ) -> std::io::Result<()> {
@@ -174,6 +182,8 @@ fn serve(
                     mode,
                     active,
                     index,
+                    leaf,
+                    tree,
                     scrollback,
                     offset,
                 );
@@ -200,6 +210,8 @@ fn serve_connection(
     mode: u32,
     active: bool,
     index: usize,
+    leaf: u32,
+    tree: &str,
     scrollback: &[u8],
     offset: usize,
 ) {
@@ -212,7 +224,7 @@ fn serve_connection(
     let _ = stream.write_all(scrollback);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\noffset={offset}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\noffset={offset}\nleaf={leaf}\ntree={tree}\n",
             profile.clone().unwrap_or_default(),
             u8::from(active)
         )

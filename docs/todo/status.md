@@ -283,7 +283,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       over ssh and reaches control mode over QUIC after. A link that drops
       retries on its own, waiting 1 s and doubling to 32 s, and starts at most
       one new agent until one answers. Tried against an aarch64 Linux host:
-      ticket in 0.3 s, a command's round trip 4 ms. Deployment:
+      ticket in 0.3 s, a command's round trip 4 ms. The keeper handover
+      carries each tab's split shape: a restart rebuilds the tab's tree and
+      only the keepers that died drop to their own tab. Deployment:
       [`../agent.md`](../agent.md), `just agent-install`. Design:
       [`agent.md`](./agent.md).
 

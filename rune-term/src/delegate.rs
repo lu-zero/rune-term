@@ -100,6 +100,10 @@ pub struct Shared {
     active_surface: Mutex<Option<SurfaceId>>,
     #[cfg(feature = "pty")]
     tab_index: Mutex<HashMap<SurfaceId, usize>>,
+    /// Where a surface sits in its tab's split tree at handover: the leaf's
+    /// id and the tab's shape, so a restart can rebuild the split.
+    #[cfg(feature = "pty")]
+    tab_shape: Mutex<HashMap<SurfaceId, (u32, String)>>,
     #[cfg(feature = "pty")]
     sessions: Mutex<Vec<crate::session_state::SavedSession>>,
     window_size: Mutex<Option<(f32, f32)>>,
@@ -208,6 +212,8 @@ impl Shared {
             active_surface: Mutex::new(None),
             #[cfg(feature = "pty")]
             tab_index: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            tab_shape: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             sessions: Mutex::new(Vec::new()),
             window_size: Mutex::new(None),
@@ -345,6 +351,24 @@ impl Shared {
             .get(&surface)
             .copied()
             .unwrap_or(usize::MAX)
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn note_tab_shape(&self, surface: SurfaceId, leaf: u32, tree: String) {
+        self.tab_shape
+            .lock()
+            .expect("tab shape")
+            .insert(surface, (leaf, tree));
+    }
+
+    /// The surface's leaf id and tab shape at the last frame.
+    #[cfg(feature = "pty")]
+    pub(crate) fn tab_shape(&self, surface: SurfaceId) -> Option<(u32, String)> {
+        self.tab_shape
+            .lock()
+            .expect("tab shape")
+            .get(&surface)
+            .cloned()
     }
 
     pub(crate) fn is_mux(&self, surface: SurfaceId) -> bool {
@@ -770,6 +794,7 @@ pub(crate) fn handover_all() {
             continue;
         };
         let (title, subtitle) = shared.tab_text(id);
+        let (leaf, tree) = shared.tab_shape(id).unwrap_or_default();
         crate::handover::hand_over_fd(
             master,
             shell,
@@ -779,6 +804,8 @@ pub(crate) fn handover_all() {
             shared.mode_of(id),
             active == Some(id),
             shared.tab_index(id),
+            leaf,
+            &tree,
             grid.as_bytes(),
             offset,
             &dir,
@@ -882,6 +909,15 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             if let Some(surface) = crate::tabs::surface_of(tab) {
                 model.shared.note_tab_index(surface, index);
             }
+            crate::tabs::walk(&tab.root, &mut |leaf| {
+                if leaf.surface != 0 {
+                    model.shared.note_tab_shape(
+                        leaf.surface,
+                        leaf.id.0,
+                        crate::handover::encode_shape(&tab.root),
+                    );
+                }
+            });
         }
         model.shared.note_sessions(crate::mux::snapshot(model));
         for surface in surfaces {
