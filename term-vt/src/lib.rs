@@ -868,6 +868,15 @@ impl Surface {
             .map_err(|err| std::io::Error::other(err.to_string()))?;
             let channel = machine.channel();
             *pty_writer.lock().unwrap() = Some(channel.clone());
+            // Answer queries the parser can answer itself straight onto
+            // the PTY's channel, from the parse thread: a program that
+            // queries DA and exits before reading must not leave the
+            // reply in the queue for the shell to echo.
+            terminal.set_reply_sink(Some(rio_vt::crosswords::ReplySink(Box::new(
+                move |text| {
+                    let _ = channel.send(Msg::Reply(text.into_bytes().into()));
+                },
+            ))));
             let io_thread = machine.spawn();
 
             Ok(Surface {
