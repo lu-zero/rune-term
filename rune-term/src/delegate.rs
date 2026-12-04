@@ -1173,15 +1173,24 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
         }
         Action::CommandFinished { .. } => false,
         Action::ProgramResume(record) => {
-            if record.clear {
-                model.pane_resume.remove(&id) != None
-            } else {
-                let changed = model.pane_resume.get(&id) != Some(&record);
-                if changed {
-                    model.pane_resume.insert(id, record);
-                }
-                changed
+            let replaced = model
+                .pane_resume
+                .get(&id)
+                .is_some_and(|old| !old.clear && old.pid != record.pid);
+            if record.clear || replaced {
+                // The program that owned the status record is gone: a
+                // user-initiated exit clears it, and a record from another
+                // pid means that program replaced it.
+                model.pane_resume.remove(&id);
+                model.pane_status.remove(&id);
+                crate::tabs::set_status(model, id, None);
+                return true;
             }
+            let changed = model.pane_resume.get(&id) != Some(&record);
+            if changed {
+                model.pane_resume.insert(id, record);
+            }
+            changed
         }
     }
 }
@@ -1294,6 +1303,17 @@ mod tests {
         );
         assert_eq!(record.cwd.as_deref(), Some("/tmp"));
 
+        // A status report from the same program, then its exit: the
+        // `clear=1` record drops both the resume record and the status.
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7501;state=idle:app=vibe\x07");
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        assert!(model.pane_status.contains_key(&surface));
+
         model
             .terminal
             .primary_mut()
@@ -1302,6 +1322,10 @@ mod tests {
             .inject_output(b"\x1b]7577;clear=1\x07");
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
         assert!(model.pane_resume.get(&surface).is_none());
+        assert!(
+            model.pane_status.get(&surface).is_none(),
+            "the exiting program's status is dropped too"
+        );
     }
 
     #[test]
