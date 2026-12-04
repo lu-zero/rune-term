@@ -298,8 +298,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
       action. The strip shows a subtitle, activity dot and detail tooltip from
-      the tab's status. OSC 7501 reports already feed it (OpenCode writes
-      those), with a prompt dropping working/blocked status and a reset
+      the tab's status. OSC 7501 reports already feed it (OpenCode and Vibe
+      write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
+      dropping working/blocked status and a reset
       clearing all of it. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
@@ -316,6 +317,21 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       selects its originating tab and pane and dismisses it. A
       `notification_handling` policy and system-notification clicks are not
       built.
+- [x] **27. Program resume, OSC 7577.** When a spawned pane's environment
+      carries `OSC7577_TOKEN` (random, per pane), Vibe reports the command
+      that reopens its session and updates it on session, flag or
+      working-directory changes; a user-initiated exit sends `clear=1`,
+      while SIGTERM, SIGHUP and losing the tty keep the record. rio-vt
+      parses the 7501 pair dialect (`:`-separated `key=value`, base64
+      `argv` and `cwd`, the program's own `mac` tag) and emits
+      `ProgramResume`; term-vt forwards it as an action and the app keeps
+      the latest record per pane, dropping it on `clear=1`. Running the
+      recorded command is not wired: the only pane-restore path, keeper
+      adoption, keeps the shell — and the program inside it — alive, so
+      there is nothing to resume there; restoring panes after a machine
+      restart would be the trigger and is not built. An adopted pane's
+      running shell cannot have a token injected, so a Vibe started there
+      after the restart reports nothing until a fresh pane.
 
 ## Outside this repository
 

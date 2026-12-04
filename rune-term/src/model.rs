@@ -40,6 +40,9 @@ pub struct Model {
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
     /// The last status each pane reported, keyed by surface.
     pub(crate) pane_status: HashMap<term_vt::SurfaceId, crate::chrome::TabStatus>,
+    /// The latest OSC 7577 program resume record each pane reported,
+    /// keyed by surface; a `clear=1` report removes the entry.
+    pub(crate) pane_resume: HashMap<term_vt::SurfaceId, term_vt::ProgramResume>,
     /// The titlebar height the window was last set to.
     pub(crate) titlebar_h: f32,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
@@ -119,6 +122,7 @@ pub fn init() -> Model {
         pending_paste: None,
         notifications: HashMap::new(),
         pane_status: HashMap::new(),
+        pane_resume: HashMap::new(),
         titlebar_h: crate::chrome::TITLEBAR_H,
         strip_drag: None,
         strip_dropped: false,

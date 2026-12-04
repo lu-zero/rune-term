@@ -678,6 +678,17 @@ pub(crate) fn open_desc(
     desc
 }
 
+/// The OSC 7577 token a spawned pane offers: vibe scrubs it from the
+/// program's own environment and tags its resume records with it.
+fn resume_token() -> String {
+    let mut bytes = [0u8; 16];
+    if let Some(file) = std::fs::File::open("/dev/urandom").ok() {
+        let mut file = file;
+        let _ = std::io::Read::read_exact(&mut file, &mut bytes);
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn expand_tilde(path: &str) -> String {
     let rest = match path.strip_prefix('~') {
         Some("") => None,
@@ -713,6 +724,10 @@ pub(crate) fn open_host(
     #[cfg(feature = "pty")]
     {
         let mut extra = Vec::new();
+        extra.push((
+            "OSC7577_TOKEN".to_owned(),
+            crate::delegate::resume_token(),
+        ));
         if model
             .config
             .profile(&profile)
@@ -1125,6 +1140,17 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             changed
         }
         Action::CommandFinished { .. } => false,
+        Action::ProgramResume(record) => {
+            if record.clear {
+                model.pane_resume.remove(&id) != None
+            } else {
+                let changed = model.pane_resume.get(&id) != Some(&record);
+                if changed {
+                    model.pane_resume.insert(id, record);
+                }
+                changed
+            }
+        }
     }
 }
 
@@ -1211,6 +1237,39 @@ mod tests {
             *CLIPBOARD_WRITE.lock().expect("clipboard write"),
             Some((ClipboardType::Clipboard, "hello".to_owned()))
         );
+    }
+
+    #[test]
+    fn osc7577_keeps_and_clears_the_pane_resume_record() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+
+        // argv `vibe --resume s1` and cwd `/tmp`, both base64.
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(
+                b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
+            );
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        let record = model.pane_resume.get(&surface).expect("the record");
+        assert_eq!(
+            record.argv,
+            vec!["vibe".to_owned(), "--resume".to_owned(), "s1".to_owned()]
+        );
+        assert_eq!(record.cwd.as_deref(), Some("/tmp"));
+
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7577;clear=1\x07");
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        assert!(model.pane_resume.get(&surface).is_none());
     }
 
     #[test]

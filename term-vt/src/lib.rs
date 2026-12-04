@@ -23,7 +23,9 @@ pub use rio_vt::crosswords::grid::row::Row;
 pub use rio_vt::crosswords::pos::Column;
 pub use rio_vt::crosswords::square::{Extras, Square};
 pub use rio_vt::crosswords::style::{Style, StyleFlags};
-pub use rio_vt::event::{BlockedKind, ProgramState, ProgramStatus, ProgramStatusEvent};
+pub use rio_vt::event::{
+    BlockedKind, ProgramResume, ProgramState, ProgramStatus, ProgramStatusEvent,
+};
 pub use rio_vt::grapheme_lut::cluster_width;
 pub use rio_vt::selection::SelectionRange;
 pub use term_input::{
@@ -165,6 +167,9 @@ pub enum Action {
     /// (new prompt, full reset) after which the embedder must drop
     /// records. Records themselves live in the embedder.
     ProgramStatus(ProgramStatusEvent),
+    /// OSC 7577 program resume: the command to reopen this program's
+    /// session in a fresh pane, or `clear` to drop the embedder's record.
+    ProgramResume(ProgramResume),
     /// A shell command finished (OSC 133 `D` after a `C`). `exit_status`
     /// is `None` when the shell sent none; `duration` runs from the
     /// start of the command's output.
@@ -404,6 +409,10 @@ impl Listener {
             RioEvent::ProgramStatus(event) => {
                 self.delegate
                     .action(self.surface_id, Action::ProgramStatus(event));
+            }
+            RioEvent::ProgramResume(record) => {
+                self.delegate
+                    .action(self.surface_id, Action::ProgramResume(record));
             }
             RioEvent::UpdateGraphics { queues, .. } => {
                 render_state::apply_graphics_updates(&self.inline_images, queues);
