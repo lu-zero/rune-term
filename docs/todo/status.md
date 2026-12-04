@@ -325,13 +325,17 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       parses the 7501 pair dialect (`:`-separated `key=value`, base64
       `argv` and `cwd`, the program's own `mac` tag) and emits
       `ProgramResume`; term-vt forwards it as an action and the app keeps
-      the latest record per pane, dropping it on `clear=1`. Running the
-      recorded command is not wired: the only pane-restore path, keeper
-      adoption, keeps the shell — and the program inside it — alive, so
-      there is nothing to resume there; restoring panes after a machine
-      restart would be the trigger and is not built. An adopted pane's
-      running shell cannot have a token injected, so a Vibe started there
-      after the restart reports nothing until a fresh pane.
+      the latest record per pane, dropping it on `clear=1`. The Session
+      menu's Vibe submenu lists the logged sessions (their `meta.json`,
+      newest 15, skipping ones this window already runs) and opens each
+      as `vibe --resume <id>` in a tab whose pane is vibe itself. Running
+      a record automatically — the restore path a machine restart wants —
+      is not wired: keeper adoption keeps the program alive, so there is
+      nothing to resume there, and without a verified mac the recorded
+      command is offered, not run. An adopted pane's running shell cannot
+      have a token injected, so a Vibe started there after the restart
+      reports nothing until a fresh pane. Vibe could serve both ends
+      better with a listing subcommand; asked upstream.
 
 ## Outside this repository
 

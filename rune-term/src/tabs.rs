@@ -35,9 +35,42 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         return true;
     }
     let inherited = inherited_cwd(model);
+    open_local(model, &profile, None, &[], inherited.as_deref());
+    true
+}
+
+/// A new tab whose pane runs `program` with `args`, with the profile's
+/// settings, selected: a vibe session tab does this. Local backends only.
+pub fn open_program(
+    model: &mut Model,
+    profile: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> SurfaceId {
+    let profile = if model.config.profile(profile).is_some() {
+        profile.to_owned()
+    } else {
+        model.config.default_profile_name().to_owned()
+    };
+    apply_profile_for_new_tab(model, &profile);
+    let cwd = match cwd {
+        Some(cwd) => Some(cwd.to_owned()),
+        None => inherited_cwd(model),
+    };
+    open_local(model, &profile, Some(program), args, cwd.as_deref())
+}
+
+fn open_local(
+    model: &mut Model,
+    profile: &str,
+    program: Option<&str>,
+    args: &[String],
+    inherited: Option<&str>,
+) -> SurfaceId {
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
-    let tab_profile = profile.clone();
+    let tab_profile = profile.to_owned();
     model.tabs.push(Tab {
         title: "rune-term".to_string(),
         profile: tab_profile,
@@ -56,12 +89,17 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         mru: None,
     });
     model.active = model.tabs.len() - 1;
-    let surface = delegate::open_host(model, mark, 0, 0, Some(&profile), inherited.as_deref());
+    let surface = match program {
+        None => delegate::open_host(model, mark, 0, 0, Some(profile), inherited),
+        Some(program) => {
+            delegate::open_program(model, mark, 0, 0, profile, program, args, inherited)
+        }
+    };
     if let Some(leaf) = find_leaf_mut(&mut model.tabs[model.active].root, id) {
         leaf.surface = surface;
     }
     model.terminal.show(surface);
-    true
+    surface
 }
 
 /// A tab whose pane is a shell a keeper holds: no shell is spawned.

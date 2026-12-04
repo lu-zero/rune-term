@@ -39,6 +39,7 @@ mod split;
 pub use rune_term_core::surfaces;
 mod tabs;
 pub mod theme;
+mod vibe;
 
 pub use app::{app, run, run_with_rune_args};
 pub use chrome::{slot, tab};

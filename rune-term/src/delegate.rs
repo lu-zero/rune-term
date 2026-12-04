@@ -723,29 +723,60 @@ pub(crate) fn open_host(
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
     #[cfg(feature = "pty")]
-    {
-        let mut extra = Vec::new();
-        extra.push((
-            "OSC7577_TOKEN".to_owned(),
-            crate::delegate::resume_token(),
-        ));
-        if model
-            .config
-            .profile(&profile)
-            .is_some_and(|profile| profile.browse)
-        {
-            extra.push((
-                "BROWSER".to_owned(),
-                crate::settings::BROWSER_HELPER.to_owned(),
-            ));
-        }
-        let link =
-            crate::link::PtyLink::spawn_with_env(surface, &desc, Arc::clone(&model.shared), extra)
-                .expect("spawn shell");
-        model.shared.insert_link(id, link);
-        model.shared.note_profile(id, profile);
-    }
+    spawn_link(model, surface, id, &desc, &profile);
     id
+}
+
+/// A local tab whose pane runs `program` directly, with the profile's
+/// settings and directory: a vibe session tab does this.
+pub(crate) fn open_program(
+    model: &mut Model,
+    mark: u32,
+    cols: u16,
+    rows: u16,
+    profile: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> SurfaceId {
+    let mut desc = open_desc(model, profile, cols, rows, cwd);
+    desc.shell = Some(program.to_owned());
+    desc.args = args.to_vec();
+    let surface = open_bare(model, mark, cols, rows, &desc);
+    let id = surface.id();
+    #[cfg(feature = "pty")]
+    spawn_link(model, surface, id, &desc, profile);
+    id
+}
+
+#[cfg(feature = "pty")]
+fn spawn_link(
+    model: &mut Model,
+    surface: Arc<term_vt::Surface>,
+    id: SurfaceId,
+    desc: &SurfaceDesc,
+    profile: &str,
+) {
+    let mut extra = Vec::new();
+    extra.push((
+        "OSC7577_TOKEN".to_owned(),
+        crate::delegate::resume_token(),
+    ));
+    if model
+        .config
+        .profile(profile)
+        .is_some_and(|profile| profile.browse)
+    {
+        extra.push((
+            "BROWSER".to_owned(),
+            crate::settings::BROWSER_HELPER.to_owned(),
+        ));
+    }
+    let link =
+        crate::link::PtyLink::spawn_with_env(surface, desc, Arc::clone(&model.shared), extra)
+            .expect("spawn shell");
+    model.shared.insert_link(id, link);
+    model.shared.note_profile(id, profile.to_owned());
 }
 
 /// One surface that belongs to a keeper-held shell: no spawn; the link takes

@@ -1605,7 +1605,32 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
             sections.push(section);
         }
     }
+    sections.push(vibe_section(model));
     sections
+}
+
+/// The vibe submenu: a fresh session, and the logged ones to reopen. The
+/// listing caches, so `live` makes no difference to it.
+fn vibe_section(model: &Model) -> MenuTree {
+    let open = crate::vibe::open_here(model);
+    let sessions = crate::vibe::listing();
+    let mut items = vec![MenuTree::Item {
+        id: "vibe-new".to_owned(),
+        label: "New Session".to_owned(),
+        enabled: true,
+    }, MenuTree::Separator];
+    items.extend(sessions.iter().filter(|session| !open.contains(&session.id)).map(
+        |session| MenuTree::Item {
+            id: format!("vibe-resume:{}", session.id),
+            label: crate::vibe::label(session),
+            enabled: true,
+        },
+    ));
+    MenuTree::Submenu {
+        label: "Vibe".to_owned(),
+        enabled: true,
+        items,
+    }
 }
 
 /// The sections for the menu bar's Session menu, from the listings already in.
@@ -1822,6 +1847,14 @@ fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
 
 /// A menu id from [`program_menu`]. True when it was one.
 pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
+    if id == "vibe-new" {
+        crate::vibe::open(model, &[], None);
+        return true;
+    }
+    if let Some(session) = id.strip_prefix("vibe-resume:") {
+        open_vibe_session(model, session);
+        return true;
+    }
     let Some((program, action)) = id.split_once('-') else {
         return false;
     };
@@ -1845,6 +1878,15 @@ enum Action<'a> {
     Named,
     Host,
     Attach(&'a str),
+}
+
+/// Reopen a logged vibe session in a fresh tab: `vibe --resume <id>` in
+/// the directory the session ran in, found again from the listing.
+fn open_vibe_session(model: &mut Model, id: &str) {
+    let Some(session) = crate::vibe::listing().into_iter().find(|s| s.id == id) else {
+        return;
+    };
+    crate::vibe::open(model, &["--resume".to_owned(), id.to_owned()], session.cwd.as_deref());
 }
 
 /// `new`, `named`, `host`, or `attach:SESSION`. After the verb, `/SERVER` names a
