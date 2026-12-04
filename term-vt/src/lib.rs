@@ -1084,6 +1084,25 @@ impl Surface {
         self.alt_is_meta.store(enabled, Ordering::Relaxed);
     }
 
+    /// The colors the parser reports for `OSC 10`/`11` queries, so a
+    /// program's query burst is answered on the parse thread, in order,
+    /// without the UI round trip. Colors are `0xRRGGBB`.
+    pub fn set_query_palette(&self, foreground: u32, background: u32) {
+        use rio_vt::config::colors::{ColorRgb, NamedColor};
+        let to_arr = |c: u32| {
+            ColorRgb {
+                r: ((c >> 16) & 0xff) as u8,
+                g: ((c >> 8) & 0xff) as u8,
+                b: (c & 0xff) as u8,
+            }
+            .to_arr()
+        };
+        let mut list = rio_vt::config::colors::term::List::default();
+        list[NamedColor::Foreground] = to_arr(foreground);
+        list[NamedColor::Background] = to_arr(background);
+        self.terminal().lock().set_default_colors(list);
+    }
+
     /// Whether alt prefixes with ESC instead of sending platform text.
     pub fn alt_is_meta(&self) -> bool {
         self.alt_is_meta.load(Ordering::Relaxed)

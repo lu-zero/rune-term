@@ -722,6 +722,8 @@ pub(crate) fn open_host(
     let desc = open_desc(model, &profile, cols, rows, cwd);
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    let palette = model.config.resolve_palette_for(&profile);
+    surface.set_query_palette(palette.fg, palette.bg);
     #[cfg(feature = "pty")]
     spawn_link(model, surface, id, &desc, &profile);
     id
@@ -744,6 +746,8 @@ pub(crate) fn open_program(
     desc.args = args.to_vec();
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    let palette = model.config.resolve_palette_for(profile);
+    surface.set_query_palette(palette.fg, palette.bg);
     #[cfg(feature = "pty")]
     spawn_link(model, surface, id, &desc, profile);
     id
