@@ -4,6 +4,7 @@
 #[cfg(feature = "pty")]
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -679,14 +680,14 @@ pub(crate) fn open_desc(
 }
 
 /// The OSC 7577 token a spawned pane offers: vibe scrubs it from the
-/// program's own environment and tags its resume records with it.
+/// program's own environment and tags its resume records with it. Only
+/// ever needs to differ from every other pane's, so it hashes the
+/// process id with a per-pane counter.
 fn resume_token() -> String {
-    let mut bytes = [0u8; 16];
-    if let Some(file) = std::fs::File::open("/dev/urandom").ok() {
-        let mut file = file;
-        let _ = std::io::Read::read_exact(&mut file, &mut bytes);
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 fn expand_tilde(path: &str) -> String {
