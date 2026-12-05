@@ -46,8 +46,23 @@ pub enum Update {
     Windows(Vec<Window>),
     /// The session became current or was renamed.
     Session(String),
+    /// A global option's value, from the `show-options` sent on attach.
+    /// `None` when the server did not know the option.
+    Option { name: String, value: Option<String> },
     /// The control link ended, with a reason when tmux sent one.
     Exit(Option<String>),
+}
+
+/// The global options the attach depends on, asked once per link. Each
+/// `show-options -g` reply names itself (`allow-passthrough on`).
+pub const SHOW_OPTIONS: &[&str] = &["allow-passthrough", "focus-events", "set-clipboard"];
+
+/// The `show-options` commands asking for [`SHOW_OPTIONS`].
+fn show_options() -> String {
+    SHOW_OPTIONS
+        .iter()
+        .map(|name| format!("show-options -g {name}\n"))
+        .collect()
 }
 
 /// Turns control-mode events into updates and commands to write back.
@@ -60,6 +75,9 @@ pub struct Client {
     /// The pane the next reply is a capture of, and its cursor.
     capture: Option<(u32, u16, u16)>,
     commands: String,
+    /// Options asked for and not answered yet, in command order; a failed
+    /// reply names nothing, so it is matched by position.
+    pending_options: std::collections::VecDeque<&'static str>,
 }
 
 impl Client {
@@ -77,6 +95,13 @@ impl Client {
         std::mem::take(&mut self.commands)
     }
 
+    /// Ask the server for the options the attach depends on. Call once, when
+    /// the link starts; the replies arrive as [`Update::Option`].
+    pub fn request_options(&mut self) {
+        self.pending_options.extend(SHOW_OPTIONS.iter().copied());
+        self.commands.push_str(&show_options());
+    }
+
     fn event(&mut self, event: Event, updates: &mut Vec<Update>) {
         match event {
             Event::Reply { client: false, .. } => {}
@@ -90,9 +115,28 @@ impl Client {
                     }
                     return;
                 }
+                if !ok {
+                    // A failed reply names nothing; match the pending ask by
+                    // position.
+                    if let Some(name) = self.pending_options.pop_front() {
+                        updates.push(Update::Option {
+                            name: name.to_owned(),
+                            value: None,
+                        });
+                    }
+                    return;
+                }
                 let Some(first) = lines.first() else {
                     return;
                 };
+                if let Some((name, value)) = parse_option(first) {
+                    self.pending_options.pop_front();
+                    updates.push(Update::Option {
+                        name: name.to_owned(),
+                        value: Some(value.to_owned()),
+                    });
+                    return;
+                }
                 if let Some(rest) = first.strip_prefix(CAPTURE.as_bytes()) {
                     self.capture = parse_capture(rest);
                 } else if first.starts_with(WINDOW.as_bytes()) {
@@ -158,6 +202,13 @@ impl Client {
             updates.push(Update::Windows(self.windows.clone()));
         }
     }
+}
+
+/// `allow-passthrough on`, one of the [`SHOW_OPTIONS`] the attach asked for.
+fn parse_option(line: &[u8]) -> Option<(&str, &str)> {
+    let text = std::str::from_utf8(line).ok()?;
+    let (name, value) = text.split_once(' ')?;
+    SHOW_OPTIONS.contains(&name).then_some((name, value))
 }
 
 /// `@0 1 %0 a87d,100x30,0,0,0 vim notes.md` after the marker.
@@ -319,6 +370,29 @@ mod tests {
         assert_eq!(
             passthrough(b"\x1b]0;title\x07"),
             b"\x1bPtmux;\x1b\x1b]0;title\x07\x1b\\"
+        );
+    }
+
+    #[test]
+    fn a_show_options_reply_names_itself() {
+        let mut client = Client::default();
+        client.request_options();
+        assert!(client.take_commands().contains("show-options -g focus-events"));
+        assert_eq!(
+            client.feed(b"%begin 1 274 1\nallow-passthrough on\n%end 1 274 1\n"),
+            vec![Update::Option {
+                name: "allow-passthrough".to_owned(),
+                value: Some("on".to_owned()),
+            }]
+        );
+        // A failed command (an option the server does not know) names
+        // nothing, so it is matched to the pending ask by position.
+        assert_eq!(
+            client.feed(b"%begin 2 275 1\n%error unknown option\n%end 2 275 1\n"),
+            vec![Update::Option {
+                name: "focus-events".to_owned(),
+                value: None,
+            }]
         );
     }
 

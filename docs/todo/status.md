@@ -287,7 +287,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       the pane turned kitty mode on (`EncodeContext::legacy_ctrl`, set in
       `open_pane`): a remote tmux without extended-keys does not pass
       `CSI u` through, so ctrl+c and ctrl+shift+enter never reached the
-      program. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
+      program. On attach the control client also asks the server's global
+      `allow-passthrough`, `focus-events` and `set-clipboard`
+      (`request_options`), and a wrong or unknown one raises a one-time
+      notice on the group naming the option and the fix. Design:
+      [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features
       and/or `rune-term-*` helpers) with progressive adapters: local, rmux
       (local), ssh/tmux (wrapper or native), rmux (web-share client), osewa,

@@ -94,6 +94,8 @@ pub(crate) struct Mux {
     basis: HashMap<u32, Layout>,
     /// The scaled layout sent to each window and not reported back yet.
     sent: HashMap<u32, Layout>,
+    /// Options already reported as wrong on this link.
+    warned: BTreeSet<String>,
 }
 
 impl Drop for Mux {
@@ -248,12 +250,17 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 
 /// Logged, and shown in the window until closed.
 fn notify(model: &mut Model, title: String, detail: String) {
+    notify_group(model, None, title, detail);
+}
+
+/// A notice tied to one tab group, so it shows on that group.
+fn notify_group(model: &mut Model, group: Option<TabGroupId>, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
     model.notices.push(crate::chrome::Notice {
         title,
         detail,
         source: None,
-        group: None,
+        group,
     });
 }
 
@@ -577,6 +584,7 @@ fn attach_via(
         resized: None,
         basis: HashMap::new(),
         sent: HashMap::new(),
+        warned: BTreeSet::new(),
     });
     Ok(group)
 }
@@ -705,6 +713,11 @@ fn read(
     group: TabGroupId,
 ) -> Result<Option<String>, Option<String>> {
     let mut client = tmux::Client::default();
+    client.request_options();
+    let commands = client.take_commands();
+    if !commands.is_empty() {
+        let _ = input.send(commands.into_bytes());
+    }
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match stdout.read(&mut buf) {
@@ -816,6 +829,10 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
             follow(model, index, windows, tx);
             true
         }
+        Update::Option { name, value } => {
+            check_option(model, index, &name, value.as_deref());
+            false
+        }
         Update::Exit(reason) => {
             if let Some(reason) = reason {
                 let title = model.muxes[index].target.program.name().to_owned();
@@ -825,6 +842,48 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
             true
         }
     }
+}
+
+/// Report a server option this attach depends on once per link, as a notice.
+/// `value` is None when the server did not know the option at all.
+fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>) {
+    let mux = &mut model.muxes[index];
+    if !mux.warned.insert(name.to_owned()) {
+        return;
+    }
+    let program = mux.target.program.name();
+    let detail = match (name, value) {
+        ("allow-passthrough", Some("on")) | ("focus-events", Some("on")) => return,
+        ("set-clipboard", v) if v != Some("off") => return,
+        (name, None) => format!(
+            "{program} did not answer for `{name}`; it may be too old. \
+             Pane escape sequences may not reach rune-term."
+        ),
+        ("allow-passthrough", _) => {
+            "allow-passthrough is not on: OSC sequences from panes (program \
+             status, resume records) do not reach rune-term. \
+             `set-option -g allow-passthrough on`"
+                .to_owned()
+        }
+        ("focus-events", _) => {
+            "focus-events is not on: panes do not see focus in/out, so a \
+             program does not re-send its title when its tab is selected. \
+             `set-option -g focus-events on`"
+                .to_owned()
+        }
+        ("set-clipboard", _) => {
+            "set-clipboard is off: OSC 52 clipboard writes from panes do not \
+             reach the system clipboard. `set-option -g set-clipboard on`"
+                .to_owned()
+        }
+        _ => return,
+    };
+    notify_group(
+        model,
+        Some(model.muxes[index].group),
+        format!("{program} option `{name}`"),
+        detail,
+    );
 }
 
 /// A window's layout is the basis scaled to its size, the multiplexer's even
@@ -2086,6 +2145,7 @@ mod tests {
             resized: None,
             basis: HashMap::new(),
             sent: HashMap::new(),
+        warned: BTreeSet::new(),
         });
         (group, rx)
     }
@@ -2238,6 +2298,29 @@ mod tests {
         // Once reported, it is the focused report's job again.
         report_restored(&mut model);
         assert!(drain(&rx).is_empty());
+    }
+
+    /// A server option the attach depends on is reported once per link when
+    /// it is wrong, and not at all when it is right.
+    #[test]
+    fn a_wrong_server_option_is_reported_once() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let option = |name: &str, value: &str| Update::Option {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+        };
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("allow-passthrough", "on"));
+        let notes: Vec<_> = model
+            .notices
+            .iter()
+            .filter(|notice| notice.group == Some(group))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].detail.contains("focus-events"), "{}", notes[0].detail);
     }
 
     /// A capture reply redraws the pane it names, as a shown hidden window
