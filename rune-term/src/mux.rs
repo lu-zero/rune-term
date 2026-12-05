@@ -1609,23 +1609,42 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     sections
 }
 
-/// The vibe submenu: a fresh session, and the logged ones to reopen. The
-/// listing caches, so `live` makes no difference to it.
+/// The vibe submenu: a fresh session, then the logged ones grouped by
+/// the folder they ran in, the current folder's group first.
 fn vibe_section(model: &Model) -> MenuTree {
     let open = crate::vibe::open_here(model);
-    let sessions = crate::vibe::listing();
-    let mut items = vec![MenuTree::Item {
-        id: "vibe-new".to_owned(),
-        label: "New Session".to_owned(),
-        enabled: true,
-    }, MenuTree::Separator];
-    items.extend(sessions.iter().filter(|session| !open.contains(&session.id)).map(
-        |session| MenuTree::Item {
-            id: format!("vibe-resume:{}", session.id),
-            label: crate::vibe::label(session),
+    let current = model
+        .tabs
+        .get(model.active)
+        .and_then(|tab| crate::tabs::cwd(model, tab));
+    let groups = crate::vibe::grouped(current.as_deref());
+    let mut items = vec![
+        MenuTree::Item {
+            id: "vibe-new".to_owned(),
+            label: "New Session".to_owned(),
             enabled: true,
         },
-    ));
+        MenuTree::Separator,
+    ];
+    for (cwd, sessions) in groups {
+        let entries: Vec<MenuTree> = sessions
+            .iter()
+            .filter(|session| !open.contains(&session.id))
+            .map(|session| MenuTree::Item {
+                id: format!("vibe-resume:{}", session.id),
+                label: crate::vibe::label(session),
+                enabled: true,
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        items.push(MenuTree::Submenu {
+            label: cwd.unwrap_or_else(|| "unknown folder".to_owned()),
+            enabled: true,
+            items: entries,
+        });
+    }
     MenuTree::Submenu {
         label: "Vibe".to_owned(),
         enabled: true,

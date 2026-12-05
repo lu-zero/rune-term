@@ -12,7 +12,7 @@ use crate::model::Model;
 
 /// How many sessions the menu lists, newest first. The scan reads only
 /// the metas of the kept directories.
-const LISTED: usize = 15;
+const LISTED: usize = 20;
 
 /// How long the scan's answer stands before the menus ask again. A scan
 /// reads a bounded set of files, but every rebuild would still repeat it.
@@ -82,6 +82,34 @@ pub(crate) fn invalidate() {
     *LISTING.lock().expect("vibe listing") = None;
 }
 
+/// The listing grouped by working directory: the group holding `current`
+/// first, the rest in order of their newest session. Within a group the
+/// sessions stay newest-first.
+pub(crate) fn grouped(current: Option<&str>) -> Vec<(Option<String>, Vec<Session>)> {
+    grouped_from(listing(), current)
+}
+
+fn grouped_from(
+    sessions: Vec<Session>,
+    current: Option<&str>,
+) -> Vec<(Option<String>, Vec<Session>)> {
+    let mut groups: Vec<(Option<String>, Vec<Session>)> = Vec::new();
+    for session in sessions {
+        let cwd = session.cwd.clone();
+        match groups.iter_mut().find(|(key, _)| *key == cwd) {
+            Some((_, items)) => items.push(session),
+            None => groups.push((cwd, vec![session])),
+        }
+    }
+    if let Some(current) = current {
+        if let Some(at) = groups.iter().position(|(key, _)| key.as_deref() == Some(current)) {
+            let group = groups.remove(at);
+            groups.insert(0, group);
+        }
+    }
+    groups
+}
+
 /// The newest `limit` logged sessions under `dir`, newest first.
 fn scan(dir: &Path, limit: usize) -> Vec<Session> {
     let mut dirs: Vec<PathBuf> = match fs::read_dir(dir) {
@@ -111,29 +139,22 @@ fn scan(dir: &Path, limit: usize) -> Vec<Session> {
         .collect()
 }
 
-/// The menu's label for a session: its title, else its branch, over
-/// where it ran and when it ended.
+/// The menu's label for a session: its title, else its branch, over when
+/// it ended. The folder is the submenu's label already.
 pub(crate) fn label(session: &Session) -> String {
     let head = session
         .title
         .clone()
         .or_else(|| session.branch.clone())
         .unwrap_or_else(|| "untitled".to_owned());
-    let place = session
-        .cwd
-        .as_deref()
-        .and_then(|cwd| Path::new(cwd).file_name())
-        .map(|name| name.to_string_lossy().into_owned());
     let ended = session
         .ended
         .as_deref()
         .and_then(|ended| ended.get(5..10))
         .map(|month_day| month_day.replace('-', "/"));
-    match (place, ended) {
-        (Some(place), Some(ended)) => format!("{head} · {place} · {ended}"),
-        (Some(place), None) => format!("{head} · {place}"),
-        (None, Some(ended)) => format!("{head} · {ended}"),
-        (None, None) => head,
+    match ended {
+        Some(ended) => format!("{head} · {ended}"),
+        None => head,
     }
 }
 
@@ -222,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn the_label_names_the_title_place_and_day() {
+    fn the_label_names_the_title_and_day() {
         let session = Session {
             id: "id".to_owned(),
             title: Some("fix the dot".to_owned()),
@@ -230,6 +251,22 @@ mod tests {
             branch: Some("master".to_owned()),
             ended: Some("2026-08-14T17:48:23+00:00".to_owned()),
         };
-        assert_eq!(label(&session), "fix the dot · rune-term · 08/14");
+        assert_eq!(label(&session), "fix the dot · 08/14");
+    }
+
+    #[test]
+    fn grouping_puts_the_current_folder_first() {
+        let dir = std::env::temp_dir().join(format!("rune-term-vibe-grouped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("the sessions dir");
+        write_session(&dir, "session_20260801_000000_00001", "id-1", "old", "/tmp/other");
+        write_session(&dir, "session_20260802_000000_00002", "id-2", "new", "/tmp/here");
+        write_session(&dir, "session_20260803_000000_00003", "id-3", "newer", "/tmp/here");
+        let groups = grouped_from(scan(&dir, LISTED), Some("/tmp/here"));
+        let keys: Vec<Option<&str>> = groups.iter().map(|(k, _)| k.as_deref()).collect();
+        assert_eq!(keys, vec![Some("/tmp/here"), Some("/tmp/other")]);
+        let ids: Vec<&str> = groups[0].1.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["id-3", "id-2"], "newest first inside the group");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
