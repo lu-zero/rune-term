@@ -70,6 +70,7 @@ fn open_local(
 ) -> SurfaceId {
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
+    let group = crate::chrome::wants_grouped(model).then(|| local_group(model, profile));
     let tab_profile = profile.to_owned();
     model.tabs.push(Tab {
         title: "rune-term".to_string(),
@@ -82,7 +83,7 @@ fn open_local(
             rows: 24,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status: None,
@@ -132,6 +133,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
             ..TabStatus::default()
         })
     };
+    let group = crate::chrome::wants_grouped(model).then(|| local_group(model, &profile));
     model.tabs.push(Tab {
         title,
         profile,
@@ -143,7 +145,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
             rows,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status,
@@ -154,11 +156,33 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
     true
 }
 
+/// The group a local tab joins: one per profile, labeled with the
+/// profile's name, never shared with a mux group.
+fn local_group(model: &mut Model, profile: &str) -> TabGroupId {
+    if let Some(id) = model
+        .tab_groups
+        .iter()
+        .find(|group| {
+            group.label == profile && model.muxes.iter().all(|mux| mux.group != group.id)
+        })
+        .map(|group| group.id)
+    {
+        return id;
+    }
+    let id = crate::mux::next_group_id();
+    model.tab_groups.push(crate::chrome::TabGroup {
+        id,
+        label: profile.to_owned(),
+        collapsed: false,
+        lost: false,
+    });
+    id
+}
+
 fn apply_profile_for_new_tab(model: &mut Model, profile: &str) {
     let resolved = model.config.resolve_profile(profile);
     crate::metrics::apply_font(model, &resolved);
-    if resolved.theme != model.palette.name {
-        model.palette = model.config.resolve_palette_for(profile);
+    if resolved.theme != model.palette.name {        model.palette = model.config.resolve_palette_for(profile);
         model.terminal.invalidate_theme();
     }
 }
