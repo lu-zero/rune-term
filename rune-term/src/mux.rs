@@ -1657,6 +1657,7 @@ pub(crate) fn refresh_listings(model: &Model) {
         }
         *refreshed = Some(Instant::now());
     }
+    crate::vibe::invalidate();
     for program in [Program::Tmux, Program::Rmux] {
         remote::listing(&Target::local(program));
     }
