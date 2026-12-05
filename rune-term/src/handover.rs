@@ -608,7 +608,7 @@ pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     const LINE_FEED_NEW_LINE: u32 = 1 << 8;
     const ORIGIN: u32 = 1 << 9;
     const INSERT: u32 = 1 << 10;
-    const FOCUS_IN_OUT: u32 = 1 << 11;
+    pub(crate) const FOCUS_IN_OUT: u32 = 1 << 11;
     const ALT_SCREEN: u32 = 1 << 12;
     const MOUSE_DRAG: u32 = 1 << 13;
     const UTF8_MOUSE: u32 = 1 << 14;

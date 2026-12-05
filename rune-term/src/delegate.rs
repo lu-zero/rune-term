@@ -822,6 +822,12 @@ pub(crate) fn open_adopted(
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
     }
+    // A program that reports focus re-sends its title on a focus cycle;
+    // the adopted pane missed the original one, so nudge it once. Only
+    // when focus events are on: otherwise the bytes would be keystrokes.
+    if ad.mode & crate::handover::FOCUS_IN_OUT != 0 {
+        surface.write(b"\x1b[I\x1b[O");
+    }
     id
 }
 
