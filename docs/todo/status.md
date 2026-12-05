@@ -279,7 +279,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       palette, so a program's query burst is answered on the parse thread
       instead of fencing DA1/OSC 7501 replies behind the UI round trip,
       which through ssh lands after the program exited and the shell echoes
-      it. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
+      it. A restored session's attach client starts at size zero and the
+      per-frame report only covers the focused group, so each unrestored
+      group gets a one-time `refresh-client -C` with its first tab's size
+      (`report_restored`), or its panes stream no redraws until the tab is
+      opened. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features
       and/or `rune-term-*` helpers) with progressive adapters: local, rmux
       (local), ssh/tmux (wrapper or native), rmux (web-share client), osewa,

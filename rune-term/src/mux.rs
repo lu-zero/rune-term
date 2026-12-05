@@ -1564,6 +1564,33 @@ pub(crate) fn report(model: &mut Model) {
     }
 }
 
+/// A restored session's attach client starts at size zero, and tmux streams
+/// no redraws to a zero-size client; the per-frame `report` only covers the
+/// focused group, so a restored one stayed blank until its tab was opened.
+/// Send each group its first tab's size once, here.
+pub(crate) fn report_restored(model: &mut Model) {
+    for index in 0..model.muxes.len() {
+        if model.muxes[index].reported.is_some() {
+            continue;
+        }
+        let group = model.muxes[index].group;
+        let size = model
+            .tabs
+            .iter()
+            .find(|tab| tab.group == Some(group))
+            .and_then(crate::tabs::surface_of)
+            .and_then(|id| model.terminal.get(id))
+            .map(|host| (host.cols, host.rows))
+            .filter(|(cols, rows)| *cols > 0 && *rows > 0);
+        if let Some((cols, rows)) = size {
+            model.muxes[index].reported = Some((cols, rows));
+            let _ = model.muxes[index]
+                .input
+                .send(tmux::refresh_client(cols, rows).into_bytes());
+        }
+    }
+}
+
 /// One entry of a menu, shared by the pane's popup and the menu bar: the
 /// same ids, labels, and greying out, so both act alike.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2190,6 +2217,24 @@ mod tests {
             bytes.windows(9).any(|w| w == b"\x1b]11;rgb:"),
             "{sent}"
         );
+    }
+
+    /// A restored session is not the active tab, so the per-frame report
+    /// never reaches it; it still gets a `refresh-client -C` with its first
+    /// tab's size once, or tmux streams it no redraws until it is opened.
+    #[test]
+    fn a_restored_session_gets_its_size_while_in_the_background() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        model.muxes[0].restored = true;
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        assert_ne!(model.tabs[model.active].group, Some(group));
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert_eq!(model.muxes[0].reported, Some((80, 24)));
+        // Once reported, it is the focused report's job again.
+        report_restored(&mut model);
+        assert!(drain(&rx).is_empty());
     }
 
     /// A capture reply redraws the pane it names, as a shown hidden window
