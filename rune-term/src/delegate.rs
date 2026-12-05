@@ -708,6 +708,13 @@ fn expand_tilde(path: &str) -> String {
 }
 
 /// One surface, one damage flag, one effect mark.
+/// The colors the parser reports for color queries, from the profile's
+/// palette, so a query burst is answered on the parse thread.
+fn set_query_palette(model: &Model, surface: &term_vt::Surface, profile: &str) {
+    let palette = model.config.resolve_palette_for(profile);
+    surface.set_query_palette(palette.fg, palette.bg);
+}
+
 pub(crate) fn open_host(
     model: &mut Model,
     mark: u32,
@@ -722,8 +729,7 @@ pub(crate) fn open_host(
     let desc = open_desc(model, &profile, cols, rows, cwd);
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
-    let palette = model.config.resolve_palette_for(&profile);
-    surface.set_query_palette(palette.fg, palette.bg);
+    set_query_palette(model, &surface, &profile);
     #[cfg(feature = "pty")]
     spawn_link(model, surface, id, &desc, &profile);
     id
@@ -746,8 +752,7 @@ pub(crate) fn open_program(
     desc.args = args.to_vec();
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
-    let palette = model.config.resolve_palette_for(profile);
-    surface.set_query_palette(palette.fg, palette.bg);
+    set_query_palette(model, &surface, profile);
     #[cfg(feature = "pty")]
     spawn_link(model, surface, id, &desc, profile);
     id
@@ -762,10 +767,7 @@ fn spawn_link(
     profile: &str,
 ) {
     let mut extra = Vec::new();
-    extra.push((
-        "OSC7577_TOKEN".to_owned(),
-        crate::delegate::resume_token(),
-    ));
+    extra.push(("OSC7577_TOKEN".to_owned(), resume_token()));
     if model
         .config
         .profile(profile)
@@ -810,6 +812,7 @@ pub(crate) fn open_adopted(
     .expect("adopted link");
     model.shared.insert_link(id, link);
     if let Some(profile) = &ad.profile {
+        set_query_palette(model, &surface, profile);
         model.shared.note_profile(id, profile.clone());
     }
     // Modes before the grid: a program on the alternate screen hands its
@@ -1194,6 +1197,8 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 model.pane_resume.remove(&id);
                 model.pane_status.remove(&id);
                 crate::tabs::set_status(model, id, None);
+                #[cfg(feature = "pty")]
+                model.shared.note_tab_text(id, model);
                 return true;
             }
             let changed = model.pane_resume.get(&id) != Some(&record);
