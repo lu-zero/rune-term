@@ -57,12 +57,20 @@ pub enum Update {
 /// `show-options -g` reply names itself (`allow-passthrough on`).
 pub const SHOW_OPTIONS: &[&str] = &["allow-passthrough", "focus-events", "set-clipboard"];
 
-/// The `show-options` commands asking for [`SHOW_OPTIONS`].
-fn show_options() -> String {
-    SHOW_OPTIONS
+/// Set every option in [`SHOW_OPTIONS`] on, in one command line (tmux
+/// splits control-mode lines on `;`), then ask each back. The ask is what
+/// says whether the server took it.
+fn set_and_show_options() -> String {
+    let mut out: String = SHOW_OPTIONS
         .iter()
-        .map(|name| format!("show-options -g {name}\n"))
-        .collect()
+        .map(|name| format!("set-option -g {name} on"))
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    out.push('\n');
+    for name in SHOW_OPTIONS {
+        out.push_str(&format!("show-options -g {name}\n"));
+    }
+    out
 }
 
 /// Turns control-mode events into updates and commands to write back.
@@ -95,11 +103,12 @@ impl Client {
         std::mem::take(&mut self.commands)
     }
 
-    /// Ask the server for the options the attach depends on. Call once, when
-    /// the link starts; the replies arrive as [`Update::Option`].
+    /// Set the options the attach depends on and ask them back, so a wrong
+    /// value is only reported when the server would not take the fix. Call
+    /// once, when the link starts; the replies arrive as [`Update::Option`].
     pub fn request_options(&mut self) {
         self.pending_options.extend(SHOW_OPTIONS.iter().copied());
-        self.commands.push_str(&show_options());
+        self.commands.push_str(&set_and_show_options());
     }
 
     fn event(&mut self, event: Event, updates: &mut Vec<Update>) {
@@ -377,7 +386,12 @@ mod tests {
     fn a_show_options_reply_names_itself() {
         let mut client = Client::default();
         client.request_options();
-        assert!(client.take_commands().contains("show-options -g focus-events"));
+        let commands = client.take_commands();
+        assert!(
+            commands.contains("set-option -g allow-passthrough on ; set-option -g focus-events on ; set-option -g set-clipboard on"),
+            "{commands}"
+        );
+        assert!(commands.contains("show-options -g focus-events"), "{commands}");
         assert_eq!(
             client.feed(b"%begin 1 274 1\nallow-passthrough on\n%end 1 274 1\n"),
             vec![Update::Option {

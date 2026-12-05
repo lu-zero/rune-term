@@ -551,7 +551,8 @@ fn attach_via(
         Duration::ZERO,
     )?;
     if matches!(target.program, Program::Tmux | Program::Rmux) {
-        let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
+        // allow-passthrough and the other options the attach depends on are
+        // set by the control client itself, ahead of its show-options asks.
         let helper = crate::settings::BROWSER_HELPER;
         let _ = input.send(format!("set-environment -g BROWSER {helper}\n").into_bytes());
         // ssh and an already-running server both miss the COLORTERM a local
@@ -860,20 +861,20 @@ fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>
              Pane escape sequences may not reach rune-term."
         ),
         ("allow-passthrough", _) => {
-            "allow-passthrough is not on: OSC sequences from panes (program \
-             status, resume records) do not reach rune-term. \
-             `set-option -g allow-passthrough on`"
+            "allow-passthrough is still not on after rune-term set it: OSC \
+             sequences from panes (program status, resume records) do not \
+             reach rune-term"
                 .to_owned()
         }
         ("focus-events", _) => {
-            "focus-events is not on: panes do not see focus in/out, so a \
-             program does not re-send its title when its tab is selected. \
-             `set-option -g focus-events on`"
+            "focus-events is still not on after rune-term set it: panes do \
+             not see focus in/out, so a program does not re-send its title \
+             when its tab is selected"
                 .to_owned()
         }
         ("set-clipboard", _) => {
-            "set-clipboard is off: OSC 52 clipboard writes from panes do not \
-             reach the system clipboard. `set-option -g set-clipboard on`"
+            "set-clipboard is still off after rune-term set it: OSC 52 \
+             clipboard writes from panes do not reach the system clipboard"
                 .to_owned()
         }
         _ => return,
