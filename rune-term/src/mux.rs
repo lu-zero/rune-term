@@ -1100,6 +1100,9 @@ fn open_pane(
     // the UI round trip, which through ssh/tmux lands after the program
     // exited and the shell echoes it.
     delegate::set_query_palette(model, &surface, &profile);
+    // The pane's input crosses the multiplexer, whose remote end may not
+    // pass kitty `CSI u` through: ctrl chords keep their legacy C0 bytes.
+    surface.set_legacy_ctrl(true);
     let mux = &mut model.muxes[index];
     // A fresh surface starts from the pane's last known modes: a reattach
     // does not replay the escapes that set them, and a re-shown window's
@@ -2404,8 +2407,10 @@ mod tests {
     }
 
     /// Keys reach a pane in the form its own modes ask for: legacy bytes by
-    /// default, application SS3 and kitty CSI u once the pane turned those
-    /// modes on, and back when it turns them off.
+    /// default, application SS3 once the pane turned that mode on, and back
+    /// when it turns it off. Kitty CSI u is the exception: the multiplexer
+    /// in the middle may not pass it through, so ctrl chords keep their
+    /// legacy C0 bytes even in kitty mode.
     #[test]
     fn pane_keys_follow_the_modes_the_pane_sets() {
         let mut model = model();
@@ -2428,8 +2433,28 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "kitty ctrl+c is CSI 99;5u"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl+c stays 0x03 through a mux even in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::CTRL | term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 0a\n"),
+            "ctrl+shift+enter stays legacy LF through a mux in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 1b 5b 31 33 3b 32 75\n"),
+            "shift+enter still uses kitty CSI 13;2u through a mux"
         );
 
         deliver(&model.muxes[0].panes, &model.shared, 0, b"\x1b[<u");
@@ -2502,8 +2527,8 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "the replayed modes encode the keys"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl chords stay legacy through a mux even with kitty replayed"
         );
     }
 

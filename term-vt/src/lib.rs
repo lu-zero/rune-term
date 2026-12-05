@@ -652,6 +652,7 @@ pub struct Surface {
     #[cfg(feature = "graphics")]
     replies: Listener,
     alt_is_meta: std::sync::atomic::AtomicBool,
+    legacy_ctrl: std::sync::atomic::AtomicBool,
     terminal: Arc<TerminalLock<Crosswords<Listener>>>,
     /// Compiled URL detector, built on first hover. Hit-testing runs per
     /// pointer event, so the four lazy DFAs must not be rebuilt each time.
@@ -838,6 +839,7 @@ impl Surface {
                 replies,
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
+                legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -887,6 +889,7 @@ impl Surface {
                 replies,
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
+                legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -1084,6 +1087,14 @@ impl Surface {
         self.alt_is_meta.store(enabled, Ordering::Relaxed);
     }
 
+    /// Send ctrl chords in their legacy C0 form even when the pane turned
+    /// kitty mode on, for a pane a multiplexer relays to: tmux without
+    /// extended-keys does not pass `CSI u` through. See
+    /// [`EncodeContext::legacy_ctrl`].
+    pub fn set_legacy_ctrl(&self, enabled: bool) {
+        self.legacy_ctrl.store(enabled, Ordering::Relaxed);
+    }
+
     /// The colors the parser reports for `OSC 10`/`11` queries, so a
     /// program's query burst is answered on the parse thread, in order,
     /// without the UI round trip. Colors are `0xRRGGBB`.
@@ -1159,6 +1170,7 @@ impl Surface {
                 kitty: kitty_flags(terminal.keyboard_mode()),
                 modify_other_keys: terminal.modify_other_keys(),
                 alt_is_meta: self.alt_is_meta.load(Ordering::Relaxed),
+                legacy_ctrl: self.legacy_ctrl.load(Ordering::Relaxed),
             }
         };
         match term_input::key::encode(event, &ctx) {
