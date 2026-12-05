@@ -781,6 +781,24 @@ fn keeper_exe() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+// scratch: does a PUA icon survive serialize -> fresh surface -> inject?
+#[test]
+fn pua_icon_survives_handover_replay() {
+    let shared = delegate::Shared::new();
+    let engine = term_vt::Engine::new(shared.delegate());
+    let a = std::sync::Arc::new(engine.create_surface(&term_vt::SurfaceDesc::default()).unwrap());
+    a.inject_output("lu_zero in \u{e0a0} master is \u{f0805} v0.1.0\r\n".as_bytes());
+    let blob = a.serialize();
+    let b = std::sync::Arc::new(engine.create_surface(&term_vt::SurfaceDesc::default()).unwrap());
+    b.inject_output(blob.as_bytes());
+    let mut ra = term_vt::RenderState::new(&a);
+    let mut rb = term_vt::RenderState::new(&b);
+    ra.update();
+    rb.update();
+    assert_eq!(ra.text_row(0), rb.text_row(0), "text survives");
+    assert!(ra.text_row(0).contains('\u{e0a0}'), "icon char present: {:?}", ra.text_row(0));
+}
+
     use std::sync::Mutex;
 
     /// adopt() scans `keepers_dir()`, so a test that points it elsewhere
