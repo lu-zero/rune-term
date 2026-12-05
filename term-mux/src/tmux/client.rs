@@ -57,16 +57,14 @@ pub enum Update {
 /// `show-options -g` reply names itself (`allow-passthrough on`).
 pub const SHOW_OPTIONS: &[&str] = &["allow-passthrough", "focus-events", "set-clipboard"];
 
-/// Set every option in [`SHOW_OPTIONS`] on, in one command line (tmux
-/// splits control-mode lines on `;`), then ask each back. The ask is what
-/// says whether the server took it.
+/// Set every option in [`SHOW_OPTIONS`] on, then ask each back. The ask is
+/// what says whether the server took it; each its own line, so a failed set
+/// is not mistaken for a failed ask.
 fn set_and_show_options() -> String {
-    let mut out: String = SHOW_OPTIONS
-        .iter()
-        .map(|name| format!("set-option -g {name} on"))
-        .collect::<Vec<_>>()
-        .join(" ; ");
-    out.push('\n');
+    let mut out = String::new();
+    for name in SHOW_OPTIONS {
+        out.push_str(&format!("set-option -g {name} on\n"));
+    }
     for name in SHOW_OPTIONS {
         out.push_str(&format!("show-options -g {name}\n"));
     }
@@ -83,9 +81,17 @@ pub struct Client {
     /// The pane the next reply is a capture of, and its cursor.
     capture: Option<(u32, u16, u16)>,
     commands: String,
-    /// Options asked for and not answered yet, in command order; a failed
-    /// reply names nothing, so it is matched by position.
-    pending_options: std::collections::VecDeque<&'static str>,
+    /// Commands sent whose replies name nothing, in command order, so a
+    /// failed reply is matched to its command by position. Only a failed
+    /// ask is reported; a failed set is silent, the ask after it says.
+    pending_options: std::collections::VecDeque<PendingOption>,
+}
+
+/// One sent command waiting for its reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingOption {
+    Set(&'static str),
+    Show(&'static str),
 }
 
 impl Client {
@@ -107,7 +113,12 @@ impl Client {
     /// value is only reported when the server would not take the fix. Call
     /// once, when the link starts; the replies arrive as [`Update::Option`].
     pub fn request_options(&mut self) {
-        self.pending_options.extend(SHOW_OPTIONS.iter().copied());
+        for name in SHOW_OPTIONS {
+            self.pending_options.push_back(PendingOption::Set(name));
+        }
+        for name in SHOW_OPTIONS {
+            self.pending_options.push_back(PendingOption::Show(name));
+        }
         self.commands.push_str(&set_and_show_options());
     }
 
@@ -125,9 +136,10 @@ impl Client {
                     return;
                 }
                 if !ok {
-                    // A failed reply names nothing; match the pending ask by
-                    // position.
-                    if let Some(name) = self.pending_options.pop_front() {
+                    // A failed reply names nothing; match the pending command
+                    // by position. A failed set is silent: the ask after it
+                    // reports the option as unknown.
+                    if let Some(PendingOption::Show(name)) = self.pending_options.pop_front() {
                         updates.push(Update::Option {
                             name: name.to_owned(),
                             value: None,
@@ -139,7 +151,12 @@ impl Client {
                     return;
                 };
                 if let Some((name, value)) = parse_option(first) {
-                    self.pending_options.pop_front();
+                    while let Some(pending) = self.pending_options.pop_front() {
+                        if let PendingOption::Show(found) = pending {
+                            debug_assert_eq!(found, name);
+                            break;
+                        }
+                    }
                     updates.push(Update::Option {
                         name: name.to_owned(),
                         value: Some(value.to_owned()),
@@ -383,26 +400,31 @@ mod tests {
     }
 
     #[test]
-    fn a_show_options_reply_names_itself() {
+    fn set_then_show_options_reports_only_the_ask() {
         let mut client = Client::default();
         client.request_options();
         let commands = client.take_commands();
-        assert!(
-            commands.contains("set-option -g allow-passthrough on ; set-option -g focus-events on ; set-option -g set-clipboard on"),
-            "{commands}"
-        );
-        assert!(commands.contains("show-options -g focus-events"), "{commands}");
+        assert!(commands.contains("set-option -g focus-events on\n"), "{commands}");
+        assert!(commands.contains("show-options -g focus-events\n"), "{commands}");
+        // A failed set-option is silent; the ask after it reports the option
+        // as unknown. Failed replies name nothing, so they match the pending
+        // commands by position.
+        for n in 1..=3 {
+            assert_eq!(
+                client.feed(format!("%begin {n} 27{n} 1\n%error unknown option\n%end {n} 27{n} 1\n").as_bytes()),
+                Vec::new(),
+                "failed set-option {n} must not report"
+            );
+        }
         assert_eq!(
-            client.feed(b"%begin 1 274 1\nallow-passthrough on\n%end 1 274 1\n"),
+            client.feed(b"%begin 4 274 1\nallow-passthrough on\n%end 4 274 1\n"),
             vec![Update::Option {
                 name: "allow-passthrough".to_owned(),
                 value: Some("on".to_owned()),
             }]
         );
-        // A failed command (an option the server does not know) names
-        // nothing, so it is matched to the pending ask by position.
         assert_eq!(
-            client.feed(b"%begin 2 275 1\n%error unknown option\n%end 2 275 1\n"),
+            client.feed(b"%begin 5 275 1\n%error unknown option\n%end 5 275 1\n"),
             vec![Update::Option {
                 name: "focus-events".to_owned(),
                 value: None,

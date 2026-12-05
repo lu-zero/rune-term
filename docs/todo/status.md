@@ -289,9 +289,10 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       `CSI u` through, so ctrl+c and ctrl+shift+enter never reached the
       program. On attach the control client also asks the server's global
       `allow-passthrough`, `focus-events` and `set-clipboard`
-      (`request_options` sets them `on` first, in one `;`-joined command,
-      then asks each back), and only a value still wrong or an unknown
-      option raises a one-time notice on the group. Design:
+      (`request_options` sets each `on` on its own line, then asks each
+      back; a failed set is silent and matched from a failed ask by
+      position), and only a value still wrong or an unknown option raises
+      a one-time notice, without a group so it offers no Reconnect. Design:
       [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features
       and/or `rune-term-*` helpers) with progressive adapters: local, rmux

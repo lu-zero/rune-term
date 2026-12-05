@@ -250,19 +250,15 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 
 /// Logged, and shown in the window until closed.
 fn notify(model: &mut Model, title: String, detail: String) {
-    notify_group(model, None, title, detail);
-}
-
-/// A notice tied to one tab group, so it shows on that group.
-fn notify_group(model: &mut Model, group: Option<TabGroupId>, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
     model.notices.push(crate::chrome::Notice {
         title,
         detail,
         source: None,
-        group,
+        group: None,
     });
 }
+
 
 pub(crate) fn attach_queued(model: &mut Model) {
     match QUEUED.lock().expect("tmux").take() {
@@ -879,12 +875,9 @@ fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>
         }
         _ => return,
     };
-    notify_group(
-        model,
-        Some(model.muxes[index].group),
-        format!("{program} option `{name}`"),
-        detail,
-    );
+    // No group on the notice: a group would offer a Reconnect action, and
+    // reconnecting does not fix a server option.
+    notify(model, format!("{program} option `{name}`"), detail);
 }
 
 /// A window's layout is the basis scaled to its size, the multiplexer's even
@@ -2318,7 +2311,7 @@ mod tests {
         let notes: Vec<_> = model
             .notices
             .iter()
-            .filter(|notice| notice.group == Some(group))
+            .filter(|notice| notice.group.is_none())
             .collect();
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].detail.contains("focus-events"), "{}", notes[0].detail);
