@@ -191,7 +191,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       A session tab's menu saves the group as such a profile, and
       `--profile NAME` opens one. The settings window edits the backend,
       and for a session its host and name in place of the shell fields; a
-      profile a tab saves reaches its open copy of the config. Selecting a tab
+      profile a tab saves reaches its open copy of the config. A profile may
+      also declare `group = "name"`: tabs opened with it join the tab group
+      labeled "name" (adopted tabs rejoin it after a handover), so local tabs
+      lay out like session groups in the grouped style; without the key they
+      stay ungrouped. Selecting a tab
       applies its profile's font, size and theme to the window, the chrome
       included. A tab's panes share its profile: a split is whole cells of
       one size. A tab group (a labelled group of
