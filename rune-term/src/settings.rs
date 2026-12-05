@@ -210,6 +210,10 @@ pub struct Profile {
     /// Inject a `BROWSER` helper so links open through this terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browse: bool,
+    /// The tab group this profile's tabs join, labeled with this name.
+    /// Without one its tabs stay ungrouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +281,7 @@ impl Default for Profile {
             on_close: None,
             option_as_alt: OptionAsAlt::None,
             browse: false,
+            group: None,
         }
     }
 }

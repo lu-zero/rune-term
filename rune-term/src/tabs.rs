@@ -70,6 +70,7 @@ fn open_local(
 ) -> SurfaceId {
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
+    let group = local_group(model, profile);
     let tab_profile = profile.to_owned();
     model.tabs.push(Tab {
         title: "rune-term".to_string(),
@@ -82,7 +83,7 @@ fn open_local(
             rows: 24,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status: None,
@@ -119,6 +120,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .get(surface)
         .map(|host| (host.cols, host.rows))
         .unwrap_or((80, 24));
+    let group = local_group(model, &profile);
     let title = if kept_title.is_empty() {
         "rune-term".to_owned()
     } else {
@@ -143,7 +145,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
             rows,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status,
@@ -152,6 +154,31 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
     model.active = model.tabs.len() - 1;
     model.terminal.show(surface);
     true
+}
+
+/// The group a local tab joins when its profile declares one: the group
+/// labeled with that name, never one a mux owns. `None` when the profile
+/// sets no group.
+fn local_group(model: &mut Model, profile: &str) -> Option<TabGroupId> {
+    let name = model.config.profile(profile)?.group.clone()?;
+    if let Some(id) = model
+        .tab_groups
+        .iter()
+        .find(|group| {
+            group.label == name && model.muxes.iter().all(|mux| mux.group != group.id)
+        })
+        .map(|group| group.id)
+    {
+        return Some(id);
+    }
+    let id = crate::mux::next_group_id();
+    model.tab_groups.push(crate::chrome::TabGroup {
+        id,
+        label: name,
+        collapsed: false,
+        lost: false,
+    });
+    Some(id)
 }
 
 fn apply_profile_for_new_tab(model: &mut Model, profile: &str) {
@@ -644,6 +671,28 @@ mod tests {
 
     fn shown(model: &Model) -> SurfaceId {
         model.terminal.shown_id().expect("shown surface")
+    }
+
+    #[test]
+    fn a_profile_group_joins_its_tabs_and_only_theirs() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().group = Some("work".to_owned());
+        open(&mut model);
+        open(&mut model);
+        let first = model.tabs[model.tabs.len() - 2].group;
+        let second = model.tabs[model.tabs.len() - 1].group;
+        assert_eq!(first, second, "both tabs join the group");
+        assert!(first.is_some());
+        let id = first.unwrap();
+        assert_eq!(
+            model.tab_groups.iter().find(|g| g.id == id).map(|g| g.label.as_str()),
+            Some("work")
+        );
+        // A profile without a group stays ungrouped.
+        let mut model = host();
+        open(&mut model);
+        assert_eq!(model.tabs.last().unwrap().group, None);
     }
 
     fn active_surface(model: &Model) -> SurfaceId {

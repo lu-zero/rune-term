@@ -45,6 +45,8 @@ pub struct ProfileDraft {
     pub server: TextEdit,
     /// Session name field.
     pub session: TextEdit,
+    /// Tab group field.
+    pub group: TextEdit,
     /// Close behavior override.
     pub on_close: Option<settings::OnClose>,
     /// Session transport override.
@@ -102,6 +104,7 @@ impl ProfileDraft {
             host: TextEdit::new(profile.host.clone().unwrap_or_default()),
             server: TextEdit::new(profile.server.clone().unwrap_or_default()),
             session: TextEdit::new(profile.session.clone().unwrap_or_default()),
+            group: TextEdit::new(profile.group.clone().unwrap_or_default()),
             on_close: profile.on_close,
             transport: profile.transport,
             option_as_alt: profile.option_as_alt,
@@ -184,6 +187,7 @@ impl ProfileDraft {
                 host: non_empty(&self.host.text),
                 server,
                 session: non_empty(&self.session.text),
+                group: non_empty(&self.group.text),
                 on_close: self.on_close,
                 transport: self.transport,
                 option_as_alt: self.option_as_alt,
@@ -362,6 +366,14 @@ pub fn editor(
                     "Use current directory",
                     |m| &mut m.profile.cwd,
                     reflect_cwd,
+                )))
+                .child(half(text_field(
+                    kit,
+                    "Tab group",
+                    &draft.group,
+                    "No group",
+                    |m| &mut m.profile.group,
+                    reflect_group,
                 ))),
         )
         .child(
@@ -779,6 +791,16 @@ fn reflect_shell_args(model: &mut SettingsModel) {
             .collect();
         show(&mut draft.shell_args, &args.join(" "));
         Ok(set_args(&mut profile.shell, args))
+    });
+}
+
+pub(crate) fn reflect_group(model: &mut SettingsModel) {
+    reflect_field(model, |draft, profile| {
+        let group = non_empty(&draft.group.text);
+        show(&mut draft.group, group.as_deref().unwrap_or(""));
+        let changed = profile.group != group;
+        profile.group = group;
+        Ok(changed)
     });
 }
 

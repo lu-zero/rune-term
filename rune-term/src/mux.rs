@@ -37,6 +37,11 @@ static QUEUED: Mutex<Option<Queued>> = Mutex::new(None);
 /// Above any group a test or the strip made by hand.
 static NEXT_GROUP: AtomicU32 = AtomicU32::new(1 << 16);
 
+/// A fresh group id for a group the strip makes itself.
+pub(crate) fn next_group_id() -> TabGroupId {
+    TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Output kept for a pane that has no surface yet. Past this it is dropped:
 /// showing a hidden window redraws it from a capture.
 const EARLY_CAP: usize = 1 << 20;
