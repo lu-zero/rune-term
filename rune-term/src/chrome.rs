@@ -1558,14 +1558,6 @@ mod tests {
                 model.tabs[index].title = title.into();
                 model.tabs[index].group = Some(group);
             }
-            // The opens auto-grouped the new tabs by profile; this test
-            // drives its own group alone.
-            model.tab_groups.retain(|g| g.id == group);
-            for tab in &mut model.tabs {
-                if tab.group != Some(group) {
-                    tab.group = None;
-                }
-            }
             let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(0.0);
@@ -2097,7 +2089,6 @@ mod tests {
     #[test]
     fn a_group_moves_as_one_and_its_tabs_stay_inside_it() {
         let mut model = host();
-        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
         model.tab_groups.push(TabGroup {
             id: group,
@@ -2107,12 +2098,6 @@ mod tests {
         });
         crate::tabs::open(&mut model);
         crate::tabs::open(&mut model);
-        // The opens auto-grouped the new tabs by profile; this test drives
-        // its own group.
-        model.tab_groups.retain(|g| g.id == group);
-        for tab in &mut model.tabs {
-            tab.group = None;
-        }
         model.tabs[1].group = Some(group);
         model.tabs[2].group = Some(group);
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
