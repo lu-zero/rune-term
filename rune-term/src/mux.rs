@@ -1651,7 +1651,7 @@ fn vibe_section(model: &Model) -> MenuTree {
         });
     }
     MenuTree::Submenu {
-        label: "Vibe".to_owned(),
+        label: "vibe".to_owned(),
         enabled: true,
         items,
     }
