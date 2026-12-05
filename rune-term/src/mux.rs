@@ -547,6 +547,9 @@ fn attach_via(
         let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
         let helper = crate::settings::BROWSER_HELPER;
         let _ = input.send(format!("set-environment -g BROWSER {helper}\n").into_bytes());
+        // ssh and an already-running server both miss the COLORTERM a local
+        // pane gets, and the panes' programs read it there.
+        let _ = input.send(b"set-environment -g COLORTERM truecolor\n".to_vec());
     }
     model.tab_groups.push(TabGroup {
         id: group,
@@ -1089,8 +1092,14 @@ fn open_pane(
         rows,
         ..SurfaceDesc::default()
     };
+    let profile = model.muxes[index].profile.clone();
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    // A mux pane's program queries colors like a local one; without the
+    // palette the query fences the replies behind it (DA1, OSC 7501) onto
+    // the UI round trip, which through ssh/tmux lands after the program
+    // exited and the shell echoes it.
+    delegate::set_query_palette(model, &surface, &profile);
     let mux = &mut model.muxes[index];
     // A fresh surface starts from the pane's last known modes: a reattach
     // does not replay the escapes that set them, and a re-shown window's
@@ -2152,6 +2161,35 @@ mod tests {
         let commands = drain(&rx);
         assert!(commands.contains("list-windows"), "{commands}");
         assert!(commands.contains("capture-pane"), "{commands}");
+    }
+
+    /// A mux pane answers a color query on the parse thread, like a local
+    /// one: without the palette the reply fences behind the UI round trip,
+    /// which through ssh/tmux lands after the program exited.
+    #[test]
+    fn a_mux_pane_answers_color_queries_inline() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let pane = surface_of(&model);
+        let _ = drain(&rx);
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]11;?\x07");
+        // The pane's input path carries the reply to the multiplexer as
+        // send-keys hex; decode it back.
+        let sent = drain(&rx);
+        let bytes: Vec<u8> = sent
+            .split_whitespace()
+            .filter_map(|word| u8::from_str_radix(word, 16).ok())
+            .collect();
+        assert!(
+            bytes.windows(9).any(|w| w == b"\x1b]11;rgb:"),
+            "{sent}"
+        );
     }
 
     /// A capture reply redraws the pane it names, as a shown hidden window

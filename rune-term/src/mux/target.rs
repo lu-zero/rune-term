@@ -98,12 +98,13 @@ impl Target {
                         "--",
                         host,
                     ])
-                    .arg(
+                    .arg(format!(
+                        "COLORTERM=truecolor {}",
                         line.iter()
                             .map(|arg| quote(arg))
                             .collect::<Vec<_>>()
-                            .join(" "),
-                    );
+                            .join(" ")
+                    ));
                 command
             }
         }
@@ -155,10 +156,18 @@ mod tests {
                 "box"
             ]
         );
+        assert!(
+            line.starts_with("COLORTERM=truecolor 'rmux'"),
+            "{line}"
+        );
         let out = Command::new("/bin/sh")
             .args([
                 "-c",
-                &format!("printf '%s\\n' {}", line.replacen("'rmux'", "", 1)),
+                &format!(
+                    "printf '%s\\n' {}",
+                    line.replacen("COLORTERM=truecolor ", "", 1)
+                        .replacen("'rmux'", "", 1)
+                ),
             ])
             .output()
             .unwrap();

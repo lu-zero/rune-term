@@ -710,7 +710,7 @@ fn expand_tilde(path: &str) -> String {
 /// One surface, one damage flag, one effect mark.
 /// The colors the parser reports for color queries, from the profile's
 /// palette, so a query burst is answered on the parse thread.
-fn set_query_palette(model: &Model, surface: &term_vt::Surface, profile: &str) {
+pub(crate) fn set_query_palette(model: &Model, surface: &term_vt::Surface, profile: &str) {
     let palette = model.config.resolve_palette_for(profile);
     surface.set_query_palette(palette.fg, palette.bg);
 }
