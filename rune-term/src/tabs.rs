@@ -198,7 +198,20 @@ pub fn select(model: &mut Model, index: usize) -> bool {
     model.active = index;
     apply_active_profile(model);
     show_active(model);
+    clear_bell(model, index);
     true
+}
+
+/// A tab's bell is answered by looking at it: clear the dot when selected.
+pub fn clear_bell(model: &mut Model, index: usize) {
+    let Some(tab) = model.tabs.get(index) else {
+        return;
+    };
+    for surface in surfaces_of(&tab.root) {
+        if let Some(host) = model.terminal.get_mut(surface) {
+            host.bell = false;
+        }
+    }
 }
 
 /// `1` is the first tab.
@@ -705,6 +718,18 @@ mod tests {
     /// A cd in a pane changes the caption cwd and flags a strip redraw;
     /// without the flag the strip would show the stale path until something
     /// else repaints it.
+    /// The bell dot is answered by looking at the tab: selecting it clears.
+    #[test]
+    fn selecting_a_tab_clears_its_bell_dot() {
+        let mut model = host();
+        open(&mut model);
+        let s0 = surface_of(&model.tabs[0]).unwrap();
+        model.terminal.get_mut(s0).unwrap().bell = true;
+        // open() left the new tab active; selecting tab 0 answers the bell.
+        assert!(select(&mut model, 0));
+        assert!(!model.terminal.get(s0).unwrap().bell, "the dot stayed");
+    }
+
     #[test]
     fn a_cwd_change_flags_a_chrome_redraw() {
         let mut model = host();

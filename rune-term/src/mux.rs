@@ -951,6 +951,7 @@ fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
                 // The new tab can be off-screen in the strip; bring it into
                 // view, as a tab the user clicked is.
                 tx.scroll_into_view_in("tabs", format!("tab-{at}"));
+                crate::tabs::clear_bell(model, at);
             }
         }
     }
