@@ -335,7 +335,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
       (OSC 133 `A`, which a program's exit brings back) clearing the status
       and the program's title, so the tab resets when the program exits, and
-      a 7577 `clear` or reset dropping them too. OSC 21337 still needs a rio-vt parser, and the
+      a 7577 `clear` dropping them and silencing the final 7501 report the
+      program sends after exiting (until the next prompt or resume record),
+      or a reset. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
