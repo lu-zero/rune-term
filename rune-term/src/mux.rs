@@ -96,6 +96,8 @@ pub(crate) struct Mux {
     sent: HashMap<u32, Layout>,
     /// Options already reported as wrong on this link.
     warned: BTreeSet<String>,
+    /// A new-window command we sent and no listing has answered yet.
+    new_window_pending: bool,
 }
 
 impl Drop for Mux {
@@ -582,6 +584,7 @@ fn attach_via(
         basis: HashMap::new(),
         sent: HashMap::new(),
         warned: BTreeSet::new(),
+        new_window_pending: false,
     });
     Ok(group)
 }
@@ -910,6 +913,7 @@ fn keep_basis(mux: &mut Mux, windows: &[Window]) {
 /// listing, the selected tab follows tmux's current window.
 fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
     let group = model.muxes[index].group;
+    let had: HashSet<u32> = model.muxes[index].windows.iter().map(|w| w.id).collect();
     let was = current(&model.muxes[index].windows);
     let first = model.muxes[index].windows.is_empty() && !model.muxes[index].restored;
     let on_group = model
@@ -917,19 +921,31 @@ fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
         .get(model.active)
         .is_some_and(|tab| tab.group == Some(group));
     let mux = &mut model.muxes[index];
+    let pending = std::mem::take(&mut mux.new_window_pending);
     mux.hidden
         .retain(|id| windows.iter().any(|window| window.id == *id));
     keep_basis(mux, &windows);
     mux.windows = windows;
     let now = current(&mux.windows);
+    // A window we asked for lands on its tab even when the listing's active
+    // flag lags a notification behind, so cmd+T always brings the new tab.
+    let asked = pending
+        .then(|| {
+            mux.windows
+                .iter()
+                .find(|w| !had.contains(&w.id))
+                .map(|w| (w.id, w.active_pane))
+        })
+        .flatten();
     mux.selected = now;
     sync_tabs(model, index);
     if model.tabs.is_empty() {
         tx.close_window();
         return;
     }
-    if (first || on_group) && now != was {
-        if let Some(at) = now.and_then(|(window, _)| tab_of(model, group, window)) {
+    let target = asked.or(now);
+    if (first || on_group) && (now != was || asked.is_some()) {
+        if let Some(at) = target.and_then(|(window, _)| tab_of(model, group, window)) {
             if model.active != at {
                 model.active = at;
                 // The new tab can be off-screen in the strip; bring it into
@@ -1523,13 +1539,14 @@ pub(crate) fn host_of(model: &Model, group: TabGroupId) -> Option<&str> {
         .and_then(|mux| mux.target.host.as_deref())
 }
 
-pub(crate) fn open_window(model: &Model) -> bool {
+pub(crate) fn open_window(model: &mut Model) -> bool {
     let Some((index, ..)) = focused(model) else {
         return false;
     };
     let _ = model.muxes[index]
         .input
         .send(tmux::new_window().into_bytes());
+    model.muxes[index].new_window_pending = true;
     true
 }
 
@@ -2159,6 +2176,7 @@ mod tests {
             basis: HashMap::new(),
             sent: HashMap::new(),
         warned: BTreeSet::new(),
+        new_window_pending: false,
         });
         (group, rx)
     }
@@ -2458,6 +2476,27 @@ mod tests {
             Some(model.active),
             "the new window left the local tab"
         );
+    }
+
+    /// cmd+T sends new-window; even if the listing that adds the window still
+    /// marks the old one active (the notification lags), the new tab is the
+    /// one focused.
+    #[test]
+    fn a_window_we_asked_for_takes_focus_even_when_not_marked_active() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        assert_eq!(model.tabs[model.active].window, Some(0));
+        assert!(open_window(&mut model));
+        assert!(model.muxes[0].new_window_pending);
+        // The new window is in the listing but the old one still shows active.
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
+        );
+        assert_eq!(model.tabs[model.active].window, Some(1));
+        assert!(!model.muxes[0].new_window_pending, "the listing answered");
     }
 
     /// A session reattached at startup must not take focus on its first

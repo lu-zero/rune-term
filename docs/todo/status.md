@@ -289,7 +289,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       opened. `report` also resends `refresh-client -C` when the selected
       window/pane changes: even a same-size refresh delivers SIGWINCH to the
       panes, so a program that repaints on resize redraws when its tab is
-      opened, the strip scrolls the newly active tab into view, and the
+      opened (a new-window we sent lands on its tab even when the listing's
+      active flag lags the notification, `new_window_pending`), the strip
+      scrolls the newly active tab into view, and the
       shown window's panes are re-captured (`capture-pane`),
       like a re-shown hidden window, so a restored pane that missed its early
       output is filled when its tab is opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
