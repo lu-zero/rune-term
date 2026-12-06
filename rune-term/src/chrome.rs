@@ -1292,7 +1292,10 @@ fn new_tab_button(tab_h: f32, p: &Palette) -> El {
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            crate::tabs::open(model);
+            // On a session's tab, + is a new window there, like cmd+T.
+            if !crate::mux::open_window(model) {
+                crate::tabs::open(model);
+            }
             crate::tabs::reveal(model, tx);
         })
         .child(text("+").color(theme::linear(p.muted)))
