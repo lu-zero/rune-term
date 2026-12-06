@@ -962,6 +962,9 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model.shared.resize_links(&mut model.terminal);
     crate::mux::report_restored(model);
     crate::mux::report(model);
+    if crate::tabs::sync_cwd_chrome(model) {
+        chrome = true;
+    }
     if crate::scrollback::refresh(model, now, tx) {
         chrome = true;
     }

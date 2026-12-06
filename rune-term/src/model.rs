@@ -46,6 +46,8 @@ pub struct Model {
     /// Panes whose program sent a 7577 `clear` (user exit): their later 7501
     /// reports are stale and ignored until a prompt or a new record.
     pub(crate) pane_exited: std::collections::HashSet<term_vt::SurfaceId>,
+    /// The cwd last shown in a tab's caption, so a change redraws the strip.
+    pub(crate) cwd_seen: HashMap<term_vt::SurfaceId, String>,
     /// The titlebar height the window was last set to.
     pub(crate) titlebar_h: f32,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
@@ -127,6 +129,7 @@ pub fn init() -> Model {
         pane_status: HashMap::new(),
         pane_resume: HashMap::new(),
         pane_exited: std::collections::HashSet::new(),
+        cwd_seen: HashMap::new(),
         titlebar_h: crate::chrome::TITLEBAR_H,
         strip_drag: None,
         strip_dropped: false,
