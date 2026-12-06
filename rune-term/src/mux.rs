@@ -1620,7 +1620,17 @@ pub(crate) fn report(model: &mut Model) {
     }
     if mux.selected != Some((window, pane)) {
         mux.selected = Some((window, pane));
-        let _ = mux.input.send(tmux::select(window, pane).into_bytes());
+        // Redraw the newly shown window from a capture, like a re-shown
+        // hidden window does: output that arrived before its pane existed
+        // may have been capped, and a restored session's pane can be blank
+        // until tmux sends its screen again.
+        let mut commands = tmux::select(window, pane);
+        if let Some(shown) = mux.windows.iter().find(|one| one.id == window) {
+            for pane in tmux::panes(&shown.layout) {
+                commands.push_str(&tmux::capture(pane));
+            }
+        }
+        let _ = mux.input.send(commands.into_bytes());
     }
 }
 
@@ -2307,7 +2317,12 @@ mod tests {
         model.muxes[0].selected = None;
         let _ = drain(&rx);
         report(&mut model);
-        assert!(drain(&rx).contains("refresh-client -C 80x24"));
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert!(
+            sent.contains("capture-pane"),
+            "the shown window redraws from a capture: {sent}"
+        );
     }
 
     /// A server option the attach depends on is reported once per link when
