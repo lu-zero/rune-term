@@ -63,6 +63,14 @@ impl PtyLink {
             desc.pixel_height,
         )?;
         let fd = *pty.child.id;
+        let pid = *pty.child.pid.clone() as u32;
+        // The cwd fallback for shells that send no OSC 7: the foreground
+        // process's cwd on this pty.
+        surface.set_cwd_fallback(std::sync::Arc::new(move || {
+            teletypewriter::foreground_process_path(fd, pid)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        }));
         // teletypewriter opens the main side non-blocking for its poll loop.
         // These two threads block on it instead.
         unsafe {
@@ -96,10 +104,16 @@ impl PtyLink {
         shell: u32,
         winsize: Winsize,
     ) -> io::Result<Self> {
+        let raw = fd.as_raw_fd();
+        surface.set_cwd_fallback(std::sync::Arc::new(move || {
+            teletypewriter::foreground_process_path(raw, shell)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        }));
         let id = surface.id();
-        let reader = dup(fd.as_raw_fd())?;
-        let writer = dup(fd.as_raw_fd())?;
-        let sized = dup(fd.as_raw_fd())?;
+        let reader = dup(raw)?;
+        let writer = dup(raw)?;
+        let sized = dup(raw)?;
         reader_thread(reader, Arc::clone(&surface), shared, id)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
         writer_thread(writer, id, queued)?;

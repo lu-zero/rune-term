@@ -675,6 +675,9 @@ pub struct Surface {
     channel: corcovado::channel::Sender<Msg>,
     #[cfg(feature = "pty")]
     shell_pid: u32,
+    /// The OS's view of the foreground process's cwd, when the host spawns
+    /// the pty itself (term-vt's own `pty` feature is off): set by the link.
+    cwd_fallback: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>>>,
     #[cfg(all(feature = "pty", not(target_os = "windows")))]
     main_fd: std::os::fd::RawFd,
     #[cfg(all(feature = "pty", not(target_os = "windows")))]
@@ -840,6 +843,7 @@ impl Surface {
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
                 legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
+                cwd_fallback: std::sync::Mutex::new(None),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -897,6 +901,7 @@ impl Surface {
                 cursor_shaping_break: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 channel,
                 shell_pid,
+                cwd_fallback: std::sync::Mutex::new(None),
                 #[cfg(not(target_os = "windows"))]
                 main_fd,
                 #[cfg(not(target_os = "windows"))]
@@ -1428,8 +1433,22 @@ impl Surface {
                 .ok()
                 .map(|path| path.to_string_lossy().into_owned())
         }
+        if let Some(fallback) = self.cwd_fallback.lock().unwrap().as_ref() {
+            if let Some(dir) = fallback() {
+                return Some(dir);
+            }
+        }
         #[cfg(any(not(feature = "pty"), target_os = "windows"))]
         None
+    }
+
+    /// Set the fallback for [`Self::working_dir`] when the shell sends no
+    /// OSC 7: the host's own pty probe, e.g. the foreground process's cwd.
+    pub fn set_cwd_fallback(
+        &self,
+        fallback: std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    ) {
+        *self.cwd_fallback.lock().unwrap() = Some(fallback);
     }
 
     /// Lines currently held in scrollback (the ring, not counting

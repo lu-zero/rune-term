@@ -1710,6 +1710,26 @@ mod pty_tests {
     use crate::model;
     use std::time::{Duration, Instant};
 
+    /// Without OSC 7 from the shell, the cwd comes from the foreground
+    /// process on the pane's pty — the tab caption relies on this.
+    #[test]
+    fn working_dir_falls_back_to_the_foreground_process() {
+        let (_shared, _engine, surface) = shell("sleep 5");
+        let mut dir = None;
+        for _ in 0..20 {
+            dir = surface.working_dir();
+            if dir.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dir = dir.expect("foreground-process cwd");
+        assert_eq!(
+            std::fs::canonicalize(&dir).ok().as_deref(),
+            std::env::current_dir().ok().as_deref()
+        );
+    }
+
     fn shell(script: &str) -> (Arc<Shared>, term_vt::Engine, Arc<term_vt::Surface>) {
         let shared = Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
