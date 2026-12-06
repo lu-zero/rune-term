@@ -272,7 +272,10 @@ fn parse_capture(rest: &[u8]) -> Option<(u32, u16, u16)> {
 /// The captured screen, then the cursor where tmux has it. ED 0 from the
 /// top: ED 2 would push the old screen into this copy's history.
 fn redraw(lines: &[Vec<u8>], x: u16, y: u16) -> Vec<u8> {
-    let mut bytes = b"\x1b[H\x1b[J".to_vec();
+    // Reset first: ED clears with the current background, which may be a
+    // leftover from the pane's own output, and -N keeps each line full-width
+    // so the pane's edge backgrounds survive the capture.
+    let mut bytes = b"\x1b[0m\x1b[H\x1b[J".to_vec();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             bytes.extend_from_slice(b"\r\n");
@@ -301,7 +304,7 @@ pub fn sizes(layout: &Layout) -> Vec<(u32, (u16, u16))> {
 pub fn capture(pane: u32) -> String {
     format!(
         "display -p -t %{pane} \"rune-capture #{{pane_id}} #{{cursor_x}} #{{cursor_y}}\"\n\
-         capture-pane -p -e -t %{pane}\n"
+         capture-pane -p -e -N -t %{pane}\n"
     )
 }
 
@@ -496,7 +499,26 @@ mod tests {
             updates,
             vec![Update::Output {
                 pane: 0,
-                bytes: b"\x1b[H\x1b[Ja\tb\r\n\x1b[1mc\x1b[0m\x1b[2;10H".to_vec(),
+                bytes: b"\x1b[0m\x1b[H\x1b[Ja\tb\r\n\x1b[1mc\x1b[0m\x1b[2;10H".to_vec(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_capture_keeps_trailing_cells_so_edge_backgrounds_survive() {
+        // Without -N, capture-pane trims trailing spaces and a pane whose
+        // right edge carries a background loses it on the redraw.
+        assert!(capture(7).contains("capture-pane -p -e -N -t %7\n"), "{}", capture(7));
+        let mut client = attached();
+        let updates = client.feed(
+            b"%begin 1 272 1\nrune-capture %0 0 0\n%end 1 272 1\n\
+              %begin 1 273 1\n\x1b[41m  sidebar  \x1b[49m \n%end 1 273 1\n",
+        );
+        assert_eq!(
+            updates,
+            vec![Update::Output {
+                pane: 0,
+                bytes: b"\x1b[0m\x1b[H\x1b[J\x1b[41m  sidebar  \x1b[49m \x1b[0m\x1b[1;1H".to_vec(),
             }]
         );
     }
