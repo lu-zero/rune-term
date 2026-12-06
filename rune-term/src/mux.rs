@@ -930,7 +930,12 @@ fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
     }
     if (first || on_group) && now != was {
         if let Some(at) = now.and_then(|(window, _)| tab_of(model, group, window)) {
-            model.active = at;
+            if model.active != at {
+                model.active = at;
+                // The new tab can be off-screen in the strip; bring it into
+                // view, as a tab the user clicked is.
+                tx.scroll_into_view_in("tabs", format!("tab-{at}"));
+            }
         }
     }
     crate::tabs::show_active(model);
