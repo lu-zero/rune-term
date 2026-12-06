@@ -1165,20 +1165,9 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     let mru = crate::tabs::note_mru(model, id);
                     crate::tabs::set_status(model, id, status) || stored || mru
                 }
-                // A new prompt drops what was still running; done and error stay until reset.
-                ProgramStatusEvent::PromptStart => {
-                    let keep = crate::tabs::tab_of_surface(model, id)
-                        .and_then(|index| model.tabs.get(index))
-                        .and_then(|tab| tab.status.as_ref())
-                        .is_some_and(|status| {
-                            matches!(status.indicator.as_str(), "done" | "error")
-                        });
-                    if keep {
-                        false
-                    } else {
-                        crate::tabs::set_status(model, id, None)
-                    }
-                }
+                // A new prompt means the program that reported is gone: the
+                // status goes with it, done and error included.
+                ProgramStatusEvent::PromptStart => crate::tabs::set_status(model, id, None),
                 ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
             };
             #[cfg(feature = "pty")]
@@ -1449,13 +1438,22 @@ mod tests {
             &mut model,
             ProgramStatusEvent::Report(report(ProgramState::Done)),
         ));
-        assert!(!send(&mut model, ProgramStatusEvent::PromptStart));
         assert_eq!(
             model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
-            Some("done"),
-            "done survives a new prompt"
+            Some("done")
+        );
+        // The program exiting brings the shell's prompt back, and that drops
+        // even a done status: the subtitle area resets on exit.
+        assert!(send(&mut model, ProgramStatusEvent::PromptStart));
+        assert!(
+            model.tabs[0].status.is_none(),
+            "a prompt drops done status too"
         );
 
+        assert!(send(
+            &mut model,
+            ProgramStatusEvent::Report(report(ProgramState::Working)),
+        ));
         assert!(send(&mut model, ProgramStatusEvent::Reset));
         assert!(
             model.tabs[0].status.is_none(),

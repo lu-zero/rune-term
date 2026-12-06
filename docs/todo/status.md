@@ -328,8 +328,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       action. The strip shows a subtitle, activity dot and detail tooltip from
       the tab's status. OSC 7501 reports already feed it (OpenCode and Vibe
       write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
-      dropping working/blocked status and a reset
-      clearing all of it. OSC 21337 still needs a rio-vt parser, and the
+      (OSC 133 `A`, which a program's exit brings back) clearing the status —
+      so the subtitle area resets when the program exits — and a 7577 `clear`
+      or reset dropping it too. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
