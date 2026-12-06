@@ -456,18 +456,27 @@ pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
     let surface = surface_of(tab)
         .or(tab.mru)
         .or_else(|| surfaces_of(&tab.root).first().copied())?;
-    model
+    if let Some(cwd) = model
         .terminal
         .get(surface)
         .and_then(|host| host.surface.working_dir())
         .filter(|cwd| !cwd.trim().is_empty())
-        .or_else(|| {
-            model
-                .config
-                .profile(&tab.profile)
-                .and_then(|profile| profile.cwd.clone())
-                .filter(|cwd| !cwd.trim().is_empty())
-        })
+    {
+        return Some(cwd);
+    }
+    // A local pane's pty gives the foreground process's cwd directly, no
+    // OSC 7 needed. A mux pane has no local pty, so there only OSC 7 counts.
+    #[cfg(feature = "pty")]
+    if tab.group.is_none() {
+        if let Some(cwd) = model.shared.cwd_of(surface) {
+            return Some(cwd);
+        }
+    }
+    model
+        .config
+        .profile(&tab.profile)
+        .and_then(|profile| profile.cwd.clone())
+        .filter(|cwd| !cwd.trim().is_empty())
 }
 
 /// Where a new local surface starts: the active tab's directory, when the

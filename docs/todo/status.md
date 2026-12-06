@@ -44,8 +44,10 @@ The public-item documentation sweep is recorded in
       recently used one larger and a `+N` marker past the fourth. The tab's
       title and subtitle follow that pane's title and status. In the grouped
       style the label row above an ungrouped tab is `{hostname}: {cwd}` (home
-      shortened to `~`); OSC 7 from the shell integration is the single
-      source, no fallback probe. The fork's OSC 7 host
+      shortened to `~`); for a local pane the cwd is the foreground
+      process's cwd on its pty (`PtyLink::cwd`, no integration needed),
+      with OSC 7 taking precedence when the shell sends it; a mux pane has
+      no local pty, so there only OSC 7 counts. The fork's OSC 7 host
       check accepts the short or FQDN form either way (macOS bash reports
       \$HOSTNAME short, gethostname returns the FQDN). Search, hover, preedit,
       and images stay on the focused pane.

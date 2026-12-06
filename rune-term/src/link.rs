@@ -183,6 +183,23 @@ impl PtyLink {
     }
 
     /// The program in the foreground, unless it is the shell itself.
+    /// The foreground process's cwd on this pty: the local shell's
+    /// working directory without needing OSC 7 from it.
+    #[cfg(all(unix, not(target_os = "windows")))]
+    pub fn cwd(&self) -> Option<String> {
+        let (fd, pid) = match &self.core {
+            Core::Spawned(Some(pty)) => (*pty.child.id, *pty.child.pid.clone() as u32),
+            Core::Adopted {
+                fd: Some(fd),
+                shell,
+            } => (fd.as_raw_fd(), *shell),
+            _ => return None,
+        };
+        teletypewriter::foreground_process_path(fd, pid)
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
     pub fn running(&self) -> Option<String> {
         let (fd, shell) = match &self.core {
             Core::Spawned(Some(pty)) => (*pty.child.id, *pty.child.pid),
