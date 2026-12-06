@@ -1599,7 +1599,11 @@ pub(crate) fn report(model: &mut Model) {
     if let Some(cell_px) = cell_px {
         mux.panes.lock().expect("panes").cell_px = cell_px;
     }
-    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size)) {
+    // A same-size refresh-client still delivers SIGWINCH to the panes, so a
+    // program that repaints on resize (vibe) redraws when its tab is opened,
+    // not only when the size actually changed.
+    let resend = size.is_some() && mux.selected != Some((window, pane));
+    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size) || resend) {
         mux.reported = Some((cols, rows));
         let mut commands = tmux::refresh_client(cols, rows);
         for window in &mux.windows {
@@ -2292,6 +2296,18 @@ mod tests {
         // Once reported, it is the focused report's job again.
         report_restored(&mut model);
         assert!(drain(&rx).is_empty());
+        // Opening the session's tab resends the size even when unchanged: a
+        // same-size refresh-client still SIGWINCHes the panes, so a program
+        // that repaints on resize redraws when its tab is shown.
+        model.active = model
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .unwrap();
+        model.muxes[0].selected = None;
+        let _ = drain(&rx);
+        report(&mut model);
+        assert!(drain(&rx).contains("refresh-client -C 80x24"));
     }
 
     /// A server option the attach depends on is reported once per link when

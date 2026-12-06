@@ -286,6 +286,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       per-frame report only covers the focused group, so each unrestored
       group gets a one-time `refresh-client -C` with its first tab's size
       (`report_restored`), or its panes stream no redraws until the tab is
+      opened. `report` also resends `refresh-client -C` when the selected
+      window/pane changes: even a same-size refresh delivers SIGWINCH to the
+      panes, so a program that repaints on resize redraws when its tab is
       opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
       the pane turned kitty mode on (`EncodeContext::legacy_ctrl`, set in
       `open_pane`): a remote tmux without extended-keys does not pass
