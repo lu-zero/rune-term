@@ -42,10 +42,11 @@ The public-item documentation sweep is recorded in
       The strip shows a coloured dot per pane — inline for one, a vertical
       stack for two or three, and two columns for four — with the most
       recently used one larger and a `+N` marker past the fourth. The tab's
-      title and subtitle follow that pane's title and status. A local tab with
-      no program subtitle shows its shell's working directory instead (OSC 7,
-      else the foreground process's cwd, home shortened to `~`). Search,
-      hover, preedit, and images stay on the focused pane.
+      title and subtitle follow that pane's title and status. In the grouped
+      style the label row above an ungrouped tab is `{hostname}: {cwd}` (home
+      shortened to `~`); the shell integration emits OSC 7 at every prompt and
+      the foreground process's cwd is the fallback. Search, hover, preedit,
+      and images stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the
       user left, so each split keeps its proportion; a session's windows get
