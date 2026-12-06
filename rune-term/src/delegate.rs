@@ -1166,8 +1166,22 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     crate::tabs::set_status(model, id, status) || stored || mru
                 }
                 // A new prompt means the program that reported is gone: the
-                // status goes with it, done and error included.
-                ProgramStatusEvent::PromptStart => crate::tabs::set_status(model, id, None),
+                // status goes with it, done and error included, and the title
+                // it set goes back to the fallback (the shell now running).
+                ProgramStatusEvent::PromptStart => {
+                    let cleared = crate::tabs::set_status(model, id, None);
+                    let title_cleared = match model.terminal.get_mut(id) {
+                        Some(host) if !host.title.is_empty() => {
+                            host.title = String::new();
+                            true
+                        }
+                        _ => false,
+                    };
+                    if title_cleared {
+                        crate::tabs::set_title(model, id, String::new());
+                    }
+                    cleared || title_cleared
+                }
                 ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
             };
             #[cfg(feature = "pty")]
@@ -1405,18 +1419,25 @@ mod tests {
             progress: None,
             id: None,
         };
-        let send = |model: &mut Model, event| {
-            model
-                .shared
-                .delegate()
-                .action(surface, Action::ProgramStatus(event));
+        let send = |model: &mut Model, event: Action| {
+            model.shared.delegate().action(surface, event);
             poll(model, 0.0, &mut Tx::default())
         };
+        let ps = |event| Action::ProgramStatus(event);
 
         assert!(send(
             &mut model,
-            ProgramStatusEvent::Report(report(ProgramState::Working)),
+            ps(ProgramStatusEvent::Report(report(ProgramState::Working))),
         ));
+        // A program sets its own title while it runs.
+        assert!(send(
+            &mut model,
+            Action::SetTitle {
+                title: "Claude Code".to_owned(),
+                subtitle: None,
+            },
+        ));
+        assert_eq!(model.tabs[0].title, "Claude Code");
         assert_eq!(
             model.tabs[0].mru,
             Some(surface),
@@ -1428,15 +1449,19 @@ mod tests {
         assert_eq!(status.color, Some(0xFF_95_00));
         assert_eq!(status.detail, "reading files");
 
-        assert!(send(&mut model, ProgramStatusEvent::PromptStart));
+        assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
             model.tabs[0].status.is_none(),
             "a prompt drops working status"
         );
+        assert!(
+            model.tabs[0].title.is_empty(),
+            "a prompt clears the program's title, so the caption falls back"
+        );
 
         assert!(send(
             &mut model,
-            ProgramStatusEvent::Report(report(ProgramState::Done)),
+            ps(ProgramStatusEvent::Report(report(ProgramState::Done))),
         ));
         assert_eq!(
             model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
@@ -1444,7 +1469,7 @@ mod tests {
         );
         // The program exiting brings the shell's prompt back, and that drops
         // even a done status: the subtitle area resets on exit.
-        assert!(send(&mut model, ProgramStatusEvent::PromptStart));
+        assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
             model.tabs[0].status.is_none(),
             "a prompt drops done status too"
@@ -1452,9 +1477,9 @@ mod tests {
 
         assert!(send(
             &mut model,
-            ProgramStatusEvent::Report(report(ProgramState::Working)),
+            ps(ProgramStatusEvent::Report(report(ProgramState::Working))),
         ));
-        assert!(send(&mut model, ProgramStatusEvent::Reset));
+        assert!(send(&mut model, ps(ProgramStatusEvent::Reset)));
         assert!(
             model.tabs[0].status.is_none(),
             "a reset clears every status"
