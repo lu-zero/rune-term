@@ -45,7 +45,9 @@ The public-item documentation sweep is recorded in
       title and subtitle follow that pane's title and status. In the grouped
       style the label row above an ungrouped tab is `{hostname}: {cwd}` (home
       shortened to `~`); the shell integration emits OSC 7 at every prompt and
-      the foreground process's cwd is the fallback. Search, hover, preedit,
+      the foreground process's cwd is the fallback. The fork's OSC 7 host
+      check accepts the short or FQDN form either way (macOS bash reports
+      \$HOSTNAME short, gethostname returns the FQDN). Search, hover, preedit,
       and images stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the
