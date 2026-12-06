@@ -564,6 +564,51 @@ pub fn restore_mru(model: &mut Model, index: usize) -> bool {
     changed
 }
 
+/// Show a local shell's working directory as its tab's subtitle, when the
+/// program has not set one of its own: OSC 7 when the shell reports it,
+/// otherwise the OS's view of the foreground process's cwd.
+pub fn sync_cwd(model: &mut Model) -> bool {
+    let mut changed = false;
+    for tab in &mut model.tabs {
+        if tab.group.is_some() {
+            continue;
+        }
+        if tab.status.as_ref().is_some_and(|s| !s.subtitle.is_empty()) {
+            continue;
+        }
+        let Some(surface) = surface_of(tab) else {
+            continue;
+        };
+        let Some(dir) = model
+            .terminal
+            .get(surface)
+            .and_then(|host| host.surface.working_dir())
+        else {
+            continue;
+        };
+        let status = Some(TabStatus {
+            subtitle: shorten_home(&dir),
+            ..TabStatus::default()
+        });
+        if tab.status != status {
+            tab.status = status;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// `/Users/lu` becomes `~`, so a subtitle stays short.
+fn shorten_home(path: &str) -> String {
+    let Ok(home) = etcetera::home_dir() else {
+        return path.to_owned();
+    };
+    let home = home.to_string_lossy();
+    path.strip_prefix(home.as_ref())
+        .map(|rest| format!("~{rest}"))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// OSC title lands on the tab that owns the shell.
 pub fn set_title(model: &mut Model, surface: SurfaceId, title: String) {
     for tab in &mut model.tabs {
@@ -671,6 +716,43 @@ mod tests {
 
     fn shown(model: &Model) -> SurfaceId {
         model.terminal.shown_id().expect("shown surface")
+    }
+
+    #[test]
+    fn a_local_tab_shows_the_shells_cwd_until_a_program_sets_a_subtitle() {
+        let mut model = host();
+        open(&mut model);
+        let surface = surface_of(&model.tabs[model.active]).unwrap();
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/work\x07");
+        assert!(sync_cwd(&mut model));
+        assert_eq!(
+            model.tabs[model.active].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("~/work"),
+            "the home directory shortens to ~"
+        );
+        // A second run with no change reports nothing.
+        assert!(!sync_cwd(&mut model));
+        // A program's own subtitle wins over the cwd.
+        model.tabs[model.active].status = Some(TabStatus {
+            subtitle: "idle · vibe".to_owned(),
+            ..TabStatus::default()
+        });
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/other\x07");
+        assert!(!sync_cwd(&mut model));
+        assert_eq!(
+            model.tabs[model.active].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("idle · vibe")
+        );
     }
 
     #[test]
