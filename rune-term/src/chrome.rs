@@ -744,6 +744,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                     .child(
                         text(caption)
                             .key(format!("tab-group-collapsed-caption-{}", group.label))
+                            .font(crate::settings_ui::kit(p).ty.caption())
                             .grow(1.0)
                             .min_w(0.0)
                             .color(caption_color)
@@ -899,6 +900,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             let subtitle = status.subtitle.clone();
             let line = text(subtitle.clone())
                 .key(format!("tab-subtitle-{index}"))
+                .font(crate::settings_ui::kit(p).ty.caption())
                 .min_w(0.0)
                 .color(theme::linear(p.muted))
                 .truncate();
@@ -1991,6 +1993,40 @@ mod tests {
         assert!(
             rt.find("tab-group-collapsed-caption-dev").is_some(),
             "the card names the tab it speaks for"
+        );
+    }
+
+    /// The active tab's box, title and subtitle draw at the same sizes as
+    /// an inactive neighbor's: only color and border differ.
+    #[test]
+    fn the_active_tab_matches_the_others_in_size() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        while model.tabs.len() < 3 {
+            crate::tabs::open(&mut model);
+        }
+        for (index, subtitle) in [(0usize, "idle · opencode"), (1, "done · maki")] {
+            model.tabs[index].status = Some(TabStatus {
+                subtitle: subtitle.to_owned(),
+                ..TabStatus::default()
+            });
+        }
+        let mut rt = Runtime::new(model, view, (1400.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Widths follow the flex share; heights must not.
+        let height = |key: &str| rt.find(key).expect(key).1;
+        let active_box = height("tab-0");
+        let idle_box = height("tab-1");
+        assert_eq!(active_box, idle_box, "tab box heights differ");
+        assert_eq!(
+            height("tab-label-0"),
+            height("tab-label-1"),
+            "title heights differ"
+        );
+        assert_eq!(
+            height("tab-subtitle-0"),
+            height("tab-subtitle-1"),
+            "subtitle heights differ"
         );
     }
 
