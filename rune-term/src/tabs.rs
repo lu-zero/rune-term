@@ -556,6 +556,16 @@ pub fn focus_surface(model: &mut Model, surface: SurfaceId, tx: &mut rune::Tx) -
     true
 }
 
+/// The status a pane shows: its root record, or the latest nested one while
+/// no root exists.
+pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
+    model
+        .pane_status
+        .get(&surface)
+        .or_else(|| model.pane_nested.get(&surface).map(|(_, status)| status))
+        .cloned()
+}
+
 /// Set or clear the status shown by the tab that owns `surface`.
 pub fn set_status(model: &mut Model, surface: SurfaceId, status: Option<TabStatus>) -> bool {
     let Some(index) = tab_of_surface(model, surface) else {
@@ -591,7 +601,7 @@ pub fn restore_mru(model: &mut Model, index: usize) -> bool {
         .get(surface)
         .map(|host| host.title.clone())
         .filter(|title| !title.is_empty());
-    let status = model.pane_status.get(&surface).cloned();
+    let status = shown_status(model, surface);
     let mut changed = false;
     if let Some(title) = title {
         if model.tabs[index].title != title {

@@ -915,9 +915,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             .enumerate()
             .map(|(slot, &surface)| {
                 let label = char::from(b'a' + slot as u8).to_string();
-                let color = model
-                    .pane_status
-                    .get(&surface)
+                let color = crate::tabs::shown_status(model, surface)
                     .and_then(|status| status.color)
                     .map(theme::linear)
                     .unwrap_or_else(|| theme::linear(p.accent));
