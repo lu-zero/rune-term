@@ -364,6 +364,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       tmux name is kept apart and only shows when no program title does. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
+      A tab with several nested record ids could also fill its per-pane dots
+      and recolour each as its record updates; the dots read only root
+      records today.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
       `OSC 777;notify;title;body` arrive as pane output, so they work through
       multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,

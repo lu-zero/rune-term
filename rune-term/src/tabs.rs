@@ -663,7 +663,10 @@ pub fn refresh_status(model: &mut Model, surface: SurfaceId) -> bool {
 /// The most pressing status among a tab's panes, so a pane that clears its
 /// record does not hide what another pane is doing.
 fn refresh_tab_status(model: &mut Model, index: usize) -> bool {
-    let window = model.window_ids().into_iter().find(|id| index < model.window(*id).map_or(0, |w| w.tabs.len()));
+    let window = model
+        .window_ids()
+        .into_iter()
+        .find(|id| index < model.window(*id).map_or(0, |w| w.tabs.len()));
     let Some(window) = window else {
         return false;
     };
