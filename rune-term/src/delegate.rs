@@ -1276,18 +1276,21 @@ fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
         ProgramState::Error => ("error", 0xFF_3B_30),
         ProgramState::Clear => ("", 0),
     };
-    // The tab already shows the title; the subtitle is the short state, and
-    // the program's longer message is the detail the tooltip carries.
-    let subtitle = match report.app.as_deref().filter(|app| !app.is_empty()) {
+    let title = report.title.clone().unwrap_or_default();
+    // The program's `title` is the tab's name when it sends one, so the
+    // subtitle would repeat it; it carries the message instead. Either way the
+    // message stays the tooltip's detail.
+    let short = match report.app.as_deref().filter(|app| !app.is_empty()) {
         Some(app) => format!("{indicator} · {app}"),
         None => indicator.to_owned(),
     };
-    let detail = report
-        .msg
-        .clone()
-        .or_else(|| report.title.clone())
-        .unwrap_or_default();
+    let subtitle = match report.msg.as_deref().filter(|msg| !msg.is_empty()) {
+        Some(msg) if !title.is_empty() => format!("{indicator} · {msg}"),
+        _ => short,
+    };
+    let detail = report.msg.clone().unwrap_or_default();
     crate::chrome::TabStatus {
+        title,
         subtitle,
         indicator: indicator.to_owned(),
         color: Some(color),
@@ -1496,6 +1499,7 @@ mod tests {
         assert_eq!(status.indicator, "working");
         assert_eq!(status.color, Some(0xFF_95_00));
         assert_eq!(status.detail, "reading files");
+        assert!(status.title.is_empty(), "a report without a title keeps the OSC one");
 
         assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
@@ -1531,6 +1535,54 @@ mod tests {
         assert!(
             model.tabs[0].status.is_none(),
             "a reset clears every status"
+        );
+    }
+
+    /// A program's OSC 7501 `title` names the tab, ahead of its OSC 2 title;
+    /// a record without one leaves the OSC title showing.
+    #[test]
+    fn a_status_title_names_the_tab_ahead_of_the_osc_title() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        let send = |model: &mut Model, event: Action| {
+            model.shared.delegate().action(surface, event);
+            poll(model, 0.0, &mut Tx::default())
+        };
+        let report = |title: Option<&str>| ProgramStatus {
+            state: ProgramState::Working,
+            kind: None,
+            app: Some("maki".to_owned()),
+            msg: None,
+            title: title.map(str::to_owned),
+            progress: None,
+            id: None,
+        };
+        assert!(send(
+            &mut model,
+            Action::SetTitle {
+                title: "OSC name".to_owned(),
+                subtitle: None,
+            },
+        ));
+        assert_eq!(crate::chrome::tab_caption(&model, 0), "OSC name");
+        assert!(send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::Report(report(Some("maki session")))),
+        ));
+        assert_eq!(
+            crate::chrome::tab_caption(&model, 0),
+            "maki session",
+            "the record's title wins while it is set"
+        );
+        assert!(send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::Report(report(None))),
+        ));
+        assert_eq!(
+            crate::chrome::tab_caption(&model, 0),
+            "OSC name",
+            "without a record title the OSC title shows again"
         );
     }
 

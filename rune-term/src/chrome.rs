@@ -160,6 +160,9 @@ pub struct TabGroup {
 /// What a program reported for a tab's status line, ready for the strip to draw.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TabStatus {
+    /// The program's own name for the session, from OSC 7501's `title`.
+    /// Shown in place of the tab's title while it is set.
+    pub title: String,
     /// Short text under the tab's title.
     pub subtitle: String,
     /// Icon or label for the activity indicator.
@@ -1440,14 +1443,23 @@ fn thin_caption(model: &Model, tab: &Tab) -> String {
     }
 }
 
-fn tab_caption(model: &Model, index: usize) -> String {
+/// The text a tab's title line draws: the program's OSC 7501 title, else the
+/// terminal title, else what this window knows of the tab.
+pub(crate) fn tab_caption(model: &Model, index: usize) -> String {
     let Some(tab) = model.tabs.get(index) else {
         return "rune-term".to_string();
     };
-    let title = if tab.title.trim().is_empty() {
-        fallback_caption(model, tab)
-    } else {
-        tab.title.clone()
+    // A program that names its session in OSC 7501 owns the tab's name; the
+    // OSC title and the fallback are for when it sends none.
+    let reported = tab
+        .status
+        .as_ref()
+        .map(|status| status.title.trim())
+        .filter(|title| !title.is_empty());
+    let title = match reported {
+        Some(title) => title.to_owned(),
+        None if tab.title.trim().is_empty() => fallback_caption(model, tab),
+        None => tab.title.clone(),
     };
     let bell = crate::tabs::surface_of(tab)
         .and_then(|id| model.terminal.get(id))
@@ -2241,6 +2253,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: Some(0x00_FF_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
         model
             .pane_status
@@ -2342,6 +2355,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: None,
             detail: "reading files".to_owned(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2436,6 +2450,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: Some(0xFF_95_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);

@@ -342,7 +342,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
       action. The strip shows a subtitle, activity dot and detail tooltip from
-      the tab's status. OSC 7501 reports already feed it (OpenCode and Vibe
+      the tab's status. A record's `title` names its tab ahead of the OSC 0/2
+      title (the status title shows while it is set, and the subtitle then
+      carries the message rather than repeating the name), so a program that
+      reports its session name there keeps it through mux sessions. OSC 7501
+      reports already feed it (OpenCode and Vibe
       write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
       (OSC 133 `A`, which a program's exit brings back) clearing the status
       and the program's title, so the tab resets when the program exits, and
