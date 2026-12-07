@@ -1289,17 +1289,22 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     }
                     let before = crate::tabs::shown_status(model, id);
                     apply_report(model, id, &report);
-                    let changed = crate::tabs::shown_status(model, id) != before;
-                    crate::tabs::follow_pane(model, id) || changed
+                    let pane_changed = crate::tabs::shown_status(model, id) != before;
+                    let followed = crate::tabs::follow_pane(model, id);
+                    crate::tabs::refresh_status(model, id) || followed || pane_changed
                 }
                 // A new prompt means the program that reported is gone: every
                 // record it left goes, done and error included, and the title
                 // it set goes back to the fallback (the shell now running).
                 ProgramStatusEvent::PromptStart => {
                     model.pane_exited.remove(&id);
-                    crate::tabs::reset_program_text(model, id)
+                    let text = crate::tabs::reset_program_text(model, id);
+                    crate::tabs::refresh_status(model, id) || text
                 }
-                ProgramStatusEvent::Reset => crate::tabs::reset_program_text(model, id),
+                ProgramStatusEvent::Reset => {
+                    let text = crate::tabs::reset_program_text(model, id);
+                    crate::tabs::refresh_status(model, id) || text
+                }
             };
             #[cfg(feature = "pty")]
             model.shared.note_tab_text(id, model);
@@ -1323,6 +1328,7 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     model.pane_exited.remove(&id);
                 }
                 crate::tabs::reset_program_text(model, id);
+                crate::tabs::refresh_status(model, id);
                 #[cfg(feature = "pty")]
                 model.shared.note_tab_text(id, model);
                 return true;
@@ -1873,6 +1879,67 @@ mod tests {
         assert!(
             model.window(0).unwrap().tabs[0].status.is_none(),
             "the root clear drops every record beneath it"
+        );
+    }
+
+    fn two_panes_in_one_tab() -> (Model, SurfaceId, SurfaceId) {
+        let mut model = host();
+        assert!(crate::chrome_view::split_focused(&mut model, 0, Axis::Horizontal));
+        let (left, right) = match &model.window(0).unwrap().tabs[0].root {
+            Node::Split { left, right, .. } => match (left.as_ref(), right.as_ref()) {
+                (Node::Leaf(l), Node::Leaf(r)) => (l.surface, r.surface),
+                other => panic!("expected two leaves, got {other:?}"),
+            },
+            other => panic!("expected a split, got {other:?}"),
+        };
+        (model, left, right)
+    }
+
+    fn send(model: &mut Model, surface: SurfaceId, report: ProgramStatus) {
+        model.shared.delegate().action(
+            surface,
+            Action::ProgramStatus(ProgramStatusEvent::Report(report)),
+        );
+        poll(model, 0.0, &mut Tx::default());
+    }
+
+    fn worked(id: Option<&str>) -> ProgramStatus {
+        ProgramStatus {
+            state: ProgramState::Working,
+            id: id.map(str::to_owned),
+            ..report_for("maki")
+        }
+    }
+
+    fn cleared(id: Option<&str>) -> ProgramStatus {
+        ProgramStatus {
+            state: ProgramState::Clear,
+            id: id.map(str::to_owned),
+            ..report_for("maki")
+        }
+    }
+
+    #[test]
+    fn a_root_clear_from_one_pane_keeps_another_panes_status() {
+        let (mut model, left, right) = two_panes_in_one_tab();
+        send(&mut model, left, worked(None));
+        send(&mut model, right, worked(None));
+        send(&mut model, left, cleared(None));
+        assert!(
+            model.window(0).unwrap().tabs[0].status.is_some(),
+            "quitting one pane must not clear the other pane's status"
+        );
+    }
+
+    #[test]
+    fn a_nested_clear_from_one_pane_keeps_another_panes_status() {
+        let (mut model, left, right) = two_panes_in_one_tab();
+        send(&mut model, left, worked(Some("1")));
+        send(&mut model, right, worked(Some("2")));
+        send(&mut model, left, cleared(Some("1")));
+        assert!(
+            model.window(0).unwrap().tabs[0].status.is_some(),
+            "clearing one pane's record must not clear the other pane's status"
         );
     }
 

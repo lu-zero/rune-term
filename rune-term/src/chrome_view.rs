@@ -176,6 +176,7 @@ pub fn focus_leaf(
         model.terminal.show(window as u64, surface);
         if moved {
             crate::tabs::follow_pane(model, surface);
+            crate::tabs::refresh_status(model, surface);
         }
     }
     tx.focus(format!("pane-{mark}"), false);

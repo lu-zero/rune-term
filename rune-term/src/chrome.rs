@@ -224,6 +224,20 @@ pub struct TabStatus {
     pub detail: String,
 }
 
+impl TabStatus {
+    /// How pressing the status is, for the summary a tab shows across its
+    /// panes: blocked first, then error, done, working and idle.
+    pub(crate) fn rank(&self) -> u8 {
+        match self.indicator.as_str() {
+            "blocked" => 4,
+            "error" => 3,
+            "done" => 2,
+            "working" => 1,
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
     pub title: String,

@@ -651,6 +651,41 @@ pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
         .cloned()
 }
 
+/// Recompute the status the tab that owns `surface` shows from all its panes,
+/// and return whether it changed.
+pub fn refresh_status(model: &mut Model, surface: SurfaceId) -> bool {
+    let Some(index) = tab_of_surface(model, surface) else {
+        return false;
+    };
+    refresh_tab_status(model, index)
+}
+
+/// The most pressing status among a tab's panes, so a pane that clears its
+/// record does not hide what another pane is doing.
+fn refresh_tab_status(model: &mut Model, index: usize) -> bool {
+    let window = model.window_ids().into_iter().find(|id| index < model.window(*id).map_or(0, |w| w.tabs.len()));
+    let Some(window) = window else {
+        return false;
+    };
+    let Some(tab) = model.window(window).map(|w| &w.tabs[index]) else {
+        return false;
+    };
+    let mru = tab.mru;
+    let status = surfaces_of(&tab.root)
+        .into_iter()
+        .filter_map(|surface| shown_status(model, surface).map(|status| (surface, status)))
+        .max_by_key(|(surface, status)| (status.rank(), mru == Some(*surface)))
+        .map(|(_, status)| status);
+    let Some(tab) = model.window_mut(window).map(|w| &mut w.tabs[index]) else {
+        return false;
+    };
+    if tab.status == status {
+        return false;
+    }
+    tab.status = status;
+    true
+}
+
 /// Show `surface` and make the tab's title and status those of that pane.
 /// Every pane switch goes through here: assigning them one at a time left the
 /// tab on the old pane's title whenever the new one had none.
@@ -667,7 +702,6 @@ pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
         .map(|host| host.title.clone())
         .filter(|title| !title.is_empty())
         .unwrap_or_default();
-    let status = shown_status(model, surface);
     let Some(tab) = model.window_mut(window).map(|w| &mut w.tabs[index]) else {
         return false;
     };
@@ -675,10 +709,6 @@ pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
     tab.mru = Some(surface);
     if tab.title != title {
         tab.title = title;
-        changed = true;
-    }
-    if tab.status != status {
-        tab.status = status;
         changed = true;
     }
     changed
