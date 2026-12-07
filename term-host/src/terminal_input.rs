@@ -4,7 +4,7 @@ use crate::hyperlink::{self, HoverLink, OpenDecision};
 use crate::input;
 use crate::input::Phase;
 use crate::selection;
-use crate::surfaces::HostSurface;
+use crate::surfaces::{HostSurface, Pointer};
 use term_vt::Modifiers;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +32,7 @@ pub struct PointerMoveOutcome {
 /// Drop transient input state on focus loss.
 pub fn focus_lost(host: &mut HostSurface) {
     host.wheel_remainder = 0.0;
-    host.pointer_button = None;
-    host.selecting = false;
+    host.pointer = Pointer::Idle;
     host.hover_link = None;
     host.hover_probe = None;
 }
@@ -89,8 +88,7 @@ pub fn try_open_link_at(host: &mut HostSurface, x: f32, y: f32, scale: f32) -> L
         return LinkAction::None;
     };
     host.surface.selection_clear();
-    host.pointer_button = None;
-    host.selecting = false;
+    host.pointer = Pointer::Idle;
     host.hover_link = None;
     host.hover_probe = None;
     match hyperlink::open_decision(&link.uri) {
@@ -155,35 +153,43 @@ pub fn gesture(
     let cell = input::cell_under(host, x, y, scale);
     match phase {
         Phase::Down => {
-            host.pointer_button = Some(button);
             let taken = match cell {
                 Some((col, row)) => host.surface.mouse_button(col, row, button, true, mods),
                 None => false,
             };
-            if button == 0 && !taken {
-                host.selecting = begin_local_selection(host, cell, x, clicks, scale);
+            let selecting = if button == 0 && !taken {
+                begin_local_selection(host, cell, x, clicks, scale)
             } else {
                 if taken {
                     host.surface.selection_clear();
                 }
-                host.selecting = false;
-            }
+                false
+            };
+            host.pointer = Pointer::Held { button, selecting };
         }
-        Phase::Move => {
-            if host.selecting {
-                update_local_selection(host, cell, x, scale);
-            } else if let (Some(held), Some((col, row))) = (host.pointer_button, cell) {
-                host.surface.mouse_motion(col, row, held, mods);
+        Phase::Move => match host.pointer {
+            Pointer::Held {
+                selecting: true, ..
+            } => update_local_selection(host, cell, x, scale),
+            Pointer::Held { button: held, .. } => {
+                if let Some((col, row)) = cell {
+                    host.surface.mouse_motion(col, row, held, mods);
+                }
             }
-        }
+            Pointer::Idle => {}
+        },
         Phase::Up => {
-            let selecting = host.selecting;
-            host.pointer_button = None;
-            host.selecting = false;
-            if selecting {
-                update_local_selection(host, cell, x, scale);
-            } else if let Some((col, row)) = cell {
-                host.surface.mouse_button(col, row, button, false, mods);
+            let held = std::mem::take(&mut host.pointer);
+            match held {
+                Pointer::Held {
+                    selecting: true, ..
+                } => update_local_selection(host, cell, x, scale),
+                Pointer::Held { .. } => {
+                    if let Some((col, row)) = cell {
+                        host.surface.mouse_button(col, row, button, false, mods);
+                    }
+                }
+                Pointer::Idle => {}
             }
         }
     }
@@ -198,7 +204,7 @@ pub fn pointer_move(
     scale: f32,
     mods: Modifiers,
 ) -> PointerMoveOutcome {
-    if host.pointer_button.is_some() {
+    if host.pointer != Pointer::Idle {
         return PointerMoveOutcome {
             changed_hover: false,
             moved: false,

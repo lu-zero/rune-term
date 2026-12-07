@@ -11,6 +11,8 @@ use rune_term_core::terminal_input as core_terminal;
 
 use crate::model::Model;
 use crate::surfaces::{HostSurface, SHOWN_PANE};
+#[cfg(all(test, not(feature = "pty")))]
+use crate::surfaces::Pointer;
 
 #[cfg(all(test, not(feature = "pty")))]
 pub fn on_physical(model: &mut Model, event: &PhysicalInput, tx: &mut Tx) -> bool {
@@ -1064,7 +1066,10 @@ mod tests {
             &mut Tx::default()
         ));
         assert_eq!(model.terminal.primary().unwrap().wheel_remainder, 0.0);
-        assert!(model.terminal.primary().unwrap().pointer_button.is_none());
+        assert_eq!(
+            model.terminal.primary().unwrap().pointer,
+            Pointer::Idle
+        );
     }
 
     #[test]
@@ -1160,7 +1165,10 @@ mod tests {
             .unwrap_or_default();
         assert!(text.contains("HELLO"), "{text:?}");
         assert!(!text.contains("WORLD"), "{text:?}");
-        assert!(!model.terminal.primary().unwrap().selecting);
+        assert_eq!(
+            model.terminal.primary().unwrap().pointer,
+            Pointer::Idle
+        );
     }
 
     #[test]
@@ -1727,8 +1735,10 @@ mod tests {
         {
             let host = model.terminal.primary_mut().unwrap();
             host.wheel_remainder = 0.3;
-            host.pointer_button = Some(0);
-            host.selecting = true;
+            host.pointer = Pointer::Held {
+                button: 0,
+                selecting: true,
+            };
             host.hover_link = Some(crate::hyperlink::HoverLink {
                 line: 0,
                 uri: "https://example.com".to_string(),
@@ -1747,8 +1757,7 @@ mod tests {
         ));
         let host = model.terminal.primary().unwrap();
         assert_eq!(host.wheel_remainder, 0.0);
-        assert!(host.pointer_button.is_none());
-        assert!(!host.selecting);
+        assert_eq!(host.pointer, Pointer::Idle);
         assert!(host.hover_link.is_none());
         assert!(host.hover_probe.is_none());
     }
@@ -1817,8 +1826,13 @@ mod tests {
             .inject_output(b"HELLO WORLD\x1b[?1000h\x1b[?1006h");
         let mods = term_vt::Modifiers::empty();
         gesture_at(&mut model, Phase::Down, 1.0, 1.0, 1, mods);
-        assert_eq!(model.terminal.primary().unwrap().pointer_button, Some(0));
-        assert!(!model.terminal.primary().unwrap().selecting);
+        assert_eq!(
+            model.terminal.primary().unwrap().pointer,
+            Pointer::Held {
+                button: 0,
+                selecting: false
+            }
+        );
         gesture_at(&mut model, Phase::Move, 21.0, 1.0, 1, mods);
         gesture_at(&mut model, Phase::Up, 21.0, 1.0, 1, mods);
         let out = model.shared.take_output();
@@ -1834,7 +1848,10 @@ mod tests {
             .surface
             .selection_text()
             .is_none());
-        assert!(model.terminal.primary().unwrap().pointer_button.is_none());
+        assert_eq!(
+            model.terminal.primary().unwrap().pointer,
+            Pointer::Idle
+        );
     }
 
     #[test]

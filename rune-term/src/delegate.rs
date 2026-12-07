@@ -915,8 +915,7 @@ pub(crate) fn open_bare(
         rows,
         cell_px: (0, 0),
         wheel_remainder: 0.0,
-        pointer_button: None,
-        selecting: false,
+        pointer: rune_term_core::surfaces::Pointer::Idle,
         scrollbar: crate::scrollback::ScrollbarState::default(),
         hover_link: None,
         hover_probe: None,
@@ -1137,7 +1136,9 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             let Some(host) = model.terminal.get_mut(id) else {
                 return false;
             };
-            host.blink = !host.blink;
+            // The event says the blink mode changed, not which way: ask
+            // the surface for its current mode instead of flipping a guess.
+            host.blink = host.surface.cursor_blinks();
             true
         }
         Action::Progress { state, value } => {
@@ -1311,6 +1312,7 @@ mod tests {
     use crate::chrome::Node;
     use crate::model;
     use crate::split::Axis;
+    use base64::Engine as _;
     use rune::{Env, Runtime, Shell};
 
     fn host() -> Model {
@@ -1357,14 +1359,9 @@ mod tests {
         let surface = model.terminal.primary().unwrap().surface.id();
 
         // argv `vibe --resume s1` and cwd `/tmp`, both base64.
-        model
-            .terminal
-            .primary_mut()
-            .unwrap()
-            .surface
-            .inject_output(
-                b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
-            );
+        model.terminal.primary_mut().unwrap().surface.inject_output(
+            b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
+        );
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
         let record = model.pane_resume.get(&surface).expect("the record");
         assert_eq!(
@@ -1777,6 +1774,45 @@ mod tests {
             }
             other => panic!("expected one remaining leaf, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn removing_the_shown_surface_reports_focus_to_the_pane_that_replaces_it() {
+        let mut model = host();
+        let first = model.terminal.primary().unwrap().surface.id();
+        assert!(crate::chrome_view::split_focused(
+            &mut model,
+            Axis::Horizontal
+        ));
+        let second = crate::tabs::surface_of(&model.tabs[0]).expect("split surface");
+        crate::tabs::show_active(&mut model);
+        for id in [first, second] {
+            let host = model.terminal.get_mut(id).expect("pane");
+            host.surface.inject_output(b"\x1b[?1004h");
+        }
+        // The split already focused the new pane: drain that before the removal.
+        model.shared.take_output();
+        model.terminal.remove(second);
+        // The removed pane is told it lost focus; what is left has none yet.
+        assert_eq!(model.shared.take_output(), b"\x1b[O");
+        model.terminal.show(first);
+        assert_eq!(model.shared.take_output(), b"\x1b[I");
+    }
+
+    #[test]
+    fn a_blink_mode_change_reads_the_surface_instead_of_flipping() {
+        let mut model = host();
+        let id = model.terminal.primary().unwrap().surface.id();
+        let surface = Arc::clone(&model.terminal.primary().unwrap().surface);
+        surface.inject_output(b"\x1b[?12h");
+        assert!(apply_action(&mut model, id, Action::CursorBlinkingChange));
+        assert!(model.terminal.get(id).unwrap().blink);
+        // A second event with the mode still on must not flip it off.
+        assert!(apply_action(&mut model, id, Action::CursorBlinkingChange));
+        assert!(model.terminal.get(id).unwrap().blink);
+        surface.inject_output(b"\x1b[?12l");
+        assert!(apply_action(&mut model, id, Action::CursorBlinkingChange));
+        assert!(!model.terminal.get(id).unwrap().blink);
     }
 
     #[test]

@@ -24,6 +24,17 @@ pub struct Progress {
     pub value: u8,
 }
 
+/// The pointer's state on one surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pointer {
+    /// No button held: motion is bare.
+    #[default]
+    Idle,
+    /// A button is held: 0 left, 1 middle, 2 right. `selecting` when the
+    /// press started a local selection instead of going to the program.
+    Held { button: u8, selecting: bool },
+}
+
 /// A surface and everything drawn for it.
 pub struct HostSurface {
     /// Terminal surface.
@@ -52,10 +63,8 @@ pub struct HostSurface {
     pub cell_px: (u16, u16),
     /// Unconsumed wheel motion.
     pub wheel_remainder: f32,
-    /// Button held for a drag: 0 left, 1 middle, 2 right. `None` is bare motion.
-    pub pointer_button: Option<u8>,
-    /// A local selection is tracking the pointer. The program did not take the press.
-    pub selecting: bool,
+    /// What the pointer is doing: nothing, or a button held for a drag.
+    pub pointer: Pointer,
     /// Scrollbar state.
     pub scrollbar: ScrollbarState,
     /// Hovered link.
@@ -91,20 +100,27 @@ impl Surfaces {
         let id = host.surface.id();
         self.inner.insert(id, host);
         if self.shown.is_none() {
-            self.shown = Some(id);
+            self.set_shown(Some(id));
         }
     }
 
     /// The pane, the keys, and the grid follow this shell.
     pub fn show(&mut self, id: SurfaceId) {
-        if !self.inner.contains_key(&id) || self.shown == Some(id) {
+        self.set_shown(Some(id));
+    }
+
+    /// The one place `shown` changes, so the program's focus report always
+    /// matches it: the old shell is told it lost focus, the new one gained it.
+    fn set_shown(&mut self, next: Option<SurfaceId>) {
+        let next = next.filter(|id| self.inner.contains_key(id));
+        if self.shown == next {
             return;
         }
         if let Some(old) = self.shown.and_then(|old| self.inner.get(&old)) {
             old.surface.set_focus(false);
         }
-        self.shown = Some(id);
-        if let Some(new) = self.inner.get(&id) {
+        self.shown = next;
+        if let Some(new) = self.shown.and_then(|new| self.inner.get(&new)) {
             new.surface.set_focus(true);
         }
     }
@@ -116,11 +132,10 @@ impl Surfaces {
 
     /// Remove and return a surface by id.
     pub fn remove(&mut self, id: SurfaceId) -> Option<HostSurface> {
-        let host = self.inner.remove(&id)?;
         if self.shown == Some(id) {
-            self.shown = None;
+            self.set_shown(None);
         }
-        Some(host)
+        self.inner.remove(&id)
     }
 
     /// A surface by id.
