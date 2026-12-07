@@ -74,6 +74,7 @@ pub fn app() -> App<Model> {
     App::new(spec())
         .compositor(GridCompositor::default())
         .on_ime(ime::on_ime)
+        .on_popup_menu(|model: &mut Model, request, _tx| model.popup = Some(request))
         .on_modifiers(|model, mods, tx| {
             if model
                 .terminal
