@@ -414,7 +414,8 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       is dropped. Window sizes are saved per id, and the control socket lists
       every window (`tabs list [--window N]`) and closes one with its OS
       window (`quit --window N`). A keeper carries its tab's window id too,
-      so a restart brings tabs back to the windows they came from. Opening a
+      but adoption lands every kept tab in the primary window until a second
+      window can actually open. Opening a
       second window is still not wired, and cannot be at the pinned Rune:
       shared windows get no `Compositor` (`comp: None` in the shared host), so
       a second OS window could not paint a pane even with a correct model —

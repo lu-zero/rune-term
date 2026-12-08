@@ -257,18 +257,10 @@ pub(crate) fn adopt(model: &mut Model) {
     for (at, mut group) in groups.into_iter().enumerate() {
         let initial = at == 0;
         let saved_index = group.first().map_or(usize::MAX, |ad| ad.index);
-        let saved_window = group.first().map_or(0, |ad| ad.window);
-        // A window the model lacks is opened for the tab to land in.
-        let seeded = saved_window != 0 && !model.windows.contains_key(&saved_window);
-        if seeded {
-            let tab = model.active_tab(0).expect("a tab to seed the window");
-            model.open_window(tab, crate::chrome::TITLEBAR_H);
-            let id = model.window_ids().last().copied().unwrap_or(1);
-            if id != saved_window {
-                let window = model.windows.remove(&id).expect("the new window");
-                model.windows.insert(saved_window, window);
-            }
-        }
+        // The keeper records the window the tab was in, but until Rune can
+        // open a second window that paints (shared windows have no compositor
+        // at the pin), every kept tab comes back to the primary window.
+        let saved_window = 0;
         let focused_shell = group.iter().find(|ad| ad.active).map(|ad| ad.shell);
         let shape = group
             .iter()
@@ -289,13 +281,6 @@ pub(crate) fn adopt(model: &mut Model) {
                 let index = ad.index;
                 let shell = ad.shell;
                 let initial_pane = initial && first_pane && model.terminal.focus_primary().is_none();
-                if !initial_pane && seeded && first_pane {
-                    // A window opened for adoption holds a seed copy; the tab
-                    // that came back takes its place.
-                    if let Some(window) = model.window_mut(saved_window) {
-                        window.tabs.clear();
-                    }
-                }
                 first_pane = false;
                 if initial_pane {
                     let profile = ad.profile.clone();
@@ -1043,7 +1028,7 @@ mod tests {
     /// Each kept shell remembers the window it came from, so a restart
     /// brings two windows back as two, not as one strip.
     #[test]
-    fn kept_tabs_come_back_to_the_windows_they_came_from() {
+    fn kept_tabs_come_back_to_the_primary_window_until_a_second_can_open() {
         let root = std::env::temp_dir().join(format!("rune-term-windows-{}", std::process::id()));
         let dir = root.join("rune-term").join("keepers");
         let _ = fs::remove_dir_all(&root);
@@ -1094,13 +1079,10 @@ mod tests {
         assert_eq!(sockets, Some(2), "both keepers are listening");
         let mut model = crate::model::init();
         adopt(&mut model);
-        assert_eq!(
-            model.window_ids(),
-            vec![0, 1],
-            "the second window came back as its own"
-        );
-        assert_eq!(model.window(0).unwrap().tabs.len(), 1);
-        assert_eq!(model.window(1).unwrap().tabs.len(), 1);
+        // The keeper recorded window 1, but no second OS window can paint at
+        // the pinned Rune, so both kept tabs land in the primary window.
+        assert_eq!(model.window_ids(), vec![0], "one window is open");
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
         match previous {
             Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
             None => std::env::remove_var("XDG_RUNTIME_DIR"),
