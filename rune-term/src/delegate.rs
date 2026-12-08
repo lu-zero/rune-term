@@ -61,13 +61,14 @@ pub(crate) fn publish(shared: &Arc<Shared>) {
     *PUBLISHED.lock().expect("harness") = Some(Arc::clone(shared));
 }
 
-/// The window's last size, for the exit hook, which has no model.
-pub(crate) fn published_window_size() -> Option<crate::geometry::Size> {
+/// Every window's last size, for the exit hook, which has no model.
+pub(crate) fn published_window_sizes() -> crate::geometry::Sizes {
     PUBLISHED
         .lock()
         .expect("harness")
         .as_ref()
-        .and_then(|shared| shared.window_size())
+        .map(|shared| shared.window_sizes())
+        .unwrap_or_default()
 }
 
 /// The delegate's headless harness, when installed.
@@ -111,13 +112,17 @@ pub struct Shared {
     active_surface: Mutex<Option<SurfaceId>>,
     #[cfg(feature = "pty")]
     tab_index: Mutex<HashMap<SurfaceId, usize>>,
+    /// The window each surface's tab was in at handover, so a restart
+    /// brings the tabs back to the windows they came from.
+    #[cfg(feature = "pty")]
+    tab_window: Mutex<HashMap<SurfaceId, usize>>,
     /// Where a surface sits in its tab's split tree at handover: the leaf's
     /// id and the tab's shape, so a restart can rebuild the split.
     #[cfg(feature = "pty")]
     tab_shape: Mutex<HashMap<SurfaceId, (u32, String)>>,
     #[cfg(feature = "pty")]
     sessions: Mutex<Vec<crate::session_state::SavedSession>>,
-    window_size: Mutex<Option<(f32, f32)>>,
+    window_size: Mutex<std::collections::BTreeMap<usize, crate::geometry::Size>>,
     control: Mutex<
         Vec<(
             term_control::Request,
@@ -224,10 +229,12 @@ impl Shared {
             #[cfg(feature = "pty")]
             tab_index: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
+            tab_window: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
             tab_shape: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             sessions: Mutex::new(Vec::new()),
-            window_size: Mutex::new(None),
+            window_size: Mutex::new(std::collections::BTreeMap::new()),
             control: Mutex::new(Vec::new()),
             rearms: AtomicUsize::new(0),
             #[cfg(feature = "pty")]
@@ -308,14 +315,14 @@ impl Shared {
     /// Remember what the tab currently shows for this shell, for handover.
     #[cfg(feature = "pty")]
     fn note_tab_text(&self, id: SurfaceId, model: &Model) {
-        let text = crate::tabs::tab_of_surface(model, id).map(|index| {
-            let tab = &model.tabs[index];
+        let text = crate::tabs::tab_of_surface(model, id).and_then(|index| {
+            let tab = model.tab(0, index)?;
             let status = tab
                 .status
                 .as_ref()
                 .and_then(|status| serde_json::to_string(status).ok())
                 .unwrap_or_default();
-            (tab.title.clone(), status)
+            Some((tab.title.clone(), status))
         });
         // A tab that cleared its text writes the empty one over the old, so a
         // restart does not bring back what was dropped.
@@ -366,6 +373,24 @@ impl Shared {
     }
 
     #[cfg(feature = "pty")]
+    pub(crate) fn note_tab_window(&self, surface: SurfaceId, window: usize) {
+        self.tab_window
+            .lock()
+            .expect("tab window")
+            .insert(surface, window);
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn tab_window(&self, surface: SurfaceId) -> usize {
+        self.tab_window
+            .lock()
+            .expect("tab window")
+            .get(&surface)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[cfg(feature = "pty")]
     pub(crate) fn tab_index(&self, surface: SurfaceId) -> usize {
         self.tab_index
             .lock()
@@ -400,15 +425,18 @@ impl Shared {
             .contains_key(&surface)
     }
 
-    /// Keep the live window's size, written once at exit so a restart opens
-    /// at the same geometry.
-    pub(crate) fn note_window_size(&self, size: [f32; 2]) {
-        *self.window_size.lock().expect("window size") = Some((size[0], size[1]));
+    /// Keep one window's size, written once at exit so a restart opens each
+    /// window at the same geometry.
+    pub(crate) fn note_window_size(&self, window: usize, size: [f32; 2]) {
+        self.window_size
+            .lock()
+            .expect("window size")
+            .insert(window, (size[0], size[1]));
     }
 
-    /// The window's last size, for the exit hook.
-    pub(crate) fn window_size(&self) -> Option<crate::geometry::Size> {
-        *self.window_size.lock().expect("window size")
+    /// Every window's last size, for the exit hook.
+    pub(crate) fn window_sizes(&self) -> crate::geometry::Sizes {
+        self.window_size.lock().expect("window size").clone()
     }
 
     /// Remember the terminal modes so the adopted surface can re-enable them.
@@ -534,6 +562,18 @@ impl Shared {
         self.wake();
     }
 
+    /// How many events wait for a window's turn, in tests.
+    #[cfg(all(test, not(feature = "pty")))]
+    pub(crate) fn events_len(&self) -> usize {
+        self.events.lock().expect("events").len()
+    }
+
+    /// Put an event back at the front, for a window whose turn comes later.
+    pub(crate) fn push_front(&self, event: HostEvent) {
+        self.events.lock().expect("events").insert(0, event);
+        self.wake();
+    }
+
     fn wake(&self) {
         if let Some(waker) = self.waker.lock().expect("waker").as_ref() {
             waker();
@@ -622,8 +662,7 @@ pub fn setup(model: &mut Model, waker: Waker) {
     model.shared.set_waker(waker);
     crate::mux::start_queued_profile(model);
     let profile = model
-        .tabs
-        .get(model.active)
+        .active_tab(0)
         .map(|t| t.profile.clone())
         .unwrap_or_else(|| model.config.default_profile_name().to_owned());
     #[cfg(all(unix, feature = "pty"))]
@@ -637,7 +676,7 @@ pub fn setup(model: &mut Model, waker: Waker) {
         return;
     }
     let id = open_host(model, PANE_MARK, 0, 0, Some(&profile), None);
-    crate::chrome_view::attach_initial(model, id);
+    crate::chrome_view::attach_initial(model, 0, id);
     crate::mux::attach_queued(model);
 }
 
@@ -898,6 +937,7 @@ pub(crate) fn handover_all() {
             shared.mode_of(id),
             active == Some(id),
             shared.tab_index(id),
+            shared.tab_window(id),
             leaf,
             &tree,
             grid.as_bytes(),
@@ -949,9 +989,19 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         .shared
         .set_scroll_to_bottom(model.config.settings.scroll_to_bottom_on_input);
     crate::menu::sync(model);
+    // Each window runs poll in its own turn, over the one event queue, so an
+    // event is applied only in the turn of the window that owns it: the one
+    // `route` names, or this turn's own window for an event that names none.
+    let own = crate::model::window_id(tx.window_key()).unwrap_or(0);
     let events = model.shared.take_events();
     let mut chrome = false;
     for event in events {
+        let target = route(&event).and_then(|route| model.route_window(route));
+        if target.is_some_and(|target| target != own) {
+            // Another window's: put it back for that window's turn.
+            model.shared.push_front(event);
+            continue;
+        }
         if apply(model, event, tx) {
             chrome = true;
         }
@@ -989,32 +1039,36 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     // Rune reports a new titlebar height to `chrome_insets` from the next frame,
     // so grow or shrink now and give the strip a second frame at the new band.
-    let wanted = crate::chrome::titlebar_height(model);
-    if wanted != model.titlebar_h {
-        model.titlebar_h = wanted;
+    let wanted = crate::chrome::titlebar_height(model, 0);
+    if wanted != model.titlebar_h(0) {
+        model.set_titlebar_h(0, wanted);
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
     #[cfg(feature = "pty")]
     {
         let surfaces: Vec<SurfaceId> = model
-            .tabs
-            .iter()
+            .window(0)
+            .into_iter()
+            .flat_map(|window| &window.tabs)
             .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
             .collect();
-        for (index, tab) in model.tabs.iter().enumerate() {
-            if let Some(surface) = crate::tabs::surface_of(tab) {
-                model.shared.note_tab_index(surface, index);
-            }
-            crate::tabs::walk(&tab.root, &mut |leaf| {
-                if leaf.surface != 0 {
-                    model.shared.note_tab_shape(
-                        leaf.surface,
-                        leaf.id.0,
-                        crate::handover::encode_shape(&tab.root),
-                    );
+        for (window_id, window) in &model.windows {
+            for (index, tab) in window.tabs.iter().enumerate() {
+                if let Some(surface) = crate::tabs::surface_of(tab) {
+                    model.shared.note_tab_index(surface, index);
+                    model.shared.note_tab_window(surface, *window_id);
                 }
-            });
+                crate::tabs::walk(&tab.root, &mut |leaf| {
+                    if leaf.surface != 0 {
+                        model.shared.note_tab_shape(
+                            leaf.surface,
+                            leaf.id.0,
+                            crate::handover::encode_shape(&tab.root),
+                        );
+                    }
+                });
+            }
         }
         model.shared.note_sessions(crate::mux::snapshot(model));
         for surface in surfaces {
@@ -1023,14 +1077,26 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
                 model.shared.note_mode(surface, host.surface.full_mode());
             }
         }
-        model.shared.note_active_surface(
-            model
-                .tabs
-                .get(model.active)
-                .and_then(crate::tabs::surface_of),
-        );
+        let active_surface = model
+            .active_tab(0)
+            .and_then(|tab| crate::tabs::surface_of(&tab));
+        model.shared.note_active_surface(active_surface);
     }
     chrome
+}
+
+/// The window `event` is for, when it names one. Quitting, clipboard writes
+/// and the rest are the process's, and go to every window.
+fn route(event: &HostEvent) -> Option<crate::model::Route> {
+    match event {
+        HostEvent::Action { id, .. } | HostEvent::Close(id) => {
+            Some(crate::model::Route::Surface(*id))
+        }
+        HostEvent::Mux { group, .. } | HostEvent::MuxLost { group, .. } => {
+            Some(crate::model::Route::Group(*group))
+        }
+        _ => None,
+    }
 }
 
 fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
@@ -1090,8 +1156,8 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
     if model.terminal.is_empty() {
         tx.close_window();
     } else {
-        crate::tabs::show_active(model);
-        crate::tabs::focus_active(model, tx);
+        crate::tabs::show_active(model, 0);
+        crate::tabs::focus_active(model, 0, tx);
     }
     true
 }
@@ -1107,26 +1173,40 @@ pub(crate) fn forget_pane(model: &mut Model, surface: SurfaceId) {
 }
 
 fn drop_leaf(model: &mut Model, surface: SurfaceId) {
-    for index in 0..model.tabs.len() {
-        let neighbour = split::neighbour(&model.tabs[index].root, surface);
-        let (cols, rows) = crate::chrome_view::node_cells(&model.tabs[index].root);
-        match split::detach(model.tabs[index].root.clone(), surface) {
+    let window = model.window_of_surface(surface).unwrap_or(0);
+    let count = model.window(window).map_or(0, |w| w.tabs.len());
+    for index in 0..count {
+        let (root, neighbour, (cols, rows)) = {
+            let tab = &model.window(window).expect("a window").tabs[index];
+            let root = tab.root.clone();
+            (
+                root.clone(),
+                split::neighbour(&root, surface),
+                crate::chrome_view::node_cells(&root),
+            )
+        };
+        match split::detach(root, surface) {
             split::Detach::Missing(_) => continue,
             split::Detach::Rest(root) => {
-                if !split::contains_leaf(&root, model.tabs[index].focused) {
-                    model.tabs[index].focused =
-                        neighbour.unwrap_or_else(|| split::first_leaf(&root));
+                let scaled = split::scale(&root, cols, rows);
+                let tab = &mut model.window_mut(window).expect("a window").tabs[index];
+                if !split::contains_leaf(&root, tab.focused) {
+                    tab.focused = neighbour.unwrap_or_else(|| split::first_leaf(&root));
                 }
                 // The tab's rect is unchanged, so no layout pass would refit what is left.
-                model.tabs[index].root = split::scale(&root, cols, rows);
+                tab.root = scaled;
                 return;
             }
             split::Detach::Empty => {
-                model.tabs.remove(index);
-                if model.tabs.is_empty() {
-                    model.active = 0;
-                } else if model.active > index || model.active >= model.tabs.len() {
-                    model.active = model.active.saturating_sub(1);
+                let (left, active) = {
+                    let w = model.window_mut(window).expect("a window");
+                    w.tabs.remove(index);
+                    (w.tabs.len(), w.active)
+                };
+                if left == 0 {
+                    model.set_active(window, 0);
+                } else if active > index || active >= left {
+                    model.set_active(window, active.saturating_sub(1));
                 }
                 return;
             }
@@ -1424,8 +1504,6 @@ mod tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.primary().unwrap().surface.id();
-        crate::notify::take_posted();
-
         model
             .terminal
             .primary_mut()
@@ -1434,7 +1512,7 @@ mod tests {
             .inject_output(b"\x1b]9;done\x07");
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
         assert_eq!(
-            crate::notify::take_posted(),
+            crate::notify::take_posted(surface),
             Some((String::new(), "done".into(), "rune-term".into()))
         );
         assert_eq!(
@@ -1453,7 +1531,7 @@ mod tests {
             .inject_output(b"\x1b]777;notify;Build;the body\x07");
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
         assert_eq!(
-            crate::notify::take_posted(),
+            crate::notify::take_posted(surface),
             Some(("Build".into(), "the body".into(), "rune-term".into()))
         );
         assert_eq!(
@@ -1463,6 +1541,51 @@ mod tests {
         assert_eq!(model.notices.len(), 2);
         assert_eq!(model.notices[1].title, "Build");
         assert_eq!(model.notices[1].detail, "the body");
+    }
+
+    #[test]
+    /// An event for a surface no tab of this window shows is dropped whole:
+    /// another window owns it, and this one must not act on it.
+    #[test]
+    fn an_event_for_another_windows_surface_waits_for_that_window() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        // A second window owns a surface the first does not show.
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        assert_eq!(other, 1);
+        let elsewhere = surface + 1000;
+        let copy = model.tab(0, 0).expect("the tab");
+        model.window_mut(other).unwrap().tabs.push(copy);
+        model
+            .window_mut(other)
+            .unwrap()
+            .tabs
+            .last_mut()
+            .unwrap()
+            .root = crate::chrome::Node::Leaf(crate::chrome::Leaf {
+            id: crate::chrome::LeafId(99),
+            surface: elsewhere,
+            mark: 99,
+            cols: 80,
+            rows: 24,
+        });
+        model.shared.delegate().action(
+            elsewhere,
+            Action::SetTitle {
+                title: "theirs".to_owned(),
+                subtitle: None,
+            },
+        );
+        // This turn is window 0's, so the event stays queued for window 1.
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            model.shared.events_len(),
+            1,
+            "another window's event is put back, not applied"
+        );
+        let tab = model.active_tab(0).expect("the tab");
+        assert_ne!(tab.title, "theirs");
     }
 
     #[test]
@@ -1497,13 +1620,13 @@ mod tests {
                 subtitle: None,
             },
         ));
-        assert_eq!(model.tabs[0].title, "Claude Code");
+        assert_eq!(model.window(0).unwrap().tabs[0].title, "Claude Code");
         assert_eq!(
-            model.tabs[0].mru,
+            model.window(0).unwrap().tabs[0].mru,
             Some(surface),
             "the reporting pane is followed"
         );
-        let tab = model.tabs[0].clone();
+        let tab = model.tab(0, 0).expect("the tab");
         let status = tab.status.as_ref().expect("working status");
         assert_eq!(status.subtitle, "working · opencode");
         assert_eq!(status.indicator, "working");
@@ -1516,11 +1639,11 @@ mod tests {
 
         assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "a prompt drops working status"
         );
         assert!(
-            model.tabs[0].title.is_empty(),
+            model.window(0).unwrap().tabs[0].title.is_empty(),
             "a prompt clears the program's title, so the caption falls back"
         );
 
@@ -1529,7 +1652,7 @@ mod tests {
             ps(ProgramStatusEvent::Report(report(ProgramState::Done))),
         ));
         assert_eq!(
-            model.tabs[0]
+            model.window(0).unwrap().tabs[0]
                 .status
                 .as_ref()
                 .map(|s| s.indicator.as_str()),
@@ -1539,7 +1662,7 @@ mod tests {
         // even a done status: the subtitle area resets on exit.
         assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "a prompt drops done status too"
         );
 
@@ -1549,7 +1672,7 @@ mod tests {
         ));
         assert!(send(&mut model, ps(ProgramStatusEvent::Reset)));
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "a reset clears every status"
         );
     }
@@ -1581,13 +1704,13 @@ mod tests {
                 subtitle: None,
             },
         ));
-        assert_eq!(crate::chrome::tab_caption(&model, 0), "OSC name");
+        assert_eq!(crate::chrome::caption_for_test(&model, 0), "OSC name");
         assert!(send(
             &mut model,
             Action::ProgramStatus(ProgramStatusEvent::Report(report(Some("maki session")))),
         ));
         assert_eq!(
-            crate::chrome::tab_caption(&model, 0),
+            crate::chrome::caption_for_test(&model, 0),
             "maki session",
             "the record's title wins while it is set"
         );
@@ -1596,7 +1719,7 @@ mod tests {
             Action::ProgramStatus(ProgramStatusEvent::Report(report(None))),
         ));
         assert_eq!(
-            crate::chrome::tab_caption(&model, 0),
+            crate::chrome::caption_for_test(&model, 0),
             "OSC name",
             "without a record title the OSC title shows again"
         );
@@ -1624,7 +1747,7 @@ mod tests {
             &mut model,
             Action::ProgramStatus(ProgramStatusEvent::Report(report.clone())),
         ));
-        assert!(model.tabs[0].status.is_some());
+        assert!(model.window(0).unwrap().tabs[0].status.is_some());
         // User exit: 7577 clear=1, then vibe's trailing idle report.
         assert!(send(
             &mut model,
@@ -1638,7 +1761,7 @@ mod tests {
             }),
         ));
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "the clear drops the status"
         );
         assert!(!send(
@@ -1646,7 +1769,7 @@ mod tests {
             Action::ProgramStatus(ProgramStatusEvent::Report(report)),
         ));
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "the exited program's final report is stale and ignored"
         );
         // A new prompt re-enables reporting for whatever runs next. It need
@@ -1663,7 +1786,7 @@ mod tests {
             })),
         ));
         assert_eq!(
-            model.tabs[0]
+            model.window(0).unwrap().tabs[0]
                 .status
                 .as_ref()
                 .map(|s| s.indicator.as_str()),
@@ -1690,14 +1813,20 @@ mod tests {
         };
         assert!(send(&mut model, nested.clone()));
         assert_eq!(
-            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            model.window(0).unwrap().tabs[0]
+                .status
+                .as_ref()
+                .map(|s| s.subtitle.as_str()),
             Some("working · maki"),
             "a report with only a nested record still describes the tab"
         );
 
         assert!(send(&mut model, report_for("opencode")));
         assert_eq!(
-            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            model.window(0).unwrap().tabs[0]
+                .status
+                .as_ref()
+                .map(|s| s.subtitle.as_str()),
             Some("idle · opencode"),
             "the root record wins over a nested one"
         );
@@ -1710,7 +1839,10 @@ mod tests {
             },
         );
         assert_eq!(
-            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            model.window(0).unwrap().tabs[0]
+                .status
+                .as_ref()
+                .map(|s| s.subtitle.as_str()),
             Some("idle · opencode"),
             "clearing the nested record leaves the root alone"
         );
@@ -1723,7 +1855,7 @@ mod tests {
             },
         );
         assert!(
-            model.tabs[0].status.is_none(),
+            model.window(0).unwrap().tabs[0].status.is_none(),
             "the root clear drops every record beneath it"
         );
     }
@@ -1746,7 +1878,7 @@ mod tests {
         setup(&mut model, std::sync::Arc::new(|| {}));
         model.config.settings.in_app_notifications = false;
         model.config.settings.system_notifications = false;
-        crate::notify::take_posted();
+        let surface = model.terminal.primary().unwrap().surface.id();
 
         model
             .terminal
@@ -1759,8 +1891,10 @@ mod tests {
             "no chrome changed"
         );
         assert!(model.notices.is_empty(), "no window toast");
-        assert!(crate::notify::take_posted().is_none(), "no system post");
-        let surface = model.terminal.primary().unwrap().surface.id();
+        assert!(
+            crate::notify::take_posted(surface).is_none(),
+            "no system post"
+        );
         assert_eq!(
             model.notifications.get(&surface),
             Some(&(String::new(), "quiet".into())),
@@ -1775,7 +1909,7 @@ mod tests {
         model.shared.delegate().close_surface(id);
         let rt = latch(model, true);
         assert!(rt.state.terminal.primary().is_none());
-        assert!(rt.state.tabs.is_empty());
+        assert!(rt.state.window(0).unwrap().tabs.is_empty());
         assert_eq!(rt.shell_request, Some(Shell::Close));
     }
 
@@ -1784,9 +1918,10 @@ mod tests {
         let mut model = host();
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
-        let right = match &model.tabs[0].root {
+        let right = match &model.window(0).unwrap().tabs[0].root {
             Node::Split { right, .. } => match right.as_ref() {
                 Node::Leaf(leaf) => leaf.surface,
                 other => panic!("expected the new leaf, got {other:?}"),
@@ -1800,8 +1935,14 @@ mod tests {
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
         assert_eq!(rt.state.terminal.primary().unwrap().surface.id(), left);
-        assert!(matches!(rt.state.tabs[0].root, Node::Leaf(_)));
-        assert_eq!(rt.state.tabs[0].focused, crate::chrome::LEAF);
+        assert!(matches!(
+            rt.state.window(0).unwrap().tabs[0].root,
+            Node::Leaf(_)
+        ));
+        assert_eq!(
+            rt.state.window(0).unwrap().tabs[0].focused,
+            crate::chrome::LEAF
+        );
     }
 
     #[test]
@@ -1811,7 +1952,7 @@ mod tests {
         let rt = latch(model, false);
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
-        assert_eq!(rt.state.tabs.len(), 1);
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1);
     }
 
     #[test]
@@ -1819,9 +1960,10 @@ mod tests {
         let mut model = host();
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
-        let (left_surface, right_surface, right_id) = match &model.tabs[0].root {
+        let (left_surface, right_surface, right_id) = match &model.window(0).unwrap().tabs[0].root {
             Node::Split { left, right, .. } => {
                 let (left, right) = match (left.as_ref(), right.as_ref()) {
                     (Node::Leaf(l), Node::Leaf(r)) => (l, r),
@@ -1833,6 +1975,7 @@ mod tests {
         };
         assert!(!crate::chrome_view::focus_leaf(
             &mut model,
+            0,
             right_id,
             &mut rune::Tx::default()
         ));
@@ -1842,7 +1985,7 @@ mod tests {
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
         assert_eq!(rt.state.terminal.shown_id(), Some(left_surface));
-        let tab = rt.state.tabs[0].clone();
+        let tab = rt.state.tab(0, 0).expect("the remaining tab");
         match &tab.root {
             Node::Leaf(leaf) => {
                 assert_eq!(leaf.surface, left_surface);
@@ -1858,10 +2001,12 @@ mod tests {
         let first = model.terminal.primary().unwrap().surface.id();
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
-        let second = crate::tabs::surface_of(&model.tabs[0]).expect("split surface");
-        crate::tabs::show_active(&mut model);
+        let second =
+            crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).expect("split surface");
+        crate::tabs::show_active(&mut model, 0);
         for id in [first, second] {
             let host = model.terminal.get_mut(id).expect("pane");
             host.surface.inject_output(b"\x1b[?1004h");
@@ -1894,19 +2039,21 @@ mod tests {
     #[test]
     fn closing_shell_in_background_tab_updates_that_tab() {
         let mut model = host();
-        assert!(crate::tabs::open(&mut model));
-        assert!(crate::tabs::select(&mut model, 0));
-        let bg_surface = crate::tabs::surface_of(&model.tabs[1]).expect("bg tab surface");
-        let active_surface = crate::tabs::surface_of(&model.tabs[0]).expect("active tab surface");
+        assert!(crate::tabs::open(&mut model, 0));
+        assert!(crate::tabs::select(&mut model, 0, 0));
+        let bg_surface =
+            crate::tabs::surface_of(&model.window(0).unwrap().tabs[1]).expect("bg tab surface");
+        let active_surface =
+            crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).expect("active tab surface");
         model.shared.delegate().close_surface(bg_surface);
         let rt = latch(model, true);
         assert!(rt.shell_request.is_none());
-        assert_eq!(rt.state.tabs.len(), 1);
-        assert_eq!(rt.state.active, 0);
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1);
+        assert_eq!(rt.state.active(0), 0);
         assert_eq!(rt.state.terminal.len(), 1);
         assert_eq!(rt.state.terminal.shown_id(), Some(active_surface));
         assert_eq!(
-            crate::tabs::surface_of(&rt.state.tabs[0]),
+            crate::tabs::surface_of(&rt.state.window(0).unwrap().tabs[0]),
             Some(active_surface)
         );
     }
@@ -2005,8 +2152,8 @@ mod pty_tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.primary().unwrap().surface.id();
-        model.tabs[0].title = "kept title".to_owned();
-        model.tabs[0].status = Some(crate::chrome::TabStatus {
+        model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
+        model.window_mut(0).unwrap().tabs[0].status = Some(crate::chrome::TabStatus {
             subtitle: "kept subtitle".to_owned(),
             ..crate::chrome::TabStatus::default()
         });
@@ -2024,10 +2171,10 @@ mod pty_tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.primary().unwrap().surface.id();
-        model.tabs[0].title = "kept title".to_owned();
+        model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
         poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(model.shared.tab_text(surface).0, "kept title");
-        model.tabs[0].title.clear();
+        model.window_mut(0).unwrap().tabs[0].title.clear();
         poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(
             model.shared.tab_text(surface),

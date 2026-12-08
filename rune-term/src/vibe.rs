@@ -102,7 +102,10 @@ fn grouped_from(
         }
     }
     if let Some(current) = current {
-        if let Some(at) = groups.iter().position(|(key, _)| key.as_deref() == Some(current)) {
+        if let Some(at) = groups
+            .iter()
+            .position(|(key, _)| key.as_deref() == Some(current))
+        {
             let group = groups.remove(at);
             groups.insert(0, group);
         }
@@ -162,7 +165,7 @@ pub(crate) fn label(session: &Session) -> String {
 /// arguments, the session's directory.
 pub(crate) fn open(model: &mut Model, args: &[String], cwd: Option<&str>) {
     let profile = model.config.default_profile_name().to_owned();
-    crate::tabs::open_program(model, &profile, "vibe", args, cwd);
+    crate::tabs::open_program(model, 0, &profile, "vibe", args, cwd);
     invalidate();
 }
 
@@ -256,12 +259,31 @@ mod tests {
 
     #[test]
     fn grouping_puts_the_current_folder_first() {
-        let dir = std::env::temp_dir().join(format!("rune-term-vibe-grouped-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rune-term-vibe-grouped-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("the sessions dir");
-        write_session(&dir, "session_20260801_000000_00001", "id-1", "old", "/tmp/other");
-        write_session(&dir, "session_20260802_000000_00002", "id-2", "new", "/tmp/here");
-        write_session(&dir, "session_20260803_000000_00003", "id-3", "newer", "/tmp/here");
+        write_session(
+            &dir,
+            "session_20260801_000000_00001",
+            "id-1",
+            "old",
+            "/tmp/other",
+        );
+        write_session(
+            &dir,
+            "session_20260802_000000_00002",
+            "id-2",
+            "new",
+            "/tmp/here",
+        );
+        write_session(
+            &dir,
+            "session_20260803_000000_00003",
+            "id-3",
+            "newer",
+            "/tmp/here",
+        );
         let groups = grouped_from(scan(&dir, LISTED), Some("/tmp/here"));
         let keys: Vec<Option<&str>> = groups.iter().map(|(k, _)| k.as_deref()).collect();
         assert_eq!(keys, vec![Some("/tmp/here"), Some("/tmp/other")]);

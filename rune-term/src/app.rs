@@ -62,6 +62,7 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
 /// runs `Server::drop`), so a failed `rune-term-ctl ping` means the exit is
 /// fully done and the next instance can adopt.
 fn exit_hook() {
+    crate::geometry::save(delegate::published_window_sizes());
     #[cfg(all(unix, feature = "pty"))]
     delegate::handover_all();
     crate::ipc::cleanup_own_sockets();
@@ -88,7 +89,7 @@ pub fn app() -> App<Model> {
 }
 
 fn spec() -> AppSpec<Model> {
-    let size = crate::geometry::load().unwrap_or((800.0, 500.0));
+    let size = crate::geometry::load_window(0).unwrap_or((800.0, 500.0));
     AppSpec {
         setup: Some(delegate::setup),
         poll: Some(delegate::poll),
@@ -97,6 +98,9 @@ fn spec() -> AppSpec<Model> {
     }
 }
 
+/// Open another window on this app, with its own tabs. Rune runs it as a
+/// shared window over the same `Model`, so its view draws the window keyed
+/// `window-N` while the existing ones keep theirs.
 /// Applies `window_points`, terminal surface resize, and `live_only`.
 /// The caller stores `cols`, `rows`, and `cell_px` on the host when needed.
 pub fn perform_resize(tx: &mut Tx, host: &crate::surfaces::HostSurface, effect: ResizeEffect) {
@@ -211,7 +215,7 @@ impl Compositor<Model> for GridCompositor {
         let color = chrome::slot_premul(f.rt.state.palette.bg, srgb_blend);
         let blinking = f.rt.state.terminal.primary().is_some_and(|host| host.blink);
         let cursor_on = f.rt.state.terminal.blink_phase_on() || !blinking;
-        let visible = crate::chrome_view::visible(&f.rt.state);
+        let visible = crate::chrome_view::visible(&f.rt.state, 0);
         let rects = pane_rects(&f.rt.instances);
         // A split's leaves fit themselves on layout. The lone pane is fitted to
         // the rect it is about to draw, which layout reports a frame late.

@@ -45,8 +45,8 @@ pub(crate) struct Closing {
 }
 
 /// Closing tab `index` as a whole.
-pub(crate) fn tab(model: &Model, index: usize) -> Option<Close> {
-    let tab = model.tabs.get(index)?;
+pub(crate) fn tab(model: &Model, window: crate::model::WindowId, index: usize) -> Option<Close> {
+    let tab = model.tab(window, index)?;
     match (tab.group, tab.window) {
         (Some(group), Some(window)) => Some(Close::Hide { group, window }),
         _ => crate::tabs::surfaces_of(&tab.root)
@@ -56,28 +56,41 @@ pub(crate) fn tab(model: &Model, index: usize) -> Option<Close> {
     }
 }
 
-fn index_of(model: &Model, close: Close) -> Option<usize> {
-    model.tabs.iter().position(|tab| match close {
-        Close::Tab(id) => crate::tabs::surfaces_of(&tab.root).contains(&id),
-        Close::Hide { group, window } => tab.group == Some(group) && tab.window == Some(window),
-        _ => false,
-    })
+fn index_of(model: &Model, window: crate::model::WindowId, close: Close) -> Option<usize> {
+    model
+        .window(window)?
+        .tabs
+        .iter()
+        .position(|tab| match close {
+            Close::Tab(id) => crate::tabs::surfaces_of(&tab.root).contains(&id),
+            Close::Hide { group, window: mux } => {
+                tab.group == Some(group) && tab.window == Some(mux)
+            }
+            _ => false,
+        })
 }
 
-pub(crate) fn request(model: &mut Model, close: Close, tx: &mut Tx) {
+pub(crate) fn request(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    close: Close,
+    tx: &mut Tx,
+) {
     if !model.config.settings.confirm_close {
         perform(model, close, tx);
         return;
     }
     let running = match close {
         Close::Pane(id) => model.shared.running(id).into_iter().collect(),
-        Close::Tab(_) => match index_of(model, close).map(|index| &model.tabs[index]) {
-            Some(tab) => crate::tabs::surfaces_of(&tab.root)
-                .into_iter()
-                .filter_map(|id| model.shared.running(id))
-                .collect(),
-            None => Vec::new(),
-        },
+        Close::Tab(_) => {
+            match index_of(model, window, close).and_then(|index| model.tab(window, index)) {
+                Some(tab) => crate::tabs::surfaces_of(&tab.root)
+                    .into_iter()
+                    .filter_map(|id| model.shared.running(id))
+                    .collect(),
+                None => Vec::new(),
+            }
+        }
         Close::Hide { .. } => Vec::new(),
         Close::SessionPane { .. } | Close::SessionWindow { .. } => {
             crate::mux::ask_running(model, close);
@@ -109,8 +122,8 @@ fn perform(model: &mut Model, close: Close, tx: &mut Tx) {
             crate::delegate::drop_closed(model, id, tx);
         }
         Close::Tab(_) | Close::Hide { .. } => {
-            if let Some(index) = index_of(model, close) {
-                crate::tabs::close(model, index, tx);
+            if let Some(index) = index_of(model, 0, close) {
+                crate::tabs::close(model, 0, index, tx);
             }
         }
         Close::SessionPane { .. } | Close::SessionWindow { .. } => crate::mux::kill(model, close),

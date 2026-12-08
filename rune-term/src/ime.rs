@@ -33,7 +33,7 @@ pub fn mount_caret(
 /// The Option keys the active tab's profile makes Alt.
 pub fn option_as_alt(model: &Model) -> rune::OptionAsAlt {
     use crate::settings::OptionAsAlt;
-    let Some(tab) = model.tabs.get(model.active) else {
+    let Some(tab) = model.active_tab(0) else {
         return rune::OptionAsAlt::None;
     };
     match model.config.option_as_alt(&tab.profile) {

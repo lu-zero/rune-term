@@ -42,6 +42,9 @@ fn main() {
     let index = arg("--index")
         .and_then(|value| value.parse().ok())
         .unwrap_or(usize::MAX);
+    let window = arg("--window")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
     let leaf = arg("--leaf")
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
@@ -59,6 +62,7 @@ fn main() {
         mode,
         active,
         index,
+        window,
         leaf,
         &tree,
         &scrollback,
@@ -119,6 +123,7 @@ fn serve(
     mode: u32,
     active: bool,
     index: usize,
+    window: usize,
     leaf: u32,
     tree: &str,
     scrollback: &[u8],
@@ -183,6 +188,7 @@ fn serve(
                     mode,
                     active,
                     index,
+                    window,
                     leaf,
                     tree,
                     scrollback,
@@ -211,6 +217,7 @@ fn serve_connection(
     mode: u32,
     active: bool,
     index: usize,
+    window: usize,
     leaf: u32,
     tree: &str,
     scrollback: &[u8],
@@ -225,7 +232,7 @@ fn serve_connection(
     let _ = stream.write_all(scrollback);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\noffset={offset}\nleaf={leaf}\ntree={tree}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\nwindow={window}\noffset={offset}\nleaf={leaf}\ntree={tree}\n",
             profile.clone().unwrap_or_default(),
             u8::from(active)
         )

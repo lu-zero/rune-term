@@ -768,8 +768,7 @@ pub fn restore(model: &mut SettingsModel) {
 /// pitch, and the window size that keeps the grid's cell count.
 fn apply(model: &mut Model, config: &ConfigFile, tx: &mut Tx) {
     let profile = model
-        .tabs
-        .get(model.active)
+        .active_tab(0)
         .map(|tab| tab.profile.clone())
         .unwrap_or_default();
     let resolved = config.resolve_profile(&profile);

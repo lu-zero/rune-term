@@ -13,11 +13,50 @@ use crate::settings_ui::SettingsModel;
 use crate::theme::Palette;
 use rune_term_core::hyperlink::HoverLink;
 
-pub struct Model {
-    pub engine: Engine,
+/// One OS window's terminal state: its tabs, the selected one, and the strip
+/// height it was last laid out at. It lives in [`Shared`], so a second window
+/// is another of these rather than another process; a [`Model`] is the view of
+/// one.
+pub struct Window {
     pub tabs: Vec<Tab>,
     pub tab_groups: Vec<TabGroup>,
     pub active: usize,
+    pub titlebar_h: f32,
+}
+
+impl Window {
+    pub fn new(tabs: Vec<Tab>, tab_groups: Vec<TabGroup>, active: usize, titlebar_h: f32) -> Self {
+        Self {
+            tabs,
+            tab_groups,
+            active,
+            titlebar_h,
+        }
+    }
+}
+
+/// The window id a Rune key names, None for a key no window has.
+pub fn window_id(key: Option<&str>) -> Option<WindowId> {
+    match key? {
+        MAIN_WINDOW => Some(0),
+        key => key.strip_prefix("window-")?.parse().ok(),
+    }
+}
+
+/// A window's id. The primary window is 0; each opened one takes the next.
+pub type WindowId = usize;
+
+/// The key Rune gives the primary window, and the prefix of every other.
+pub const MAIN_WINDOW: &str = "main";
+
+pub struct Model {
+    pub engine: Engine,
+    /// Every open window's state, by id. Rune runs them as shared windows over
+    /// this one `Model`, handing out `&mut` one window at a time, so the map
+    /// needs no lock of its own: each view draws the window its key names.
+    pub windows: std::collections::BTreeMap<WindowId, Window>,
+    /// The id the next opened window takes.
+    pub(crate) next_window: WindowId,
     pub terminal: rune_term_core::terminal::Terminal,
     pub cell_points: (f32, f32),
     pub scale: f32,
@@ -53,8 +92,6 @@ pub struct Model {
     pub(crate) pane_exited: std::collections::HashSet<term_vt::SurfaceId>,
     /// The cwd last shown in a tab's caption, so a change redraws the strip.
     pub(crate) cwd_seen: HashMap<term_vt::SurfaceId, String>,
-    /// The titlebar height the window was last set to.
-    pub(crate) titlebar_h: f32,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
     /// A drop just ended on the strip. Rune runs the press its release also makes after it.
     pub(crate) strip_dropped: bool,
@@ -77,6 +114,124 @@ pub struct Model {
     pub(crate) hosts: Vec<crate::mux::Target>,
 }
 
+/// Which window an event is for: the one that shows `surface`, or the one
+/// attached to a multiplexer `group`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Surface(term_vt::SurfaceId),
+    Group(crate::chrome::TabGroupId),
+}
+
+impl Model {
+    /// The window this view draws, from the key Rune gave it. A runtime with
+    /// no key (a test, a headless run) draws the primary one.
+    pub fn view_window(&self, cx: &rune::Cx<Model>) -> WindowId {
+        window_id(cx.window_key()).unwrap_or(0)
+    }
+
+    /// Window `id`, or the primary one when it is no longer open: a closed
+    /// window's last event must not panic.
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.get(&id).or_else(|| self.windows.get(&0))
+    }
+
+    /// Window `id` for a write, with the same fallback.
+    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        if self.windows.contains_key(&id) {
+            self.windows.get_mut(&id)
+        } else {
+            self.windows.get_mut(&0)
+        }
+    }
+
+    /// Every open window id, in order.
+    pub fn window_ids(&self) -> Vec<WindowId> {
+        self.windows.keys().copied().collect()
+    }
+
+    /// Add a window, with the tabs it starts from, and return its id.
+    pub fn open_window(&mut self, tab: Tab, titlebar_h: f32) -> WindowId {
+        let id = self.next_window;
+        self.next_window += 1;
+        self.windows
+            .insert(id, Window::new(vec![tab], Vec::new(), 0, titlebar_h));
+        id
+    }
+
+    /// The window holding `surface`, by tab tree.
+    pub fn window_of_surface(&self, surface: term_vt::SurfaceId) -> Option<WindowId> {
+        self.windows.iter().find_map(|(id, window)| {
+            window
+                .tabs
+                .iter()
+                .any(|tab| crate::tabs::surfaces_of(&tab.root).contains(&surface))
+                .then_some(*id)
+        })
+    }
+
+    /// The window attached to or showing multiplexer `group`.
+    pub fn window_of_group(&self, group: crate::chrome::TabGroupId) -> Option<WindowId> {
+        self.windows.iter().find_map(|(id, window)| {
+            let shows = window.tabs.iter().any(|tab| tab.group == Some(group))
+                || window.tab_groups.iter().any(|entry| entry.id == group);
+            shows.then_some(*id)
+        })
+    }
+
+    /// Which window `route` names, if one is open.
+    pub fn route_window(&self, route: Route) -> Option<WindowId> {
+        match route {
+            Route::Surface(surface) => self.window_of_surface(surface),
+            Route::Group(group) => self.window_of_group(group),
+        }
+    }
+
+    /// Whether any open window owns `route`.
+    pub fn routes(&self, route: Route) -> bool {
+        self.route_window(route).is_some()
+    }
+
+    /// The tab at `index` of window `id`, copied out.
+    pub fn tab(&self, id: WindowId, index: usize) -> Option<Tab> {
+        self.window(id)?.tabs.get(index).cloned()
+    }
+
+    /// The selected tab of window `id`, copied out.
+    pub fn active_tab(&self, id: WindowId) -> Option<Tab> {
+        let active = self.active(id);
+        self.tab(id, active)
+    }
+
+    /// The group with `id`, copied out.
+    pub fn tab_group(&self, window: WindowId, id: crate::chrome::TabGroupId) -> Option<TabGroup> {
+        self.window(window)?
+            .tab_groups
+            .iter()
+            .find(|group| group.id == id)
+            .cloned()
+    }
+
+    pub fn active(&self, id: WindowId) -> usize {
+        self.window(id).map_or(0, |window| window.active)
+    }
+
+    pub fn set_active(&mut self, id: WindowId, active: usize) {
+        if let Some(window) = self.window_mut(id) {
+            window.active = active;
+        }
+    }
+
+    pub fn titlebar_h(&self, id: WindowId) -> f32 {
+        self.window(id).map_or(0.0, |window| window.titlebar_h)
+    }
+
+    pub fn set_titlebar_h(&mut self, id: WindowId, height: f32) {
+        if let Some(window) = self.window_mut(id) {
+            window.titlebar_h = height;
+        }
+    }
+}
+
 pub fn init() -> Model {
     let pending_inject = delegate::take_inject();
     let inject_when_sized = match pending_inject {
@@ -95,27 +250,29 @@ pub fn init() -> Model {
     let face = term_grid::Face::load(&resolved.font_family);
     let palette = config.resolve_palette();
     let profile = config.default_profile_name().to_owned();
+    let tabs = vec![Tab {
+        title: "rune-term".to_string(),
+        profile,
+        root: Node::Leaf(Leaf {
+            id: LEAF,
+            surface: 0,
+            mark: PANE_MARK,
+            cols: 80,
+            rows: 24,
+        }),
+        focused: LeafId(LEAF.0),
+        group: None,
+        window: None,
+        window_name: None,
+        fit: None,
+        status: None,
+        mru: None,
+    }];
+    let window = Window::new(tabs, Vec::new(), 0, crate::chrome::TITLEBAR_H);
     Model {
         engine,
-        tabs: vec![Tab {
-            title: "rune-term".to_string(),
-            profile,
-            root: Node::Leaf(Leaf {
-                id: LEAF,
-                surface: 0,
-                mark: PANE_MARK,
-                cols: 80,
-                rows: 24,
-            }),
-            focused: LeafId(LEAF.0),
-            group: None,
-            window: None,
-            fit: None,
-            status: None,
-            mru: None,
-        }],
-        tab_groups: Vec::new(),
-        active: 0,
+        windows: std::collections::BTreeMap::from([(0, window)]),
+        next_window: 1,
         terminal: rune_term_core::terminal::Terminal::new(palette.name.clone()),
         cell_points: metrics::cell_points_for(&face, font_size),
         scale: 1.0,
@@ -137,7 +294,6 @@ pub fn init() -> Model {
         pane_resume: HashMap::new(),
         pane_exited: std::collections::HashSet::new(),
         cwd_seen: HashMap::new(),
-        titlebar_h: crate::chrome::TITLEBAR_H,
         strip_drag: None,
         strip_dropped: false,
         settings: None,
@@ -150,5 +306,49 @@ pub fn init() -> Model {
         _ipc: Some(crate::ipc::start(shared)),
         muxes: Vec::new(),
         hosts: Vec::new(),
+    }
+}
+
+#[cfg(all(test, not(feature = "pty")))]
+mod tests {
+    use super::*;
+
+    fn host() -> Model {
+        let mut model = init();
+        crate::delegate::setup(&mut model, std::sync::Arc::new(|| {}));
+        model
+    }
+
+    /// The event's owner is the window whose tab tree shows its surface, or
+    /// which is attached to its multiplexer group; one with neither is not.
+    #[test]
+    fn a_window_owns_only_the_surfaces_and_groups_it_shows() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        let shown = model
+            .active_tab(0)
+            .and_then(|tab| crate::tabs::surface_of(&tab));
+        let shown = shown.expect("the active tab's surface");
+        assert!(model.routes(Route::Surface(shown)));
+        assert!(
+            !model.routes(Route::Surface(shown + 1000)),
+            "a surface no tab shows is no window's"
+        );
+        let group = crate::chrome::TabGroupId(42);
+        assert!(!model.routes(Route::Group(group)), "no such group yet");
+        model
+            .window_mut(0)
+            .unwrap()
+            .tab_groups
+            .push(crate::chrome::TabGroup {
+                id: group,
+                label: "dev".to_owned(),
+                collapsed: false,
+                lost: false,
+            });
+        assert!(
+            model.routes(Route::Group(group)),
+            "a window attached to the group owns its events"
+        );
     }
 }

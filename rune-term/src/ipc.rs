@@ -301,13 +301,13 @@ fn handle_request(req: Request, socket_path: &Path, shared: &Arc<Shared>) -> Res
             };
             Response::Profile { profile }
         }
-        Request::ListTabs | Request::Subscribe { .. } => bridge_to_ui(req, shared),
+        Request::ListTabs { .. } | Request::Subscribe { .. } => bridge_to_ui(req, shared),
         Request::Handover { on } => {
             #[cfg(all(unix, feature = "pty"))]
             crate::handover::set_requested(on);
             Response::Handover { on }
         }
-        Request::Quit => bridge_to_ui(req, shared),
+        Request::Quit { .. } => bridge_to_ui(req, shared),
     }
 }
 
@@ -360,8 +360,8 @@ fn profile_info(cfg: &ConfigFile, name: &str) -> ProfileInfo {
 /// Called from the UI thread (poll).
 pub(crate) fn handle_control_request(model: &mut Model, req: Request) -> Response {
     match req {
-        Request::ListTabs => Response::Tabs {
-            windows: vec![snapshot_window(model)],
+        Request::ListTabs { window } => Response::Tabs {
+            windows: snapshot_windows(model, window),
         },
         Request::Info => Response::Info {
             app: AppInfo {
@@ -411,51 +411,79 @@ pub(crate) fn handle_control_request(model: &mut Model, req: Request) -> Respons
             crate::handover::set_requested(on);
             Response::Handover { on }
         }
-        Request::Quit => {
-            model.shared.push(HostEvent::Quit);
-            Response::Quit
-        }
+        Request::Quit { window } => match window {
+            // One window goes; the rest of the instance keeps running.
+            Some(id) if model.window_ids().len() > 1 && model.windows.contains_key(&id) => {
+                model.windows.remove(&id);
+                Response::Quit
+            }
+            Some(id) if !model.windows.contains_key(&id) => Response::Error {
+                code: "no_window".to_owned(),
+                message: format!("no window {id}"),
+            },
+            _ => {
+                model.shared.push(HostEvent::Quit);
+                Response::Quit
+            }
+        },
     }
 }
 
-fn snapshot_window(model: &Model) -> WindowInfo {
-    let tabs = model
-        .tabs
+/// Every window, or only `only`, each with its tabs. Ids are the model's,
+/// the primary window's first.
+fn snapshot_windows(model: &Model, only: Option<usize>) -> Vec<WindowInfo> {
+    let terminal = &model.terminal;
+    model
+        .windows
         .iter()
-        .enumerate()
-        .map(|(index, tab)| snapshot_tab(model, index, tab))
-        .collect();
-    WindowInfo {
-        id: "window-1".to_owned(),
-        focused: true,
-        tabs,
-    }
+        .filter(|(id, _)| only.is_none_or(|only| only == **id))
+        .map(|(id, window)| WindowInfo {
+            id: format!("window-{id}"),
+            active: *id == 0,
+            focused: *id == 0,
+            tabs: window
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| snapshot_tab(window, terminal, index, tab))
+                .collect(),
+        })
+        .collect()
 }
 
-fn snapshot_tab(model: &Model, index: usize, tab: &crate::chrome::Tab) -> TabInfo {
-    let panes = collect_panes(model, &tab.root, tab.focused);
+fn snapshot_tab(
+    window: &crate::model::Window,
+    terminal: &rune_term_core::terminal::Terminal,
+    index: usize,
+    tab: &crate::chrome::Tab,
+) -> TabInfo {
+    let panes = collect_panes_in(window, terminal, &tab.root, tab.focused);
     TabInfo {
         id: format!("tab-{}", index + 1),
         index,
         title: tab.title.clone(),
         profile: tab.profile.clone(),
-        active: index == model.active,
+        active: index == window.active,
         panes,
     }
 }
 
-fn collect_panes(
-    model: &Model,
+/// Panes of a tab. The terminal store has their live geometry; a leaf
+/// without a surface keeps the geometry the split gave it.
+fn collect_panes_in(
+    window: &crate::model::Window,
+    terminal: &rune_term_core::terminal::Terminal,
     node: &crate::chrome::Node,
     focused: crate::chrome::LeafId,
 ) -> Vec<PaneInfo> {
     let mut out = Vec::new();
-    collect_panes_inner(model, node, focused, &mut out);
+    collect_panes_inner(window, terminal, node, focused, &mut out);
     out
 }
 
 fn collect_panes_inner(
-    model: &Model,
+    window: &crate::model::Window,
+    terminal: &rune_term_core::terminal::Terminal,
     node: &crate::chrome::Node,
     focused: crate::chrome::LeafId,
     out: &mut Vec<PaneInfo>,
@@ -463,7 +491,7 @@ fn collect_panes_inner(
     match node {
         crate::chrome::Node::Leaf(leaf) => {
             let (cols, rows, backend, session, mode) =
-                if let Some(host) = model.terminal.get(leaf.surface) {
+                if let Some(host) = terminal.get(leaf.surface) {
                     (
                         host.cols,
                         host.rows,
@@ -485,8 +513,8 @@ fn collect_panes_inner(
             });
         }
         crate::chrome::Node::Split { left, right, .. } => {
-            collect_panes_inner(model, left, focused, out);
-            collect_panes_inner(model, right, focused, out);
+            collect_panes_inner(window, terminal, left, focused, out);
+            collect_panes_inner(window, terminal, right, focused, out);
         }
     }
 }
@@ -494,6 +522,43 @@ fn collect_panes_inner(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A listing names every window (or the one asked for), and quitting one
+    /// window leaves the others open.
+    #[cfg(all(test, not(feature = "pty")))]
+    #[test]
+    fn a_listing_covers_each_window_and_a_quit_can_take_one() {
+        let mut model = crate::model::init();
+        crate::delegate::setup(&mut model, std::sync::Arc::new(|| {}));
+        let tab = model.tab(0, 0).expect("the tab");
+        model.open_window(tab, 38.0);
+        let Response::Tabs { windows } =
+            handle_control_request(&mut model, Request::ListTabs { window: None })
+        else {
+            panic!("a listing");
+        };
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].id, "window-0");
+        assert!(windows[0].active);
+        assert_eq!(windows[1].id, "window-1");
+        assert!(!windows[1].active);
+        let Response::Tabs { windows } =
+            handle_control_request(&mut model, Request::ListTabs { window: Some(1) })
+        else {
+            panic!("a listing");
+        };
+        assert_eq!(windows.len(), 1, "only the window asked for");
+        assert_eq!(windows[0].id, "window-1");
+        assert!(matches!(
+            handle_control_request(&mut model, Request::Quit { window: Some(1) }),
+            Response::Quit
+        ));
+        assert_eq!(model.window_ids(), vec![0], "the other window stays");
+        assert!(matches!(
+            handle_control_request(&mut model, Request::Quit { window: Some(9) }),
+            Response::Error { .. }
+        ));
+    }
 
     #[test]
     fn a_socket_another_instance_took_neither_hangs_the_close_nor_goes_away() {

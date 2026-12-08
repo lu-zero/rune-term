@@ -18,14 +18,15 @@ use crate::search;
 use crate::split::Axis;
 use crate::theme::Palette;
 
-pub fn area(model: &Model, cx: &mut Cx<Model>) -> El {
+pub fn area(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) -> El {
     let scale = cx.env().scale;
-    let root = model.tabs.get(model.active).map(|tab| &tab.root);
+    let active = model.active_tab(window);
+    let root = active.as_ref().map(|tab| &tab.root);
     // A pane that leaves must not fade over the shell that replaced it, and a
     // split's leaves take their new sizes at once.
     let pane = match root {
-        Some(Node::Split { .. }) => split_area(model, scale),
-        _ => single(model, scale),
+        Some(Node::Split { .. }) => split_area(model, window, scale),
+        _ => single(model, window, scale),
     }
     .instant_changes();
     search::mount(model, pane)
@@ -33,8 +34,9 @@ pub fn area(model: &Model, cx: &mut Cx<Model>) -> El {
 
 /// Each pane on screen: its effect mark and the surface it shows. A lone leaf
 /// is the one pane at [`PANE_MARK`], showing the selected shell.
-pub fn visible(model: &Model) -> Vec<(u32, term_vt::SurfaceId)> {
-    let Some(root @ Node::Split { .. }) = model.tabs.get(model.active).map(|tab| &tab.root) else {
+pub fn visible(model: &Model, window: crate::model::WindowId) -> Vec<(u32, term_vt::SurfaceId)> {
+    let active = model.active_tab(window);
+    let Some(root @ Node::Split { .. }) = active.as_ref().map(|tab| &tab.root) else {
         return model
             .terminal
             .primary()
@@ -47,8 +49,12 @@ pub fn visible(model: &Model) -> Vec<(u32, term_vt::SurfaceId)> {
 }
 
 /// The surface created at startup belongs to the one leaf.
-pub fn attach_initial(model: &mut Model, id: term_vt::SurfaceId) {
-    let Some(tab) = model.tabs.get_mut(model.active) else {
+pub fn attach_initial(model: &mut Model, window: crate::model::WindowId, id: term_vt::SurfaceId) {
+    let active = model.active(window);
+    let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    else {
         return;
     };
     if let Node::Leaf(leaf) = &mut tab.root {
@@ -57,12 +63,16 @@ pub fn attach_initial(model: &mut Model, id: term_vt::SurfaceId) {
 }
 
 /// Split the focused leaf. The new leaf is the right or bottom one, and takes focus.
-pub fn split_focused(model: &mut Model, axis: Axis) -> bool {
-    let Some(active) = model.tabs.get(model.active).map(|_| model.active) else {
+pub fn split_focused(model: &mut Model, window: crate::model::WindowId, axis: Axis) -> bool {
+    let active = model.active(window);
+    let Some(focused) = model
+        .window(window)
+        .and_then(|w| w.tabs.get(active))
+        .map(|t| t.focused)
+    else {
         return false;
     };
-    let focused = model.tabs[active].focused;
-    adopt_host_size(model, focused);
+    adopt_host_size(model, window, focused);
     // Globally unique ids: a per-tab max would reuse ids another tab
     // already has, and everything from focus to the tab menu resolves
     // leaves by id across tabs.
@@ -76,31 +86,50 @@ pub fn split_focused(model: &mut Model, axis: Axis) -> bool {
         cols: 1,
         rows: 1,
     };
-    let root = mem::replace(&mut model.tabs[active].root, lone(new_id));
+    let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    else {
+        return false;
+    };
+    let root = mem::replace(&mut tab.root, lone(new_id));
     let root = match split_at(root, focused, axis, other) {
         Ok(root) => root,
         Err(root) => {
-            model.tabs[active].root = root;
+            tab.root = root;
             return false;
         }
     };
-    model.tabs[active].root = root;
-    let Some((cols, rows, mark)) = leaf_shape(&model.tabs[active].root, new_id) else {
+    tab.root = root;
+    let Some((cols, rows, mark)) = leaf_shape(&tab.root, new_id) else {
         return false;
     };
-    let profile = model.tabs.get(active).map(|t| t.profile.clone());
-    let cwd = crate::tabs::inherited_cwd(model);
-    let surface = delegate::open_host(model, mark, cols, rows, profile.as_deref(), cwd.as_deref());
-    if let Some(leaf) = find_leaf_mut(&mut model.tabs[active].root, new_id) {
-        leaf.surface = surface;
+    let profile = tab.profile.clone();
+    let cwd = crate::tabs::inherited_cwd(model, window);
+    let surface = delegate::open_host(
+        model,
+        mark,
+        cols,
+        rows,
+        Some(profile.as_str()),
+        cwd.as_deref(),
+    );
+    if let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    {
+        if let Some(leaf) = find_leaf_mut(&mut tab.root, new_id) {
+            leaf.surface = surface;
+        }
+        tab.focused = new_id;
     }
-    model.tabs[active].focused = new_id;
     true
 }
 
 /// Focus the leaf drawn with effect `mark` in the selected tab, as a press on it does.
-pub fn focus_mark(model: &mut Model, mark: u32, tx: &mut Tx) {
-    let Some(tab) = model.tabs.get(model.active) else {
+pub fn focus_mark(model: &mut Model, window: crate::model::WindowId, mark: u32, tx: &mut Tx) {
+    let tab = model.active_tab(window);
+    let Some(tab) = tab.as_ref() else {
         return;
     };
     let mut id = None;
@@ -110,20 +139,32 @@ pub fn focus_mark(model: &mut Model, mark: u32, tx: &mut Tx) {
         }
     });
     if let Some(id) = id {
-        focus_leaf(model, id, tx);
+        focus_leaf(model, window, id, tx);
     }
 }
 
 /// Returns whether focus moved. Also focuses the pane element in Rune.
-pub fn focus_leaf(model: &mut Model, id: LeafId, tx: &mut Tx) -> bool {
-    let Some(active) = model.tabs.get(model.active).map(|_| model.active) else {
-        return false;
-    };
-    let Some(mark) = leaf_mark(&model.tabs[active].root, id) else {
+pub fn focus_leaf(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    id: LeafId,
+    tx: &mut Tx,
+) -> bool {
+    let active = model.active(window);
+    let Some(mark) = model
+        .window(window)
+        .and_then(|w| w.tabs.get(active))
+        .and_then(|tab| leaf_mark(&tab.root, id))
+    else {
         return false;
     };
     let (moved, surface) = {
-        let tab = &mut model.tabs[active];
+        let Some(tab) = model
+            .window_mut(window)
+            .and_then(|w| w.tabs.get_mut(active))
+        else {
+            return false;
+        };
         if !contains(&tab.root, id) {
             return false;
         }
@@ -134,12 +175,7 @@ pub fn focus_leaf(model: &mut Model, id: LeafId, tx: &mut Tx) -> bool {
     if let Some(surface) = surface.filter(|sid| *sid != 0) {
         model.terminal.show(surface);
         if moved {
-            let mru = crate::tabs::note_mru(model, surface);
-            let restored = crate::tabs::restore_mru(model, active);
-            if !mru && !restored {
-                // Nothing stored for this pane yet: start clean.
-                model.tabs[active].status = None;
-            }
+            crate::tabs::follow_pane(model, surface);
         }
     }
     tx.focus(format!("pane-{mark}"), false);
@@ -189,7 +225,7 @@ fn link_address(link: &HoverLink, cell_px: (u16, u16), scale: f32, p: &Palette) 
         .child(rune::text(shown).color(crate::chrome::text_color(p)))
 }
 
-fn single(model: &Model, scale: f32) -> El {
+fn single(model: &Model, _window: crate::model::WindowId, scale: f32) -> El {
     let hover_active = model.terminal.primary().is_some_and(|host| {
         host.hover_link.is_some()
             && crate::hyperlink::open_mods(rune_term_core::input::host_modifiers(
@@ -244,9 +280,10 @@ fn single(model: &Model, scale: f32) -> El {
     area
 }
 
-fn split_area(model: &Model, scale: f32) -> El {
-    let Some(root) = model.tabs.get(model.active).map(|tab| &tab.root) else {
-        return single(model, scale);
+fn split_area(model: &Model, window: crate::model::WindowId, scale: f32) -> El {
+    let active = model.active_tab(window);
+    let Some(root) = active.as_ref().map(|tab| &tab.root) else {
+        return single(model, window, scale);
     };
     let cell = model.cell_points;
     col()
@@ -254,23 +291,37 @@ fn split_area(model: &Model, scale: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .on_layout_tx(move |model: &mut Model, rect, tx: &mut Tx| {
-            layout_tree(model, (rect[2], rect[3]), scale, tx);
+            layout_tree(model, window, (rect[2], rect[3]), scale, tx);
         })
-        .child(nodes(root, &mut Vec::new(), model, scale, cell))
+        .child(nodes(root, &mut Vec::new(), model, window, scale, cell))
 }
 
 /// `path` leads from the root to `node`: `true` is a right or bottom child.
-fn nodes(node: &Node, path: &mut Vec<bool>, model: &Model, scale: f32, cell: (f32, f32)) -> El {
+fn nodes(
+    node: &Node,
+    path: &mut Vec<bool>,
+    model: &Model,
+    window: crate::model::WindowId,
+    scale: f32,
+    cell: (f32, f32),
+) -> El {
     let (axis, left, right) = match node {
-        Node::Leaf(leaf) => return leaf_el(leaf, model, scale, cell),
+        Node::Leaf(leaf) => return leaf_el(leaf, model, window, scale, cell),
         Node::Split { axis, left, right } => (axis, left, right),
     };
-    let bar = divider(*axis, path.clone(), scale, cell, model.palette.as_ref());
+    let bar = divider(
+        *axis,
+        path.clone(),
+        window,
+        scale,
+        cell,
+        model.palette.as_ref(),
+    );
     path.push(false);
-    let first = nodes(left, path, model, scale, cell);
+    let first = nodes(left, path, model, window, scale, cell);
     path.pop();
     path.push(true);
-    let second = nodes(right, path, model, scale, cell);
+    let second = nodes(right, path, model, window, scale, cell);
     path.pop();
     let (cols, rows) = node_cells(node);
     // Full width or height would be the parent split's, not this one's.
@@ -283,7 +334,13 @@ fn nodes(node: &Node, path: &mut Vec<bool>, model: &Model, scale: f32, cell: (f3
     split.child(first).child(bar).child(second)
 }
 
-fn leaf_el(leaf: &Leaf, model: &Model, scale: f32, cell: (f32, f32)) -> El {
+fn leaf_el(
+    leaf: &Leaf,
+    model: &Model,
+    window: crate::model::WindowId,
+    scale: f32,
+    cell: (f32, f32),
+) -> El {
     let surface = leaf.surface;
     let id = leaf.id;
     let mark = leaf.mark;
@@ -305,15 +362,15 @@ fn leaf_el(leaf: &Leaf, model: &Model, scale: f32, cell: (f32, f32)) -> El {
             layout_leaf(model, surface, (rect[2], rect[3]), scale, tx);
         })
         .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
-            if !focus_leaf(model, id, tx) {
+            if !focus_leaf(model, window, id, tx) {
                 tx.live_only();
             }
         });
     if hover_active {
         pane = pane.cursor(rune::Cursor::Pointer);
     }
-    let tab = model.tabs.get(model.active);
-    let focused = tab.is_some_and(|tab| tab.focused == id);
+    let tab = model.active_tab(window);
+    let focused = tab.as_ref().is_some_and(|tab| tab.focused == id);
     let split = tab.is_some_and(|tab| matches!(tab.root, crate::chrome::Node::Split { .. }));
     let cursor_cell = if focused {
         model.terminal.cursor_cell()
@@ -384,6 +441,7 @@ fn wire(pane: El, mark: u32, scale: f32) -> El {
 fn divider(
     axis: Axis,
     path: Vec<bool>,
+    window: crate::model::WindowId,
     scale: f32,
     cell: (f32, f32),
     palette: &crate::theme::Palette,
@@ -398,7 +456,7 @@ fn divider(
         .fill(chrome::slot(palette))
         .center()
         .on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-            drag_divider(model, &path, drag, tx);
+            drag_divider(model, window, &path, drag, tx);
         });
     match axis {
         Axis::Horizontal => gap
@@ -417,8 +475,15 @@ fn divider(
 /// The press records the cells on the divider's left or top. The travel since
 /// then, in whole cells, sets them. tmux owns its windows' layout: a tmux
 /// pane is resized there, and the tree follows the layout tmux reports.
-fn drag_divider(model: &mut Model, path: &[bool], drag: &mut Drag, tx: &mut Tx) {
-    let Some(tab) = model.tabs.get(model.active) else {
+fn drag_divider(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    path: &[bool],
+    drag: &mut Drag,
+    tx: &mut Tx,
+) {
+    let tab = model.active_tab(window);
+    let Some(tab) = tab.as_ref() else {
         return;
     };
     let Some((axis, cells, surface)) = crate::split::divider(&tab.root, path) else {
@@ -441,8 +506,13 @@ fn drag_divider(model: &mut Model, path: &[bool], drag: &mut Drag, tx: &mut Tx) 
         tx.live_only();
         return;
     }
-    let tab = &mut model.tabs[model.active];
-    tab.root = crate::split::move_divider(tab.root.clone(), path, target);
+    let active = model.active(window);
+    if let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    {
+        tab.root = crate::split::move_divider(tab.root.clone(), path, target);
+    }
 }
 
 /// `apply` subtracts the content margin, so the element holds the grid plus
@@ -451,13 +521,23 @@ fn span(cells: u16, cell_points: f32, scale: f32) -> f32 {
     resize::content_points(cells, cell_points, scale) + resize::CONTENT_MARGIN_PT * 2.0
 }
 
-fn layout_tree(model: &mut Model, slot: (f32, f32), scale: f32, tx: &mut Tx) {
+fn layout_tree(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    slot: (f32, f32),
+    scale: f32,
+    tx: &mut Tx,
+) {
     if !(slot.0 > 0.0 && slot.1 > 0.0 && scale.is_finite() && scale > 0.0) {
         tx.live_only();
         return;
     }
     let cell_points = model.cell_points;
-    let Some(tab) = model.tabs.get_mut(model.active) else {
+    let active = model.active(window);
+    let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    else {
         tx.live_only();
         return;
     };
@@ -472,11 +552,6 @@ fn layout_tree(model: &mut Model, slot: (f32, f32), scale: f32, tx: &mut Tx) {
             cell_px: (0, 0),
         },
     });
-    if let Some(group) = tab.group.filter(|_| tab.window.is_some()) {
-        crate::mux::fill(model, group, (effect.cols, effect.rows));
-        tx.live_only();
-        return;
-    }
     let basis = match tab.fit.take() {
         Some((basis, fitted)) if fitted == tab.root => basis,
         _ => tab.root.clone(),
@@ -485,8 +560,12 @@ fn layout_tree(model: &mut Model, slot: (f32, f32), scale: f32, tx: &mut Tx) {
     let changed = next != tab.root;
     tab.root = next.clone();
     tab.fit = Some((basis, next));
+    let group = tab.group.filter(|_| tab.window.is_some());
     if !changed {
         tx.live_only();
+    }
+    if let Some(group) = group {
+        crate::mux::fill(model, group, (effect.cols, effect.rows));
     }
 }
 
@@ -523,11 +602,11 @@ fn layout_leaf(
 }
 
 #[cfg_attr(any(not(test), feature = "pty"), allow(dead_code))]
-fn adopt_host_size(model: &mut Model, id: LeafId) {
-    let active = model.active;
+fn adopt_host_size(model: &mut Model, window: crate::model::WindowId, id: LeafId) {
+    let active = model.active(window);
     let Some(surface) = model
-        .tabs
-        .get(active)
+        .window(window)
+        .and_then(|w| w.tabs.get(active))
         .and_then(|tab| leaf_surface(&tab.root, id))
     else {
         return;
@@ -539,7 +618,10 @@ fn adopt_host_size(model: &mut Model, id: LeafId) {
         return;
     }
     let (cols, rows) = (host.cols, host.rows);
-    let Some(tab) = model.tabs.get_mut(active) else {
+    let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    else {
         return;
     };
     if let Some(leaf) = find_leaf_mut(&mut tab.root, id) {
@@ -717,10 +799,12 @@ mod tests {
         // that resolves a leaf by id across tabs, like the tab menu, then
         // found the wrong tab.
         let mut model = host();
-        assert!(crate::tabs::open(&mut model));
-        assert!(crate::tabs::select(&mut model, 0));
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(crate::tabs::open(&mut model, 0));
+        assert!(crate::tabs::select(&mut model, 0, 0));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         let mut ids: Vec<u32> = model
+            .window(0)
+            .unwrap()
             .tabs
             .iter()
             .flat_map(|tab| leaves(&tab.root))
@@ -735,13 +819,13 @@ mod tests {
     fn a_split_keeps_one_cell_for_the_divider_and_isolates_damage() {
         let mut model = host();
         assert_eq!(model.terminal.len(), 1);
-        let first = model.tabs[0].root.clone();
+        let first = model.window(0).unwrap().tabs[0].root.clone();
         let Node::Leaf(original) = first else {
             panic!("the first tab is one leaf");
         };
         assert_ne!(original.surface, 0);
 
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         assert_eq!(model.terminal.len(), 2);
         let (
             left_cols,
@@ -755,7 +839,7 @@ mod tests {
             right_mark,
             right_id,
         ) = {
-            let tab = &model.tabs[0];
+            let tab = &model.window(0).unwrap().tabs[0];
             let Node::Split {
                 axis: Axis::Horizontal,
                 left,
@@ -789,8 +873,17 @@ mod tests {
         assert_ne!(left_surface, right_surface);
         assert_ne!(left_mark, right_mark);
 
-        assert_eq!(model.tabs[0].focused, right_id, "the new pane has focus");
-        assert!(!focus_leaf(&mut model, right_id, &mut rune::Tx::default()));
+        assert_eq!(
+            model.window(0).unwrap().tabs[0].focused,
+            right_id,
+            "the new pane has focus"
+        );
+        assert!(!focus_leaf(
+            &mut model,
+            0,
+            right_id,
+            &mut rune::Tx::default()
+        ));
         {
             let host = model.terminal.get_mut(left_surface).unwrap();
             host.surface.inject_output(b"only-a\r\n");
@@ -813,9 +906,9 @@ mod tests {
     #[test]
     fn the_focused_split_pane_draws_a_frame() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
-        let focused = model.tabs[0].focused;
-        let mark = leaves(&model.tabs[0].root)
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
+        let focused = model.window(0).unwrap().tabs[0].focused;
+        let mark = leaves(&model.window(0).unwrap().tabs[0].root)
             .into_iter()
             .find(|leaf| leaf.id == focused)
             .expect("focused leaf")
@@ -836,33 +929,55 @@ mod tests {
     #[test]
     fn switching_local_panes_resets_the_title_and_subtitle() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
-        let old = model.tabs[0].focused;
-        let other = leaves(&model.tabs[0].root)
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
+        let first = model.tab(0, 0).expect("the first tab");
+        let old = first.focused;
+        let other = leaves(&first.root)
             .into_iter()
             .find(|leaf| leaf.id != old)
             .expect("the other pane");
         let other_id = other.id;
         let other_surface = other.surface;
-        model.tabs[0].title = "old title".to_owned();
-        model.tabs[0].status = Some(crate::chrome::TabStatus {
+        model.window_mut(0).unwrap().tabs[0].title = "old title".to_owned();
+        model.window_mut(0).unwrap().tabs[0].status = Some(crate::chrome::TabStatus {
             subtitle: "old status".to_owned(),
             ..crate::chrome::TabStatus::default()
         });
         model.terminal.get_mut(other_surface).unwrap().title = "new title".to_owned();
 
-        assert!(focus_leaf(&mut model, other_id, &mut rune::Tx::default()));
+        assert!(focus_leaf(
+            &mut model,
+            0,
+            other_id,
+            &mut rune::Tx::default()
+        ));
         assert_eq!(
-            model.tabs[0].status, None,
+            model.window(0).unwrap().tabs[0].status,
+            None,
             "the old pane's status is dropped"
         );
-        assert_eq!(model.tabs[0].title, "new title");
+        assert_eq!(model.window(0).unwrap().tabs[0].title, "new title");
+
+        // Back to the pane that has no title of its own: the tab must not
+        // keep showing the one it left.
+        model.terminal.get_mut(other_surface).unwrap().title.clear();
+        let old_id = leaves(&model.window(0).unwrap().tabs[0].root)
+            .into_iter()
+            .find(|leaf| leaf.id != other_id)
+            .expect("the first pane")
+            .id;
+        assert!(focus_leaf(&mut model, 0, old_id, &mut rune::Tx::default()));
+        assert_eq!(
+            model.window(0).unwrap().tabs[0].title,
+            "rune-term",
+            "the title follows the pane, not the one it left"
+        );
     }
 
     #[test]
     fn dragging_a_divider_moves_it_by_whole_cells() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         let mut rt = rune::Runtime::new(
             model,
             crate::chrome::view,
@@ -871,8 +986,8 @@ mod tests {
         );
         rt.frame(0.0);
         rt.frame(0.0);
-        let before = leaves(&rt.state.tabs[0].root)[0].cols;
-        let total = node_cells(&rt.state.tabs[0].root);
+        let before = leaves(&rt.state.window(0).unwrap().tabs[0].root)[0].cols;
+        let total = node_cells(&rt.state.window(0).unwrap().tabs[0].root);
         let bar = rt.presented("divider-").expect("the divider is drawn").0;
         let (x, y) = (bar[0] + bar[2] / 2.0, bar[1] + bar[3] / 2.0);
         let pitch = rt.state.cell_points.0;
@@ -880,14 +995,17 @@ mod tests {
         rt.pointer_move(x + pitch * 5.2, y);
         rt.pointer_up(x + pitch * 5.2, y);
         rt.frame(0.0);
-        assert_eq!(leaves(&rt.state.tabs[0].root)[0].cols, before + 5);
-        assert_eq!(node_cells(&rt.state.tabs[0].root), total);
+        assert_eq!(
+            leaves(&rt.state.window(0).unwrap().tabs[0].root)[0].cols,
+            before + 5
+        );
+        assert_eq!(node_cells(&rt.state.window(0).unwrap().tabs[0].root), total);
     }
 
     #[test]
     fn a_window_resized_a_cell_at_a_time_keeps_the_split_proportion() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         let size = (800.0, 500.0);
         let mut rt =
             rune::Runtime::new(model, crate::chrome::view, size, rune::Env::new(true, 1.0));
@@ -901,7 +1019,8 @@ mod tests {
         rt.pointer_up(x - pitch * 20.2, y);
         rt.frame(0.0);
         let sides = |rt: &rune::Runtime<Model>| {
-            let leaves = leaves(&rt.state.tabs[0].root);
+            let tab = rt.state.tab(0, 0).expect("the first tab");
+            let leaves = leaves(&tab.root);
             (leaves[0].cols, leaves[1].cols)
         };
         // The drag keeps the tree's width; a resize first fits it to the window.
@@ -932,7 +1051,7 @@ mod tests {
     #[test]
     fn a_right_click_focuses_the_pane_under_it() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         let mut rt = rune::Runtime::new(
             model,
             crate::chrome::view,
@@ -941,8 +1060,9 @@ mod tests {
         );
         rt.frame(0.0);
         rt.frame(0.0);
-        let [left, right] = [0, 1].map(|at| leaves(&rt.state.tabs[0].root)[at].clone());
-        assert_eq!(rt.state.tabs[0].focused, right.id);
+        let [left, right] =
+            [0, 1].map(|at| leaves(&rt.state.window(0).unwrap().tabs[0].root)[at].clone());
+        assert_eq!(rt.state.window(0).unwrap().tabs[0].focused, right.id);
         let rect = rt
             .presented(&format!("pane-{}", left.mark))
             .expect("the left pane")
@@ -951,14 +1071,14 @@ mod tests {
         rt.secondary_down(x, y);
         rt.secondary_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.tabs[0].focused, left.id);
+        assert_eq!(rt.state.window(0).unwrap().tabs[0].focused, left.id);
     }
 
     #[test]
     fn closing_a_pane_gives_its_cells_to_a_split_beside_it() {
         let mut model = host();
-        assert!(split_focused(&mut model, Axis::Horizontal));
-        assert!(split_focused(&mut model, Axis::Vertical));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
+        assert!(split_focused(&mut model, 0, Axis::Vertical));
         let mut rt = rune::Runtime::new(
             model,
             crate::chrome::view,
@@ -967,15 +1087,16 @@ mod tests {
         );
         rt.frame(0.0);
         rt.frame(0.0);
-        let whole = node_cells(&rt.state.tabs[0].root);
-        let left = leaves(&rt.state.tabs[0].root)[0].id;
+        let whole = node_cells(&rt.state.window(0).unwrap().tabs[0].root);
+        let left = leaves(&rt.state.window(0).unwrap().tabs[0].root)[0].id;
         rt.update(|model, tx| {
-            focus_leaf(model, left, tx);
-            crate::tabs::close_pane(model, tx);
+            focus_leaf(model, 0, left, tx);
+            crate::tabs::close_pane(model, 0, tx);
         });
         rt.frame(0.0);
         rt.frame(0.0);
-        let rest = leaves(&rt.state.tabs[0].root);
+        let tab = rt.state.tab(0, 0).expect("the first tab");
+        let rest = leaves(&tab.root);
         assert_eq!(rest.len(), 2);
         assert!(
             rest.iter().all(|leaf| leaf.cols == whole.0),
@@ -997,8 +1118,8 @@ mod tests {
     #[test]
     fn switching_between_a_split_tab_and_a_lone_pane_leaves_no_pane_behind() {
         let mut model = host();
-        assert!(crate::tabs::open(&mut model));
-        assert!(split_focused(&mut model, Axis::Horizontal));
+        assert!(crate::tabs::open(&mut model, 0));
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
         let mut rt = rune::Runtime::new(
             model,
             crate::chrome::view,

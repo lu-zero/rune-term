@@ -6,21 +6,32 @@ use term_vt::SurfaceId;
 
 use crate::model::Model;
 
+/// The title, body and originating tab of the last notification posted in
+/// tests, per surface: two tests run at once, and each reads only its pane's.
 #[cfg(all(test, not(feature = "pty")))]
-static POSTED: std::sync::Mutex<Option<(String, String, String)>> = std::sync::Mutex::new(None);
+static POSTED: std::sync::Mutex<
+    Option<std::collections::HashMap<SurfaceId, (String, String, String)>>,
+> = std::sync::Mutex::new(None);
 
-/// The title, body and originating tab of the last notification posted in tests.
+/// Take the last notification `surface` posted in tests.
 #[cfg(all(test, not(feature = "pty")))]
-pub(crate) fn take_posted() -> Option<(String, String, String)> {
-    POSTED.lock().expect("posted").take()
+pub(crate) fn take_posted(surface: SurfaceId) -> Option<(String, String, String)> {
+    POSTED
+        .lock()
+        .expect("posted")
+        .as_mut()
+        .and_then(|posted| posted.remove(&surface))
 }
 
 /// Keep a notification with its pane and post it to the system.
 /// Returns whether a window toast was added, so `poll` can commit the view.
 pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: String) -> bool {
     let tab_title = crate::tabs::tab_of_surface(model, surface)
-        .and_then(|index| model.tabs.get(index))
-        .map(|tab| tab.title.clone())
+        .and_then(|index| {
+            let window = model.window_of_surface(surface)?;
+            model.tab(window, index)
+        })
+        .map(|tab| tab.title)
         .unwrap_or_default();
     model
         .notifications
@@ -52,7 +63,11 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
 
     #[cfg(all(test, not(feature = "pty")))]
     {
-        *POSTED.lock().expect("posted") = Some((title, body, tab_title));
+        POSTED
+            .lock()
+            .expect("posted")
+            .get_or_insert_with(Default::default)
+            .insert(surface, (title, body, tab_title));
     }
     rune_notify::post(&notification);
     shown

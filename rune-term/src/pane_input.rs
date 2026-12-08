@@ -10,9 +10,9 @@ use rune_term_core::input as core_input;
 use rune_term_core::terminal_input as core_terminal;
 
 use crate::model::Model;
-use crate::surfaces::{HostSurface, SHOWN_PANE};
 #[cfg(all(test, not(feature = "pty")))]
 use crate::surfaces::Pointer;
+use crate::surfaces::{HostSurface, SHOWN_PANE};
 
 #[cfg(all(test, not(feature = "pty")))]
 pub fn on_physical(model: &mut Model, event: &PhysicalInput, tx: &mut Tx) -> bool {
@@ -158,7 +158,7 @@ pub fn on_secondary_mark(
     scale: f32,
     tx: &mut Tx,
 ) {
-    crate::chrome_view::focus_mark(model, mark, tx);
+    crate::chrome_view::focus_mark(model, 0, mark, tx);
     let report = model.config.settings.report_right_click;
     let Some(host) = host_mut(model, mark) else {
         return;
@@ -195,7 +195,7 @@ pub fn on_secondary_mark(
             rune::PopupItem::new("split-down", "Split Down")
                 .key_equivalent(shortcut("cmd+shift+d")),
         );
-    if crate::tabs::has_panes(model) || crate::mux::kills(model, model.active) {
+    if crate::tabs::has_panes(model, 0) || crate::mux::kills(model, model.active(0)) {
         menu = menu.item(
             rune::PopupItem::new("close-pane", "Close Pane").key_equivalent(shortcut("cmd+w")),
         );
@@ -257,8 +257,7 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         "paste" => tx.request_paste(),
         "edit-profile" => {
             let name = model
-                .tabs
-                .get(model.active)
+                .active_tab(0)
                 .map(|tab| tab.profile.clone())
                 .unwrap_or_else(|| model.config.default_profile_name().to_owned());
             crate::settings_ui::open_profile(model, &name);
@@ -267,23 +266,23 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         "search" => crate::search::toggle(model),
         "new-tab" => {
             if !crate::mux::open_window(model) {
-                crate::tabs::open(model);
+                crate::tabs::open(model, 0);
             }
-            crate::tabs::reveal(model, tx);
+            crate::tabs::reveal(model, 0, tx);
         }
-        "split-right" => crate::tabs::split(model, crate::split::Axis::Horizontal, tx),
-        "split-down" => crate::tabs::split(model, crate::split::Axis::Vertical, tx),
-        "close-pane" => crate::tabs::close_pane(model, tx),
+        "split-right" => crate::tabs::split(model, 0, crate::split::Axis::Horizontal, tx),
+        "split-down" => crate::tabs::split(model, 0, crate::split::Axis::Vertical, tx),
+        "close-pane" => crate::tabs::close_pane(model, 0, tx),
         _ if crate::mux::menu_action(model, id) => {}
         _ if id.starts_with("show-window:") => {
             if crate::mux::show(model, &id["show-window:".len()..]) {
-                crate::tabs::reveal(model, tx);
+                crate::tabs::reveal(model, 0, tx);
             }
         }
         _ if id.starts_with("new-tab-profile:") => {
             let name = &id["new-tab-profile:".len()..];
-            crate::tabs::open_with_profile(model, name);
-            crate::tabs::reveal(model, tx);
+            crate::tabs::open_with_profile(model, 0, name);
+            crate::tabs::reveal(model, 0, tx);
         }
         _ => {}
     }
@@ -442,14 +441,14 @@ fn handle_app_chord(
     }
     if code == term_input::PhysicalKeyCode::KeyT {
         if !crate::mux::open_window(model) {
-            crate::tabs::open(model);
+            crate::tabs::open(model, 0);
         }
-        crate::tabs::reveal(model, tx);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyW {
-        crate::tabs::close_pane(model, tx);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::close_pane(model, 0, tx);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyD {
@@ -458,18 +457,18 @@ fn handle_app_chord(
         } else {
             crate::split::Axis::Horizontal
         };
-        crate::tabs::split(model, axis, tx);
+        crate::tabs::split(model, 0, axis, tx);
         return true;
     }
     if let Some(digit) = core_input::tab_digit(code) {
-        crate::tabs::select_digit(model, digit);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::select_digit(model, 0, digit);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::Tab {
         let delta = if mods.shift { -1 } else { 1 };
-        crate::tabs::cycle(model, delta);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::cycle(model, 0, delta);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     false
@@ -609,7 +608,7 @@ mod tests {
     }
 
     fn leaf_surface(model: &Model, index: usize) -> term_vt::SurfaceId {
-        let crate::chrome::Node::Leaf(leaf) = &model.tabs[index].root else {
+        let crate::chrome::Node::Leaf(leaf) = &model.window(0).unwrap().tabs[index].root else {
             panic!("tab {index} is not one shell");
         };
         leaf.surface
@@ -627,9 +626,9 @@ mod tests {
             rune::Mods::default()
         ));
         assert!(model.shared.take_output().is_empty());
-        assert_eq!(model.tabs.len(), 2);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
         assert_eq!(model.terminal.len(), 2);
-        assert_eq!(model.active, 1);
+        assert_eq!(model.active(0), 1);
         let second = model.terminal.primary().unwrap().surface.id();
         assert_ne!(first, second);
         assert_eq!(leaf_surface(&model, 1), second);
@@ -655,11 +654,11 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.tabs.len(), 2);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+            assert_eq!(model.active(0), 1);
         } else {
             assert!(!took);
-            assert_eq!(model.tabs.len(), 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         }
     }
 
@@ -683,7 +682,7 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.active, 0);
+            assert_eq!(model.active(0), 0);
             assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
             assert!(press(
                 &mut model,
@@ -692,11 +691,11 @@ mod tests {
                 None,
                 rune::Mods::default()
             ));
-            assert_eq!(model.active, 0);
+            assert_eq!(model.active(0), 0);
             assert!(model.shared.take_output().is_empty());
         } else {
             assert!(!took);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.active(0), 1);
         }
     }
 
@@ -723,7 +722,7 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.active, 0);
+        assert_eq!(model.active(0), 0);
         assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
         let back = rune::Mods {
             ctrl: true,
@@ -737,9 +736,13 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.active, 1);
+        assert_eq!(model.active(0), 1);
         assert_eq!(model.terminal.primary().unwrap().surface.id(), second);
         assert!(model.shared.take_output().is_empty());
+    }
+
+    fn tabs_len(model: &Model) -> usize {
+        model.window(0).unwrap().tabs.len()
     }
 
     #[test]
@@ -761,9 +764,9 @@ mod tests {
             rune::Mods::default()
         ));
         assert!(model.shared.take_output().is_empty());
-        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(tabs_len(&model), 1);
         assert_eq!(model.terminal.len(), 1);
-        assert_eq!(model.active, 0);
+        assert_eq!(model.active(0), 0);
         assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
     }
 
@@ -780,7 +783,8 @@ mod tests {
         };
         let shift_cmd = rune::Mods { shift: true, ..cmd };
         let first = model.terminal.primary().unwrap().surface.id();
-        let panes = |model: &Model| crate::tabs::surfaces_of(&model.tabs[0].root);
+        let panes =
+            |model: &Model| crate::tabs::surfaces_of(&model.window(0).unwrap().tabs[0].root);
         assert!(press(
             &mut model,
             Code::KeyD,
@@ -788,16 +792,14 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        let crate::chrome::Node::Split { axis, .. } = &model.tabs[0].root else {
+        let root = model.window(0).unwrap().tabs[0].root.clone();
+        let crate::chrome::Node::Split { axis, .. } = root else {
             panic!("no split");
         };
-        assert_eq!(*axis, crate::split::Axis::Horizontal);
+        assert_eq!(axis, crate::split::Axis::Horizontal);
         let right = panes(&model)[1];
-        assert_eq!(
-            crate::tabs::surface_of(&model.tabs[0]),
-            Some(right),
-            "the new pane has focus"
-        );
+        let shown = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]);
+        assert_eq!(shown, Some(right), "the new pane has focus");
         assert!(press(
             &mut model,
             Code::KeyD,
@@ -822,7 +824,11 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.tabs.len(), 1, "the tab stays while it has a pane");
+        assert_eq!(
+            model.window(0).unwrap().tabs.len(),
+            1,
+            "the tab stays while it has a pane"
+        );
         assert_eq!(panes(&model), [first]);
         assert_eq!(model.terminal.len(), 1);
         assert!(press(
@@ -832,7 +838,7 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert!(model.tabs.is_empty());
+        assert!(model.window(0).unwrap().tabs.is_empty());
     }
 
     #[test]
@@ -854,7 +860,7 @@ mod tests {
             };
             assert!(on_physical(model, &event, tx));
         });
-        assert!(rt.state.tabs.is_empty());
+        assert!(rt.state.window(0).unwrap().tabs.is_empty());
         assert_eq!(rt.state.terminal.len(), 0);
         assert_eq!(rt.shell_request, Some(Shell::Close));
     }
@@ -938,11 +944,11 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.tabs.len(), 2);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+            assert_eq!(model.active(0), 1);
         } else {
             assert!(!took);
-            assert_eq!(model.tabs.len(), 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         }
     }
 
@@ -1066,10 +1072,7 @@ mod tests {
             &mut Tx::default()
         ));
         assert_eq!(model.terminal.primary().unwrap().wheel_remainder, 0.0);
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
@@ -1165,10 +1168,7 @@ mod tests {
             .unwrap_or_default();
         assert!(text.contains("HELLO"), "{text:?}");
         assert!(!text.contains("WORLD"), "{text:?}");
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
@@ -1664,7 +1664,7 @@ mod tests {
             consumed_mods: rune::Mods::default(),
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1);
+        assert_eq!(rt.state.active(0), 1);
         let panes: Vec<_> = rt
             .elements()
             .into_iter()
@@ -1690,7 +1690,7 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1);
+        assert_eq!(rt.state.active(0), 1);
         let pane = rt
             .elements()
             .into_iter()
@@ -1848,10 +1848,7 @@ mod tests {
             .surface
             .selection_text()
             .is_none());
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
