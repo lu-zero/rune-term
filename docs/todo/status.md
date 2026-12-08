@@ -396,25 +396,31 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       have a token injected, so a Vibe started there after the restart
       reports nothing until a fresh pane. Vibe could serve both ends
       better with a listing subcommand; asked upstream.
-- [x] **28. Multiple windows.** A tab set is indexed two ways, by window and
+- [~] **28. Multiple windows.** A tab set is indexed two ways, by window and
       by position in its strip: `model::Window` holds one window's tabs, tab
-      groups, selected tab and titlebar height, and `Model.windows` holds
-      them all as plain data (`BTreeMap<WindowId, Window>`), since Rune hands
-      the one app state out per window turn as `&mut`, not concurrently. A
-      view draws the window its Rune key names (`main`, then `window-N`),
-      with `view_window`. Events are applied only in the turn of the window
-      that owns them (`Route`: a surface's window, or a mux group's), and
-      another window's event is put back in the queue rather than applied
-      with the wrong `Tx`. Opening a second window is not wired: the terminal
-      store still resolves panes through one process-global shown surface
-      (and much view state is one field on `Model`), so a second window would
-      draw and type into the first one's pane.
-      Window sizes are saved per id, and the control socket lists every
-      window (`tabs list [--window N]`) and can close one (`quit --window N`).
-      A keeper now carries its tab's window id too, so a restart brings tabs
-      back to the windows they came from. Moving a tab between windows by
-      drag is not built: the drag is still one window's, whole-group or
-      within-group, and its animation pass is pending.
+      groups, selected tab, titlebar height, and its own overlay/input state
+      (search, pop-up, notices, confirmations, strip drag, menu shape), and
+      `Model.windows` holds them all as plain data (`BTreeMap<WindowId,
+      Window>`), since Rune hands the one app state out per window turn as
+      `&mut`, not concurrently. A view draws the window its Rune key names
+      (`main`, then `window-N`), with `view_window`; accessors return `None`
+      for a closed window rather than falling back to window 0. Each window
+      has its own shown surface in the terminal store (`show(window, id)`,
+      `shown_id(window)`), so keys, IME and rendering follow the window whose
+      turn is running; only the focus-reporting window's shell gets
+      `set_focus` reports. Events are applied only in the turn of the window
+      that owns them (`Route`: a surface's window, or a mux group's); another
+      window's event is put back in the queue, and one whose window is closed
+      is dropped. Window sizes are saved per id, and the control socket lists
+      every window (`tabs list [--window N]`) and closes one with its OS
+      window (`quit --window N`). A keeper carries its tab's window id too,
+      so a restart brings tabs back to the windows they came from. Opening a
+      second window is still not wired, and cannot be at the pinned Rune:
+      shared windows get no `Compositor` (`comp: None` in the shared host), so
+      a second OS window could not paint a pane even with a correct model —
+      asked for in [`rune/README.md`](./rune/README.md). Moving a tab between
+      windows by drag is not built: the drag is still one window's,
+      whole-group or within-group, and its animation pass is pending.
 
 ## Outside this repository
 
