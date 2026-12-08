@@ -73,11 +73,18 @@ pub struct HostSurface {
     pub hover_probe: Option<(usize, usize, Option<HoverLink>)>,
 }
 
-/// Surfaces and their focus state.
+/// Identifies the window a surface is shown in. The host process owns the
+/// mapping from its own window keys; the primary window is 0.
+pub type WindowId = u64;
+
+/// Surfaces and their per-window focus state.
 pub struct Surfaces {
     inner: HashMap<SurfaceId, HostSurface>,
-    /// The shell the pane follows. A new tab replaces it.
-    shown: Option<SurfaceId>,
+    /// The shell each window shows. A new tab replaces its window's entry.
+    shown: HashMap<WindowId, SurfaceId>,
+    /// The window whose shown pane reports focus to its program. Only the
+    /// foreground window's shell should see focus gain/loss.
+    focus_window: WindowId,
 }
 
 impl Default for Surfaces {
@@ -91,49 +98,88 @@ impl Surfaces {
     pub fn new() -> Self {
         Self {
             inner: HashMap::new(),
-            shown: None,
+            shown: HashMap::new(),
+            focus_window: 0,
         }
     }
 
-    /// Add a surface.
+    /// Add a surface. The first surface becomes the shown one of window 0.
     pub fn insert(&mut self, host: HostSurface) {
         let id = host.surface.id();
         self.inner.insert(id, host);
-        if self.shown.is_none() {
-            self.set_shown(Some(id));
+        if self.shown.is_empty() {
+            self.set_shown(0, Some(id));
         }
     }
 
-    /// The pane, the keys, and the grid follow this shell.
-    pub fn show(&mut self, id: SurfaceId) {
-        self.set_shown(Some(id));
+    /// The pane, the keys, and the grid of `window` follow this shell.
+    pub fn show(&mut self, window: WindowId, id: SurfaceId) {
+        self.set_shown(window, Some(id));
     }
 
-    /// The one place `shown` changes, so the program's focus report always
-    /// matches it: the old shell is told it lost focus, the new one gained it.
-    fn set_shown(&mut self, next: Option<SurfaceId>) {
-        let next = next.filter(|id| self.inner.contains_key(id));
-        if self.shown == next {
+    /// Which window's shown pane reports focus, so the program's focus report
+    /// matches the window the user is in.
+    pub fn set_focus_window(&mut self, window: WindowId) {
+        if self.focus_window == window {
             return;
         }
-        if let Some(old) = self.shown.and_then(|old| self.inner.get(&old)) {
+        if let Some(old) = self.shown.get(&self.focus_window).and_then(|id| self.inner.get(id)) {
             old.surface.set_focus(false);
         }
-        self.shown = next;
-        if let Some(new) = self.shown.and_then(|new| self.inner.get(&new)) {
+        self.focus_window = window;
+        if let Some(new) = self.shown.get(&window).and_then(|id| self.inner.get(id)) {
             new.surface.set_focus(true);
         }
     }
 
-    /// The surface currently shown.
-    pub fn shown_id(&self) -> Option<SurfaceId> {
-        self.shown.filter(|id| self.inner.contains_key(id))
+    /// The one place `shown` changes, so the program's focus report always
+    /// matches it: the old shell is told it lost focus, the new one gained it.
+    fn set_shown(&mut self, window: WindowId, next: Option<SurfaceId>) {
+        let next = next.filter(|id| self.inner.contains_key(id));
+        if self.shown.get(&window) == next.as_ref() {
+            return;
+        }
+        if window == self.focus_window {
+            if let Some(old) = self.shown.get(&window).and_then(|id| self.inner.get(id)) {
+                old.surface.set_focus(false);
+            }
+        }
+        match next {
+            Some(id) => self.shown.insert(window, id),
+            None => self.shown.remove(&window),
+        };
+        if window == self.focus_window {
+            if let Some(new) = self.shown.get(&window).and_then(|id| self.inner.get(id)) {
+                new.surface.set_focus(true);
+            }
+        }
+    }
+
+    /// The window whose shown pane reports focus.
+    pub fn focus_window(&self) -> WindowId {
+        self.focus_window
+    }
+
+    /// The surface `window` currently shows.
+    pub fn shown_id(&self, window: WindowId) -> Option<SurfaceId> {
+        self.shown
+            .get(&window)
+            .filter(|id| self.inner.contains_key(id))
+            .copied()
     }
 
     /// Remove and return a surface by id.
     pub fn remove(&mut self, id: SurfaceId) -> Option<HostSurface> {
-        if self.shown == Some(id) {
-            self.set_shown(None);
+        if self.shown.values().any(|shown| *shown == id) {
+            let windows: Vec<WindowId> = self
+                .shown
+                .iter()
+                .filter(|(_, shown)| **shown == id)
+                .map(|(window, _)| *window)
+                .collect();
+            for window in windows {
+                self.set_shown(window, None);
+            }
         }
         self.inner.remove(&id)
     }
@@ -163,19 +209,20 @@ impl Surfaces {
         self.inner.values_mut()
     }
 
-    /// The selected tab's shell. The first pane, when nothing has selected one.
-    pub fn primary(&self) -> Option<&HostSurface> {
-        self.resolve().and_then(|id| self.inner.get(&id))
+    /// The selected tab's shell of `window`. The first pane, when nothing has
+    /// selected one.
+    pub fn primary(&self, window: WindowId) -> Option<&HostSurface> {
+        self.resolve(window).and_then(|id| self.inner.get(&id))
     }
 
-    /// The first surface, mutably.
-    pub fn primary_mut(&mut self) -> Option<&mut HostSurface> {
-        let id = self.resolve()?;
+    /// The shown surface of `window`, mutably.
+    pub fn primary_mut(&mut self, window: WindowId) -> Option<&mut HostSurface> {
+        let id = self.resolve(window)?;
         self.inner.get_mut(&id)
     }
 
-    fn resolve(&self) -> Option<SurfaceId> {
-        self.shown_id()
+    fn resolve(&self, window: WindowId) -> Option<SurfaceId> {
+        self.shown_id(window)
             .or_else(|| {
                 self.inner
                     .iter()

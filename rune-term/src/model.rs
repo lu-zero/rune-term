@@ -22,6 +22,21 @@ pub struct Window {
     pub tab_groups: Vec<TabGroup>,
     pub active: usize,
     pub titlebar_h: f32,
+    /// The window's own overlay and input state: each is drawn and answered in
+    /// the window that set it, not in whichever window renders next.
+    pub search: SearchUi,
+    pub pending_link_open: Option<String>,
+    pub menu_link: Option<HoverLink>,
+    pub name_prompt: Option<crate::mux::NamePrompt>,
+    pub popup: Option<PopupMenuRequest>,
+    pub notices: Vec<crate::chrome::Notice>,
+    pub closing: Option<crate::closing::Closing>,
+    pub pending_paste: Option<(u32, String)>,
+    pub strip_drag: Option<crate::tabs::StripDrag>,
+    /// A drop just ended on the strip. Rune runs the press its release also makes after it.
+    pub strip_dropped: bool,
+    pub menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
+    pub menu_built: Option<std::time::Instant>,
 }
 
 impl Window {
@@ -31,6 +46,18 @@ impl Window {
             tab_groups,
             active,
             titlebar_h,
+            search: SearchUi::default(),
+            pending_link_open: None,
+            menu_link: None,
+            name_prompt: None,
+            popup: None,
+            notices: Vec::new(),
+            closing: None,
+            pending_paste: None,
+            strip_drag: None,
+            strip_dropped: false,
+            menu_shape: None,
+            menu_built: None,
         }
     }
 }
@@ -67,19 +94,6 @@ pub struct Model {
     pub font_size: f32,
     pub face: term_grid::Face,
     pub palette: Arc<Palette>,
-    pub search: SearchUi,
-    pub pending_link_open: Option<String>,
-    /// The link under the right-click the pane menu is answering.
-    pub(crate) menu_link: Option<HoverLink>,
-    /// The name prompt for a new session or a saved one, while it is open.
-    pub(crate) name_prompt: Option<crate::mux::NamePrompt>,
-    /// A pop-up menu the platform cannot open natively, drawn in the window until resolved.
-    pub(crate) popup: Option<PopupMenuRequest>,
-    /// Notices shown in the window until closed: session errors and pane notifications.
-    pub(crate) notices: Vec<crate::chrome::Notice>,
-    pub(crate) closing: Option<crate::closing::Closing>,
-    /// An unsafe paste waiting for confirmation: the pane's effect mark and the text.
-    pub(crate) pending_paste: Option<(u32, String)>,
     /// The last notification each pane sent, keyed by surface, so it stays with its tab.
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
     /// The last status each pane reported, keyed by surface.
@@ -95,18 +109,10 @@ pub struct Model {
     pub(crate) pane_exited: std::collections::HashSet<term_vt::SurfaceId>,
     /// The cwd last shown in a tab's caption, so a change redraws the strip.
     pub(crate) cwd_seen: HashMap<term_vt::SurfaceId, String>,
-    pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
-    /// A drop just ended on the strip. Rune runs the press its release also makes after it.
-    pub(crate) strip_dropped: bool,
     /// The settings window. It is the terminal's to open.
     pub settings: Option<AppHandle<SettingsModel>>,
     /// This window's own app, for its menu bar.
     pub(crate) terminal_handle: Option<AppHandle<Model>>,
-    /// The Session menu the menu bar holds, until the selected tab or the
-    /// session listings need another.
-    pub(crate) menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
-    /// When the menu bar's Session menu last rebuilt its tree.
-    pub(crate) menu_built: Option<std::time::Instant>,
     pub(crate) shared: Arc<Shared>,
     pub(crate) pending_inject: Option<Vec<u8>>,
     /// Child output from `RUNE_TERM_INJECT`, held until the pane has a size so a line is not wrapped at the default 80 columns.
@@ -280,26 +286,14 @@ pub fn init() -> Model {
         font_size,
         face,
         palette,
-        search: SearchUi::default(),
-        pending_link_open: None,
-        menu_link: None,
-        name_prompt: None,
-        popup: None,
-        notices: Vec::new(),
-        closing: None,
-        pending_paste: None,
         notifications: HashMap::new(),
         pane_status: HashMap::new(),
         pane_nested: HashMap::new(),
         pane_resume: HashMap::new(),
         pane_exited: std::collections::HashSet::new(),
         cwd_seen: HashMap::new(),
-        strip_drag: None,
-        strip_dropped: false,
         settings: None,
         terminal_handle: None,
-        menu_shape: None,
-        menu_built: None,
         shared: std::sync::Arc::clone(&shared),
         pending_inject,
         inject_when_sized,

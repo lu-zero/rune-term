@@ -230,37 +230,41 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         .on_paste_content(crate::selection::on_paste_content)
         .child(tab)
         .child(pane);
-    if let Some(uri) = &model.pending_link_open {
-        root = root.child(confirm_open_link(uri, p));
+    let win = model.window(window);
+    if let Some(uri) = win.and_then(|w| w.pending_link_open.as_ref()) {
+        root = root.child(confirm_open_link(uri, window, p));
     }
-    if let Some(prompt) = &model.name_prompt {
+    if let Some(prompt) = win.and_then(|w| w.name_prompt.as_ref()) {
         let mut layer = Vec::new();
-        name_prompt(prompt, &crate::settings_ui::kit(p), &mut layer);
+        name_prompt(prompt, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some(popup) = &model.popup {
+    if let Some(popup) = win.and_then(|w| w.popup.as_ref()) {
         let mut layer = Vec::new();
-        popup_menu(popup, &crate::settings_ui::kit(p), &mut layer);
+        popup_menu(popup, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some(closing) = &model.closing {
+    if let Some(closing) = win.and_then(|w| w.closing.as_ref()) {
         let mut layer = Vec::new();
-        confirm_close(closing, &crate::settings_ui::kit(p), &mut layer);
+        confirm_close(closing, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some((_, text)) = &model.pending_paste {
+    if let Some((_, text)) = win.and_then(|w| w.pending_paste.as_ref()) {
         let mut layer = Vec::new();
-        confirm_paste(text, &crate::settings_ui::kit(p), &mut layer);
+        confirm_paste(text, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if !model.notices.is_empty() {
+    let notices = win.map(|w| w.notices.clone()).unwrap_or_default();
+    if !notices.is_empty() {
         let k = crate::settings_ui::kit(p);
         let mut region = ToastRegion::new();
-        for (i, notice) in model.notices.iter().enumerate() {
+        for (i, notice) in notices.iter().enumerate() {
             let base = Toast::new(format!("notice-{i}"), notice.title.as_str())
                 .description(notice.detail.as_str())
                 .on_close(move |model: &mut Model| {
-                    model.notices.remove(i);
+                    if let Some(w) = model.window_mut(window) {
+                        w.notices.remove(i);
+                    }
                 });
             let toast = match notice.group {
                 Some(group) => base.action(
@@ -277,7 +281,9 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
             let toast = if let Some(surface) = notice.source {
                 toast.on_press_tx(move |model: &mut Model, tx: &mut rune::Tx| {
                     if crate::tabs::focus_surface(model, surface, tx) {
-                        model.notices.remove(i);
+                        if let Some(w) = model.window_mut(window) {
+                            w.notices.remove(i);
+                        }
                     }
                 })
             } else {
@@ -297,16 +303,18 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
 }
 
 /// A platform with no native pop-up menus hands the request here: draw it in the window.
-fn popup_menu(request: &rune::PopupMenuRequest, k: &Kit, layer: &mut Vec<El>) {
-    Menu::from_popup_menu("popup-menu", request, |model: &mut Model, picked, tx| {
-        model.popup = None;
+fn popup_menu(request: &rune::PopupMenuRequest, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
+    Menu::from_popup_menu("popup-menu", request, move |model: &mut Model, picked, tx| {
+        if let Some(w) = model.window_mut(window) {
+            w.popup = None;
+        }
         tx.resolve_popup_menu(picked);
     })
     .build_overlay(k, layer);
 }
 
 /// Return or the submit button takes the name; Escape, Cancel or a click outside drops it.
-fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
+fn name_prompt(prompt: &crate::mux::NamePrompt, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     use crate::mux::Naming;
     let (title, field_label, submit, description) = match &prompt.naming {
         Naming::Session(target) => (
@@ -333,10 +341,14 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .placeholder(field_label)
         .label(field_label)
         .width(None)
-        .on_edit(|model: &mut Model| {
-            &mut model.name_prompt.as_mut().expect("the prompt is open").edit
+        .on_edit(move |model: &mut Model| {
+            &mut model
+                .window_mut(window)
+                .and_then(|w| w.name_prompt.as_mut())
+                .expect("the prompt is open")
+                .edit
         })
-        .on_submit(|model: &mut Model, _tx| crate::mux::submit_name(model))
+        .on_submit(move |model: &mut Model, _tx| crate::mux::submit_name(model, window))
         .build(k)
         .key("session-name");
     let buttons = row()
@@ -345,14 +357,18 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.name_prompt = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.name_prompt = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-name-session"),
         )
         .child(
             Button::new(submit)
                 .variant(ButtonVariant::Submit)
-                .on_press(crate::mux::submit_name)
+                .on_press(move |model: &mut Model| crate::mux::submit_name(model, window))
                 .build(k)
                 .key("create-session"),
         );
@@ -361,7 +377,11 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.name_prompt = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.name_prompt = None;
+            }
+        })
         .child(
             col()
                 .w_full()
@@ -376,7 +396,7 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
 }
 
 /// Close ends what runs; Cancel, Escape or a click outside keeps it.
-fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>) {
+fn confirm_close(closing: &crate::closing::Closing, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     use crate::closing::Close;
     let title = match closing.close {
         Close::Pane(_) | Close::SessionPane { .. } => "Close this pane?",
@@ -395,7 +415,11 @@ fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.closing = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.closing = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-close"),
         )
@@ -411,13 +435,17 @@ fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.closing = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.closing = None;
+            }
+        })
         .child(col().w_full().pl(16.0).pr(16.0).pb(16.0).child(buttons))
         .build(k, layer);
 }
 
 /// Paste asks before text that could run as Enter or close a bracket.
-fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
+fn confirm_paste(text: &str, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     let reason = if text.contains(['\r', '\n']) {
         "It contains line breaks. The program may read them as Enter."
     } else {
@@ -430,7 +458,11 @@ fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.pending_paste = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.pending_paste = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-paste"),
         )
@@ -446,12 +478,16 @@ fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.pending_paste = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.pending_paste = None;
+            }
+        })
         .child(col().w_full().pl(16.0).pr(16.0).pb(16.0).child(buttons))
         .build(k, layer);
 }
 
-fn confirm_open_link(uri: &str, p: &Palette) -> El {
+fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> El {
     let shown = if uri.len() > 80 {
         format!("{}…", &uri[..uri.floor_char_boundary(79)])
     } else {
@@ -469,8 +505,10 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
         .pr(16.0)
         .pt(14.0)
         .pb(14.0)
-        .modal(true, |model: &mut Model| {
-            model.pending_link_open = None;
+        .modal(true, move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.pending_link_open = None;
+            }
         })
         .child(text("Open external link?").color(text_color(p)))
         .child(text(shown).color(theme::linear(p.muted)))
@@ -488,8 +526,10 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
                         .radius(6.0)
                         .border(1.0, theme::linear(p.active_border))
                         .focusable(true)
-                        .on_press_tx(|model: &mut Model, _tx| {
-                            model.pending_link_open = None;
+                        .on_press_tx(move |model: &mut Model, _tx| {
+                            if let Some(w) = model.window_mut(window) {
+                                w.pending_link_open = None;
+                            }
                         })
                         .child(text("Cancel").color(theme::linear(p.muted))),
                 )
@@ -504,7 +544,9 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
                         .focusable(true)
                         .on_press_tx(move |model: &mut Model, _tx| {
                             crate::hyperlink::open_confirmed(&to_open);
-                            model.pending_link_open = None;
+                            if let Some(w) = model.window_mut(window) {
+                                w.pending_link_open = None;
+                            }
                         })
                         .child(text("Open").color(text_color(p))),
                 ),
@@ -574,7 +616,7 @@ fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) 
             .find(|(known, _)| *known == id)
             .map(|(_, group)| group)
     };
-    let drag = model.strip_drag.as_ref();
+    let drag = model.window(window).and_then(|w| w.strip_drag.as_ref());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| widths.get(drag.from))
@@ -690,7 +732,7 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
             }
         })
         .collect();
-    let drag = model.strip_drag.as_ref();
+    let drag = model.window(at).and_then(|w| w.strip_drag.as_ref());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| block_widths.get(drag.from))
@@ -782,7 +824,7 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
                     .preserve_focus_on_press(true)
                     .on_drag(on_block.clone())
                     .on_press_tx(move |model: &mut Model, tx| {
-                        if std::mem::take(&mut model.strip_dropped) {
+                        if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                             return;
                         }
                         if let Some(group) = model.window_mut(at).and_then(|window| {
@@ -815,7 +857,7 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
                             .hover(hover_overlay(p))
                             .preserve_focus_on_press(true)
                             .on_press_tx(move |model: &mut Model, tx| {
-                                if std::mem::take(&mut model.strip_dropped) {
+                                if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                                     return;
                                 }
                                 let index = model.window(at).and_then(|window| {
@@ -913,7 +955,7 @@ fn tab_el(
         .radius(TAB_RADIUS)
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            if std::mem::take(&mut model.strip_dropped) {
+            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
             if crate::tabs::select(model, at, index) {
@@ -1263,29 +1305,35 @@ fn drag_strip(
 ) {
     match drag.phase {
         Phase::Down => {
-            model.strip_dropped = false;
+            if let Some(w) = model.window_mut(window) {
+                w.strip_dropped = false;
+            }
             tx.live_only();
         }
         Phase::Move => {
-            if model.strip_drag.is_none() && drag.dx.abs() < DRAG_START {
+            if model.window(window).and_then(|w| w.strip_drag.as_ref()).is_none() && drag.dx.abs() < DRAG_START {
                 return;
             }
             // Held inside its lane, as a group's tab cannot leave the group.
             let before: f32 = widths[..from].iter().sum();
             let after: f32 = widths[from + 1..].iter().sum();
             let dx = drag.dx.clamp(-before, after);
-            model.strip_drag = Some(StripDrag {
+            if let Some(w) = model.window_mut(window) {
+                w.strip_drag = Some(StripDrag {
                 group,
                 from,
                 to: crate::tabs::landing(widths, from, dx),
                 dx,
             });
+            }
         }
         Phase::Up => {
-            let Some(done) = model.strip_drag.take() else {
+            let Some(done) = model.window_mut(window).and_then(|w| w.strip_drag.take()) else {
                 return;
             };
-            model.strip_dropped = true;
+            if let Some(w) = model.window_mut(window) {
+                w.strip_dropped = true;
+            }
             if drag.cancelled() {
                 return;
             }
@@ -1323,7 +1371,7 @@ fn group_label(
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            if std::mem::take(&mut model.strip_dropped) {
+            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
             if let Some(group) = model
@@ -1500,7 +1548,7 @@ fn tab_action(
         Some("kill") => crate::tabs::kill_window(model, window, index, tx),
         Some("reconnect") => crate::mux::reconnect(model, index),
         Some("detach") => crate::mux::detach(model, index, tx),
-        Some("save-profile") => crate::mux::ask_profile_name(model, index),
+        Some("save-profile") => crate::mux::ask_profile_name(model, window, index),
         _ => {}
     }
 }

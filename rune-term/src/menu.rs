@@ -37,35 +37,39 @@ pub(crate) fn shape(model: &Model) -> Shape {
 /// Puts the menu that fits the selected tab and the session listings in the
 /// menu bar, when either changed. Between rebuilds a poll costs a shape
 /// check and two timestamps.
-pub(crate) fn sync(model: &mut Model) {
+pub(crate) fn sync(model: &mut Model, window: crate::model::WindowId) {
     let shape = shape(model);
-    let changed = !model
-        .menu_shape
-        .as_ref()
-        .is_some_and(|(had, _)| *had == shape);
-    let due = model
-        .menu_built
-        .is_none_or(|built| built.elapsed() >= REBUILD);
+    let (changed, due) = match model.window(window) {
+        Some(win) => (
+            !win.menu_shape.as_ref().is_some_and(|(had, _)| *had == shape),
+            win.menu_built.is_none_or(|built| built.elapsed() >= REBUILD),
+        ),
+        None => return,
+    };
     if !changed && !due {
         return;
     }
     let now = Instant::now();
     crate::mux::refresh_listings(model);
     let tree = crate::mux::session_tree(model);
-    model.menu_built = Some(now);
-    if !changed
-        && model
-            .menu_shape
+    if let Some(win) = model.window_mut(window) {
+        win.menu_built = Some(now);
+    }
+    let same = model.window(window).is_some_and(|win| {
+        win.menu_shape
             .as_ref()
             .is_some_and(|(had, had_tree)| *had == shape && *had_tree == tree)
-    {
+    });
+    if !changed && same {
         return;
     }
     let Some(handle) = &model.terminal_handle else {
         return;
     };
     if handle.set_menu(items(shape, &tree)).is_ok() {
-        model.menu_shape = Some((shape, tree));
+        if let Some(win) = model.window_mut(window) {
+            win.menu_shape = Some((shape, tree));
+        }
     }
 }
 
@@ -119,7 +123,7 @@ fn items(shape: Shape, tree: &[MenuTree]) -> Vec<MenuItem<Model>> {
     items.push(
         session("Save as Profile…", move |model, _| {
             let active = model.active(at);
-            crate::mux::ask_profile_name(model, active)
+            crate::mux::ask_profile_name(model, at, active)
         })
         .enabled(shape.grouped),
     );

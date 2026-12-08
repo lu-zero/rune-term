@@ -29,7 +29,7 @@ pub fn area(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) -
         _ => single(model, window, scale),
     }
     .instant_changes();
-    search::mount(model, pane)
+    search::mount(model, window, pane)
 }
 
 /// Each pane on screen: its effect mark and the surface it shows. A lone leaf
@@ -39,7 +39,7 @@ pub fn visible(model: &Model, window: crate::model::WindowId) -> Vec<(u32, term_
     let Some(root @ Node::Split { .. }) = active.as_ref().map(|tab| &tab.root) else {
         return model
             .terminal
-            .primary()
+            .primary(window as u64)
             .map(|host| vec![(PANE_MARK, host.surface.id())])
             .unwrap_or_default();
     };
@@ -173,7 +173,7 @@ pub fn focus_leaf(
         (moved, leaf_surface(&tab.root, id))
     };
     if let Some(surface) = surface.filter(|sid| *sid != 0) {
-        model.terminal.show(surface);
+        model.terminal.show(window as u64, surface);
         if moved {
             crate::tabs::follow_pane(model, surface);
         }
@@ -226,7 +226,7 @@ fn link_address(link: &HoverLink, cell_px: (u16, u16), scale: f32, p: &Palette) 
 }
 
 fn single(model: &Model, _window: crate::model::WindowId, scale: f32) -> El {
-    let hover_active = model.terminal.primary().is_some_and(|host| {
+    let hover_active = model.terminal.focus_primary().is_some_and(|host| {
         host.hover_link.is_some()
             && crate::hyperlink::open_mods(rune_term_core::input::host_modifiers(
                 model.terminal.held_mods(),
@@ -247,11 +247,12 @@ fn single(model: &Model, _window: crate::model::WindowId, scale: f32) -> El {
     if hover_active {
         pane = pane.cursor(rune::Cursor::Pointer);
     }
-    let cell_px = model.terminal.primary_cell_px();
+    let window = model.terminal.focus_window();
+    let cell_px = model.terminal.primary_cell_px(window);
     let address = if hover_active {
         model
             .terminal
-            .hover_for_render()
+            .hover_for_render(window)
             .map(|link| link_address(&link, cell_px, scale, &model.palette))
     } else {
         None

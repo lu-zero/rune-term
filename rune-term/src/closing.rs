@@ -105,13 +105,17 @@ pub(crate) fn answered(model: &mut Model, close: Close, running: Vec<String>, tx
     if running.is_empty() {
         perform(model, close, tx);
     } else {
-        model.closing = Some(Closing { close, running });
+        let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+        if let Some(w) = model.window_mut(window) {
+            w.closing = Some(Closing { close, running });
+        }
     }
     true
 }
 
 pub(crate) fn confirm(model: &mut Model, tx: &mut Tx) {
-    if let Some(closing) = model.closing.take() {
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+    if let Some(closing) = model.window_mut(window).and_then(|w| w.closing.take()) {
         perform(model, closing.close, tx);
     }
 }

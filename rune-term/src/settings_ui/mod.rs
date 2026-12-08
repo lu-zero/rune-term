@@ -777,7 +777,7 @@ fn apply(model: &mut Model, config: &ConfigFile, tx: &mut Tx) {
     model.config = config.clone();
     model.terminal.invalidate_theme();
     if resized {
-        let effect = model.terminal.primary().map(|host| {
+        let effect = model.terminal.focus_primary().map(|host| {
             rune_term_core::resize::apply(rune_term_core::resize::ResizeRequest::Font {
                 chrome_points: (0.0, crate::chrome::TITLEBAR_H),
                 cols: host.cols,
@@ -786,7 +786,7 @@ fn apply(model: &mut Model, config: &ConfigFile, tx: &mut Tx) {
                 scale: model.scale,
             })
         });
-        if let (Some(host), Some(effect)) = (model.terminal.primary(), effect) {
+        if let (Some(host), Some(effect)) = (model.terminal.focus_primary(), effect) {
             crate::app::perform_resize(tx, host, effect);
         }
     }

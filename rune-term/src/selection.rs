@@ -18,7 +18,7 @@ const IMAGE_LIMIT: usize = 768 * 1024;
 pub fn copy(model: &Model, tx: &mut Tx) {
     let Some(text) = model
         .terminal
-        .primary()
+        .focus_primary()
         .and_then(|host| host.surface.selection_text())
         .filter(|text| !text.is_empty())
     else {
@@ -33,7 +33,7 @@ pub fn on_paste(model: &mut Model, text: &str, tx: &mut Tx) {
     if text.is_empty() {
         return;
     }
-    let Some(host) = model.terminal.primary_mut() else {
+    let Some(host) = model.terminal.focus_primary_mut() else {
         return;
     };
     if host.surface.paste_is_safe(text) {
@@ -41,7 +41,10 @@ pub fn on_paste(model: &mut Model, text: &str, tx: &mut Tx) {
         tx.live_only();
     } else {
         let mark = host.mark;
-        model.pending_paste = Some((mark, text.to_owned()));
+        let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+        if let Some(w) = model.window_mut(window) {
+            w.pending_paste = Some((mark, text.to_owned()));
+        }
     }
 }
 
@@ -52,20 +55,23 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
     if let Some(image) = content.image() {
         let png = image.png();
         if png.len() > IMAGE_LIMIT {
-            model.notices.push(Notice {
+            let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+            if let Some(w) = model.window_mut(window) {
+                w.notices.push(Notice {
                 title: "Image too large to paste".to_owned(),
-                detail: format!(
-                    "{} KiB; the limit is {} KiB",
-                    png.len() / 1024,
-                    IMAGE_LIMIT / 1024
-                ),
-                source: None,
-                group: None,
-            });
+                    detail: format!(
+                        "{} KiB; the limit is {} KiB",
+                        png.len() / 1024,
+                        IMAGE_LIMIT / 1024
+                    ),
+                    source: None,
+                    group: None,
+                });
+            }
             tx.live_only();
             return;
         }
-        if let Some(host) = model.terminal.primary() {
+        if let Some(host) = model.terminal.focus_primary() {
             send_image(model, host.surface.id(), png);
             tx.live_only();
         }
@@ -106,7 +112,8 @@ fn image_paste_bytes(png: &[u8]) -> Vec<u8> {
 
 /// Send the paste the user confirmed, to the pane that received it.
 pub fn confirm_paste(model: &mut Model, tx: &mut Tx) {
-    if let Some((mark, text)) = model.pending_paste.take() {
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+    if let Some((mark, text)) = model.window_mut(window).and_then(|w| w.pending_paste.take()) {
         if let Some(host) = model.terminal.by_mark_mut(mark) {
             host.surface.paste(text);
         }
@@ -171,7 +178,7 @@ mod tests {
     fn a_selected_cell_takes_the_foreground_as_its_highlight() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(b"HELLO WORLD");
             host.surface
                 .selection_begin(0, 0, SelectionKind::Simple, Side::Left);
@@ -179,7 +186,7 @@ mod tests {
             host.render.update();
         }
         let palette = model.palette.clone();
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         let tinted = tint(SurfaceGrid {
             render: &mut host.render,
             palette,

@@ -108,7 +108,7 @@ fn open_local(
     {
         leaf.surface = surface;
     }
-    model.terminal.show(surface);
+    model.terminal.show_focus(surface);
     surface
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn open_adopted(
     });
     let last = model.window(window).map_or(0, |w| w.tabs.len()) - 1;
     model.set_active(window, last);
-    model.terminal.show(surface);
+    model.terminal.show_focus(surface);
     true
 }
 
@@ -494,7 +494,7 @@ pub fn show_active(model: &mut Model, window: crate::model::WindowId) {
     let Some(id) = model.active_tab(window).as_ref().and_then(surface_of) else {
         return;
     };
-    model.terminal.show(id);
+    model.terminal.show(window as u64, id);
 }
 
 pub(crate) fn apply_active_profile(model: &mut Model, window: crate::model::WindowId) {
@@ -800,7 +800,7 @@ mod tests {
     }
 
     fn shown(model: &Model) -> SurfaceId {
-        model.terminal.shown_id().expect("shown surface")
+        model.terminal.focus_shown_id().expect("shown surface")
     }
 
     /// A cd in a pane changes the caption cwd and flags a strip redraw;
@@ -1091,7 +1091,7 @@ mod tests {
         let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
         model.set_active(0, 0);
         let s1 = surface_of(&model.window(0).unwrap().tabs[1]).unwrap();
-        model.terminal.show(s1);
+        model.terminal.show_focus(s1);
         assert_ne!(shown(&model), s0);
         show_active(&mut model, 0);
         assert_eq!(shown(&model), s0);

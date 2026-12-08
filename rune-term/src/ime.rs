@@ -52,7 +52,8 @@ pub fn on_ime(model: &mut Model, ime: &Ime, tx: &mut Tx) -> bool {
             true
         }
         Ime::Commit(text) => {
-            let _ = model.terminal.commit_preedit_text(text);
+            let window = model.terminal.focus_window();
+            let _ = model.terminal.commit_preedit_text(window, text);
             tx.wake_after(Duration::ZERO);
             true
         }

@@ -25,7 +25,7 @@ pub(crate) fn take_posted(surface: SurfaceId) -> Option<(String, String, String)
 
 /// Keep a notification with its pane and post it to the system.
 /// Returns whether a window toast was added, so `poll` can commit the view.
-pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: String) -> bool {
+pub(crate) fn post(model: &mut Model, window: crate::model::WindowId, surface: SurfaceId, title: String, body: String) -> bool {
     let tab_title = crate::tabs::tab_of_surface(model, surface)
         .and_then(|index| {
             let window = model.window_of_surface(surface)?;
@@ -45,12 +45,14 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
     };
     let shown = model.config.settings.in_app_notifications;
     if shown {
-        model.notices.push(crate::chrome::Notice {
+        if let Some(w) = model.window_mut(window) {
+            w.notices.push(crate::chrome::Notice {
             title: notice_title,
             detail: notice_detail,
-            source: Some(surface),
-            group: None,
-        });
+                source: Some(surface),
+                group: None,
+            });
+        }
     }
 
     if !model.config.settings.system_notifications {

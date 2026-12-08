@@ -177,6 +177,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
 /// Attach the sessions the previous instance had open. One that fails stays
 /// saved, so a later launch can retry it.
 pub(crate) fn restore_saved(model: &mut Model) {
+    let window = 0;
     let mut failed = Vec::new();
     for saved in crate::session_state::take() {
         let Some(program) = Program::from_name(&saved.program) else {
@@ -215,7 +216,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
                     "Could not reattach {} session {session}",
                     target.program.name()
                 );
-                notify(model, title, err.to_string());
+                notify(model, window, title, err.to_string());
                 failed.push(saved);
             }
         }
@@ -255,9 +256,12 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 }
 
 /// Logged, and shown in the window until closed.
-fn notify(model: &mut Model, title: String, detail: String) {
+fn notify(model: &mut Model, window: crate::model::WindowId, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
-    model.notices.push(crate::chrome::Notice {
+    let Some(w) = model.window_mut(window) else {
+        return;
+    };
+    w.notices.push(crate::chrome::Notice {
         title,
         detail,
         source: None,
@@ -266,11 +270,12 @@ fn notify(model: &mut Model, title: String, detail: String) {
 }
 
 pub(crate) fn attach_queued(model: &mut Model) {
+    let window = 0;
     match QUEUED.lock().expect("tmux").take() {
         Some(Queued::Session(target, via, args)) => {
             if let Err(err) = attach_via(model, &target, via, &args) {
                 let title = format!("Could not start {}", target.program.name());
-                notify(model, title, err.to_string());
+                notify(model, window, title, err.to_string());
             }
         }
         Some(Queued::Profile(name)) => {
@@ -387,6 +392,7 @@ fn profile_target(profile: &crate::settings::Profile) -> Option<(Target, Option<
 /// A profile whose backend is tmux or rmux: its session, here or on its host.
 /// False for any other backend.
 pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
+    let window = 0;
     let Some(profile) = model.config.profile(name) else {
         return false;
     };
@@ -406,7 +412,7 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         }
         Err(err) => {
             let title = format!("Could not start {}", target.program.name());
-            notify(model, title, err.to_string());
+            notify(model, window, title, err.to_string());
         }
     }
     true
@@ -414,32 +420,41 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
 
 /// From the menu. The session's windows arrive as tabs once tmux lists them.
 pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session) {
+    let window = 0;
     if let Err(err) = attach(model, target, &session_args(session)) {
         let title = format!("Could not start {}", target.program.name());
-        notify(model, title, err.to_string());
+        notify(model, window, title, err.to_string());
     }
 }
 
-pub(crate) fn ask_name(model: &mut Model, target: Target) {
-    model.name_prompt = Some(NamePrompt::new(Naming::Session(target), ""));
+pub(crate) fn ask_name(model: &mut Model, window: crate::model::WindowId, target: Target) {
+    if let Some(w) = model.window_mut(window) {
+        w.name_prompt = Some(NamePrompt::new(Naming::Session(target), ""));
+    }
 }
 
 /// The prompt to save the tab's group as a profile, named for its session.
-pub(crate) fn ask_profile_name(model: &mut Model, index: usize) {
+pub(crate) fn ask_profile_name(model: &mut Model, window: crate::model::WindowId, index: usize) {
     let Some((mux, _)) = window_of(model, index) else {
         return;
     };
-    let mux = &model.muxes[mux];
-    let name = mux
-        .target
-        .label(mux.session.as_deref().unwrap_or(mux.target.program.name()));
-    model.name_prompt = Some(NamePrompt::new(Naming::Profile(mux.group), &name));
+    let (group, name) = {
+        let mux = &model.muxes[mux];
+        (
+            mux.group,
+            mux.target
+                .label(mux.session.as_deref().unwrap_or(mux.target.program.name())),
+        )
+    };
+    if let Some(w) = model.window_mut(window) {
+        w.name_prompt = Some(NamePrompt::new(Naming::Profile(group), &name));
+    }
 }
 
 /// The name the prompt holds. An empty session name starts nothing; a refused
 /// profile name keeps the prompt open with the reason.
-pub(crate) fn submit_name(model: &mut Model) {
-    let Some(prompt) = model.name_prompt.take() else {
+pub(crate) fn submit_name(model: &mut Model, window: crate::model::WindowId) {
+    let Some(prompt) = model.window_mut(window).and_then(|w| w.name_prompt.take()) else {
         return;
     };
     let name = prompt.edit.text.trim().to_owned();
@@ -454,10 +469,12 @@ pub(crate) fn submit_name(model: &mut Model) {
                 return;
             }
             if name.contains(char::is_whitespace) {
-                model.name_prompt = Some(NamePrompt {
-                    error: Some(format!("'{name}' cannot name a host")),
-                    ..prompt
-                });
+                if let Some(w) = model.window_mut(window) {
+                    w.name_prompt = Some(NamePrompt {
+                        error: Some(format!("'{name}' cannot name a host")),
+                        ..prompt
+                    });
+                }
                 return;
             }
             let target = Target {
@@ -472,10 +489,12 @@ pub(crate) fn submit_name(model: &mut Model) {
         }
         Naming::Profile(group) => {
             if let Err(err) = save_profile(model, *group, &name) {
-                model.name_prompt = Some(NamePrompt {
-                    error: Some(err),
-                    ..prompt
-                });
+                if let Some(w) = model.window_mut(window) {
+                    w.name_prompt = Some(NamePrompt {
+                        error: Some(err),
+                        ..prompt
+                    });
+                }
             }
         }
     }
@@ -813,13 +832,16 @@ pub(crate) fn owns(model: &Model, surface: SurfaceId) -> bool {
 }
 
 pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &mut Tx) -> bool {
+    let window = model.window_of_group(group).unwrap_or(0);
     let Some(index) = model.muxes.iter().position(|mux| mux.group == group) else {
         return false;
     };
     if model.muxes[index].retries > 0 {
         model.muxes[index].retries = 0;
         set_lost(model, group, false);
-        model.notices.retain(|notice| notice.group != Some(group));
+        if let Some(w) = model.window_mut(window) {
+            w.notices.retain(|notice| notice.group != Some(group));
+        }
     }
     match update {
         Update::Output { .. } => false,
@@ -848,7 +870,7 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
         Update::Exit(reason) => {
             if let Some(reason) = reason {
                 let title = model.muxes[index].target.program.name().to_owned();
-                notify(model, title, reason);
+                notify(model, window, title, reason);
             }
             end(model, index, tx);
             true
@@ -859,6 +881,7 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
 /// Report a server option this attach depends on once per link, as a notice.
 /// `value` is None when the server did not know the option at all.
 fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>) {
+    let window = model.window_of_group(model.muxes[index].group).unwrap_or(0);
     let mux = &mut model.muxes[index];
     if !mux.warned.insert(name.to_owned()) {
         return;
@@ -888,12 +911,13 @@ fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>
     };
     // No group on the notice: a group would offer a Reconnect action, and
     // reconnecting does not fix a server option.
-    notify(model, format!("{program} option `{name}`"), detail);
+    notify(model, window, format!("{program} option `{name}`"), detail);
 }
 
 /// Mark a group's link up or down in the one place that owns the flag, so the
 /// strip's greyed state and the retry count cannot disagree.
 fn set_lost(model: &mut Model, group: TabGroupId, lost: bool) {
+    let window = model.window_of_group(group).unwrap_or(0);
     for window in model.window_ids() {
         if let Some(entry) = model
             .window_mut(window)
@@ -1278,6 +1302,7 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
 /// The link dropped. A group that never reached its session goes; one that
 /// did stays, greyed, for its tab menu to reconnect.
 pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut Tx) -> bool {
+    let window = model.window_of_group(group).unwrap_or(0);
     let Some(index) = model.muxes.iter().position(|mux| mux.group == group) else {
         return false;
     };
@@ -1293,12 +1318,14 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     let roams = matches!(mux.via, Via::Agent(_));
     let retries = mux.retries;
     if retries == 0 {
-        model.notices.push(crate::chrome::Notice {
-            title,
-            detail: reason.to_owned(),
-            source: None,
-            group: reached.then_some(group),
-        });
+        if let Some(w) = model.window_mut(window) {
+            w.notices.push(crate::chrome::Notice {
+                title,
+                detail: reason.to_owned(),
+                source: None,
+                group: reached.then_some(group),
+            });
+        }
     }
     if !reached {
         end(model, index, tx);
@@ -1327,7 +1354,10 @@ pub(crate) fn reconnect(model: &mut Model, index: usize) {
 /// The lost-session toast's reconnect. A group that ended or recovered on its
 /// own only dismisses the toast.
 pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
-    model.notices.retain(|notice| notice.group != Some(group));
+    let window = model.window_of_group(group).unwrap_or(0);
+    if let Some(w) = model.window_mut(window) {
+        w.notices.retain(|notice| notice.group != Some(group));
+    }
     if let Some(index) = model.muxes.iter().position(|mux| mux.group == group) {
         reconnect(model, index);
     }
@@ -1335,6 +1365,7 @@ pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
 
 /// A new link for the group's session, after `delay`. False when none could start.
 fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
+    let window = model.window_of_group(model.muxes[at].group).unwrap_or(0);
     let mux = &model.muxes[at];
     let Some(session) = mux.session.clone() else {
         return false;
@@ -1353,7 +1384,7 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
         Ok(input) => input,
         Err(err) => {
             let title = format!("Could not reconnect {}", mux.target.program.name());
-            notify(model, title, err.to_string());
+            notify(model, window, title, err.to_string());
             return false;
         }
     };
@@ -2094,8 +2125,12 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
     };
     match action {
         Action::New => open_session(model, &target, Session::New),
-        Action::Named => ask_name(model, target),
-        Action::Host => model.name_prompt = Some(NamePrompt::new(Naming::Host(program), "")),
+        Action::Named => ask_name(model, 0, target),
+        Action::Host => {
+            if let Some(w) = model.window_mut(0) {
+                w.name_prompt = Some(NamePrompt::new(Naming::Host(program), ""));
+            }
+        }
         Action::Attach(session) => open_session(model, &target, Session::Attach(session)),
     }
     true
@@ -2447,6 +2482,8 @@ mod tests {
         push(&mut model, group, option("focus-events", "off"));
         push(&mut model, group, option("allow-passthrough", "on"));
         let notes: Vec<_> = model
+            .window(0)
+            .unwrap()
             .notices
             .iter()
             .filter(|notice| notice.group.is_none())
@@ -2657,7 +2694,7 @@ mod tests {
             .tab_groups
             .iter()
             .all(|entry| entry.id != group));
-        assert!(!model.notices.is_empty(), "the reason was named");
+        assert!(!model.window(0).unwrap().notices.is_empty(), "the reason was named");
     }
 
     /// A link lost after the session was reached greys its group and keeps
@@ -3081,12 +3118,12 @@ mod tests {
     fn a_host_connected_to_stays_in_the_menu_with_its_own_sessions() {
         let mut model = crate::model::init();
         assert!(menu_action(&mut model, "rmux-host"));
-        model.name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.as_ref().unwrap().error.is_some());
-        model.name_prompt.as_mut().unwrap().edit.text = "rune-term-test.invalid".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.is_none());
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.as_ref().unwrap().error.is_some());
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "rune-term-test.invalid".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.is_none());
         let menu = menu(&model, PopupMenu::new());
         assert!(menu.find("rmux-new@rune-term-test.invalid").is_some());
         assert!(menu.find("rmux-named@rune-term-test.invalid").is_some());
@@ -3095,10 +3132,10 @@ mod tests {
     #[test]
     fn a_blank_name_closes_the_prompt_and_starts_nothing() {
         let mut model = crate::model::init();
-        ask_name(&mut model, Target::local(Program::Tmux));
-        model.name_prompt.as_mut().unwrap().edit.text = "  ".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.is_none());
+        ask_name(&mut model, 0, Target::local(Program::Tmux));
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "  ".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.is_none());
         assert!(model.muxes.is_empty());
     }
 }

@@ -25,29 +25,37 @@ impl Default for SearchUi {
     }
 }
 
-pub fn shown(model: &Model) -> String {
-    if model.search.open && model.search.query.focused {
-        model.search.query.text.clone()
+pub fn shown(model: &Model, window: crate::model::WindowId) -> String {
+    let Some(search) = model.window(window).map(|w| &w.search) else {
+        return String::new();
+    };
+    if search.open && search.query.focused {
+        search.query.text.clone()
     } else {
         String::new()
     }
 }
 
-pub fn open(model: &mut Model) {
-    model.search.open = true;
-    model.search.query.focused = true;
+pub fn open(model: &mut Model, window: crate::model::WindowId) {
+    if let Some(w) = model.window_mut(window) {
+        w.search.open = true;
+        w.search.query.focused = true;
+    }
 }
 
-pub fn close(model: &mut Model) {
-    model.search.open = false;
-    model.search.query.focused = false;
+pub fn close(model: &mut Model, window: crate::model::WindowId) {
+    if let Some(w) = model.window_mut(window) {
+        w.search.open = false;
+        w.search.query.focused = false;
+    }
 }
 
-pub fn toggle(model: &mut Model) {
-    if model.search.open {
-        close(model);
+pub fn toggle(model: &mut Model, window: crate::model::WindowId) {
+    let was_open = model.window(window).is_some_and(|w| w.search.open);
+    if was_open {
+        close(model, window);
     } else {
-        open(model);
+        open(model, window);
     }
 }
 
@@ -67,15 +75,17 @@ pub fn is_chord(key: &Key, mods: Mods) -> bool {
 }
 
 /// The field is out of flow, so opening it does not resize the grid.
-pub fn mount(model: &Model, pane: El) -> El {
+pub fn mount(model: &Model, window: crate::model::WindowId, pane: El) -> El {
     let mut stack = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).child(pane);
-    if model.search.open && model.search.query.focused {
-        stack = stack.child(field(&model.search.query, model.palette.clone()));
+    if let Some(search) = model.window(window).map(|w| &w.search) {
+        if search.open && search.query.focused {
+            stack = stack.child(field(&search.query, window, model.palette.clone()));
+        }
     }
     stack
 }
 
-fn field(query: &TextEdit, palette: Arc<Palette>) -> El {
+fn field(query: &TextEdit, window: crate::model::WindowId, palette: Arc<Palette>) -> El {
     text_input(query, TextStyle::new(13.0, 400.0))
         .key("search")
         .single_line()
@@ -84,7 +94,13 @@ fn field(query: &TextEdit, palette: Arc<Palette>) -> El {
         .pin(None, Some(8.0), Some(8.0 + scrollback::WIDTH), None)
         .fill(theme::linear(palette.tab_bg))
         .color(theme::linear(palette.fg))
-        .on_edit(|model: &mut Model| &mut model.search.query)
+        .on_edit(move |model: &mut Model| {
+            &mut model
+                .window_mut(window)
+                .expect("the window")
+                .search
+                .query
+        })
 }
 
 #[cfg(all(test, not(feature = "pty")))]
@@ -145,7 +161,7 @@ mod tests {
     fn the_line_on_screen_is_tinted_and_the_one_above_is_not() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             let mut bytes = b"OLDNEEDLE\r\n".to_vec();
             for _ in 0..30 {
                 bytes.extend_from_slice(b"filler\r\n");
@@ -166,7 +182,7 @@ mod tests {
             }
         }
         let palette = model.palette.clone();
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         let hits = collect(&host.surface, &host.render, "NEEDLE");
         assert_eq!(hits.len(), 1, "{hits:?}");
         let row = hits[0].row;

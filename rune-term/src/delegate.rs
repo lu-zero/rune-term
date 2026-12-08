@@ -668,7 +668,7 @@ pub fn setup(model: &mut Model, waker: Waker) {
     #[cfg(all(unix, feature = "pty"))]
     if model
         .terminal
-        .primary()
+        .focus_primary()
         .is_some_and(|host| model.shared.is_adopted(host.surface.id()))
     {
         // The pane was adopted at startup: its shell is already there.
@@ -988,11 +988,11 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model
         .shared
         .set_scroll_to_bottom(model.config.settings.scroll_to_bottom_on_input);
-    crate::menu::sync(model);
     // Each window runs poll in its own turn, over the one event queue, so an
     // event is applied only in the turn of the window that owns it: the one
     // `route` names, or this turn's own window for an event that names none.
     let own = crate::model::window_id(tx.window_key()).unwrap_or(0);
+    crate::menu::sync(model, own);
     let events = model.shared.take_events();
     let mut chrome = false;
     for event in events {
@@ -1018,18 +1018,18 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         let _ = resp_tx.send(crate::ipc::handle_control_request(model, req));
     }
     if let Some(bytes) = model.pending_inject.take() {
-        if let Some(host) = model.terminal.primary_mut() {
+        if let Some(host) = model.terminal.focus_primary_mut() {
             host.surface.inject_output(&bytes);
             host.frame_flag.store(true, Ordering::Release);
         }
     }
     let sized = model
         .terminal
-        .primary()
+        .primary(own as u64)
         .is_some_and(|host| host.cols > 0 && host.rows > 0);
     if sized {
         if let Some(bytes) = model.inject_when_sized.take() {
-            if let Some(host) = model.terminal.primary_mut() {
+            if let Some(host) = model.terminal.focus_primary_mut() {
                 host.surface.inject_output(&bytes);
                 host.frame_flag.store(true, Ordering::Release);
             }
@@ -1047,17 +1047,17 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     // Rune reports a new titlebar height to `chrome_insets` from the next frame,
     // so grow or shrink now and give the strip a second frame at the new band.
-    let wanted = crate::chrome::titlebar_height(model, 0);
-    if wanted != model.titlebar_h(0) {
-        model.set_titlebar_h(0, wanted);
+    let wanted = crate::chrome::titlebar_height(model, own);
+    if wanted != model.titlebar_h(own) {
+        model.set_titlebar_h(own, wanted);
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
     #[cfg(feature = "pty")]
     {
         let surfaces: Vec<SurfaceId> = model
-            .window(0)
-            .into_iter()
+            .windows
+            .values()
             .flat_map(|window| &window.tabs)
             .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
             .collect();
@@ -1086,7 +1086,7 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             }
         }
         let active_surface = model
-            .active_tab(0)
+            .active_tab(own)
             .and_then(|tab| crate::tabs::surface_of(&tab));
         model.shared.note_active_surface(active_surface);
     }
@@ -1139,7 +1139,12 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
                         eprintln!("not opening link {url}: {err}");
                     }
                 }
-                OpenDecision::Confirm => model.pending_link_open = Some(url),
+                OpenDecision::Confirm => {
+                    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+                    if let Some(w) = model.window_mut(window) {
+                        w.pending_link_open = Some(url);
+                    }
+                }
                 OpenDecision::Refuse => {}
             }
             tx.wake_after(std::time::Duration::ZERO);
@@ -1160,12 +1165,14 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
         return false;
     }
     forget_pane(model, id);
+    // The window that owned the pane, before the leaf is detached from it.
+    let window = model.window_of_surface(id).unwrap_or(0);
     drop_leaf(model, id);
     if model.terminal.is_empty() {
         tx.close_window();
     } else {
-        crate::tabs::show_active(model, 0);
-        crate::tabs::focus_active(model, 0, tx);
+        crate::tabs::show_active(model, window);
+        crate::tabs::focus_active(model, window, tx);
     }
     true
 }
@@ -1268,7 +1275,10 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             host.progress = next;
             true
         }
-        Action::Notification { title, body } => crate::notify::post(model, id, title, body),
+        Action::Notification { title, body } => {
+            let window = model.window_of_surface(id).unwrap_or(0);
+            crate::notify::post(model, window, id, title, body)
+        }
         Action::ProgramStatus(event) => {
             let changed = match event {
                 ProgramStatusEvent::Report(report) => {
@@ -1440,7 +1450,7 @@ mod tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             // "hello" in base64. The child asks the host to store it.
             host.surface.inject_output(b"\x1b]52;c;aGVsbG8=\x07");
         }
@@ -1456,10 +1466,10 @@ mod tests {
     fn osc7577_keeps_and_clears_the_pane_resume_record() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
 
         // argv `vibe --resume s1` and cwd `/tmp`, both base64.
-        model.terminal.primary_mut().unwrap().surface.inject_output(
+        model.terminal.focus_primary_mut().unwrap().surface.inject_output(
             b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
         );
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
@@ -1511,7 +1521,7 @@ mod tests {
     fn osc9_and_777_post_notifications_for_the_owning_tab() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         model
             .terminal
             .primary_mut()
@@ -1558,7 +1568,7 @@ mod tests {
     fn an_event_for_another_windows_surface_waits_for_that_window() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         // A second window owns a surface the first does not show.
         let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
         assert_eq!(other, 1);
@@ -1600,7 +1610,7 @@ mod tests {
     fn program_status_drives_the_tab_status_and_lifecycle_clears_it() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         let report = |state| ProgramStatus {
             state,
             kind: None,
@@ -1691,7 +1701,7 @@ mod tests {
     fn a_status_title_names_the_tab_ahead_of_the_osc_title() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         let send = |model: &mut Model, event: Action| {
             model.shared.delegate().action(surface, event);
             poll(model, 0.0, &mut Tx::default())
@@ -1737,7 +1747,7 @@ mod tests {
     fn a_clear_silences_the_final_report_of_the_exited_program() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         let send = |model: &mut Model, event: Action| {
             model.shared.delegate().action(surface, event);
             poll(model, 0.0, &mut Tx::default())
@@ -1806,7 +1816,7 @@ mod tests {
     fn a_nested_only_report_drives_the_tab_status() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         let send = |model: &mut Model, report: ProgramStatus| {
             model.shared.delegate().action(
                 surface,
@@ -1886,7 +1896,7 @@ mod tests {
         setup(&mut model, std::sync::Arc::new(|| {}));
         model.config.settings.in_app_notifications = false;
         model.config.settings.system_notifications = false;
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
 
         model
             .terminal
@@ -1913,10 +1923,10 @@ mod tests {
     #[test]
     fn the_last_shell_closes_the_window() {
         let model = host();
-        let id = model.terminal.primary().unwrap().surface.id();
+        let id = model.terminal.focus_primary().unwrap().surface.id();
         model.shared.delegate().close_surface(id);
         let rt = latch(model, true);
-        assert!(rt.state.terminal.primary().is_none());
+        assert!(rt.state.terminal.focus_primary().is_none());
         assert!(rt.state.window(0).unwrap().tabs.is_empty());
         assert_eq!(rt.shell_request, Some(Shell::Close));
     }
@@ -1936,13 +1946,13 @@ mod tests {
             },
             other => panic!("expected a split, got {other:?}"),
         };
-        let left = model.terminal.primary().unwrap().surface.id();
+        let left = model.terminal.focus_primary().unwrap().surface.id();
         assert_ne!(left, right);
         model.shared.delegate().close_surface(right);
         let rt = latch(model, true);
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
-        assert_eq!(rt.state.terminal.primary().unwrap().surface.id(), left);
+        assert_eq!(rt.state.terminal.focus_primary().unwrap().surface.id(), left);
         assert!(matches!(
             rt.state.window(0).unwrap().tabs[0].root,
             Node::Leaf(_)
@@ -1987,12 +1997,12 @@ mod tests {
             right_id,
             &mut rune::Tx::default()
         ));
-        assert_eq!(model.terminal.shown_id(), Some(right_surface));
+        assert_eq!(model.terminal.focus_shown_id(), Some(right_surface));
         model.shared.delegate().close_surface(right_surface);
         let rt = latch(model, true);
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
-        assert_eq!(rt.state.terminal.shown_id(), Some(left_surface));
+        assert_eq!(rt.state.terminal.focus_shown_id(), Some(left_surface));
         let tab = rt.state.tab(0, 0).expect("the remaining tab");
         match &tab.root {
             Node::Leaf(leaf) => {
@@ -2006,7 +2016,7 @@ mod tests {
     #[test]
     fn removing_the_shown_surface_reports_focus_to_the_pane_that_replaces_it() {
         let mut model = host();
-        let first = model.terminal.primary().unwrap().surface.id();
+        let first = model.terminal.focus_primary().unwrap().surface.id();
         assert!(crate::chrome_view::split_focused(
             &mut model,
             0,
@@ -2024,15 +2034,15 @@ mod tests {
         model.terminal.remove(second);
         // The removed pane is told it lost focus; what is left has none yet.
         assert_eq!(model.shared.take_output(), b"\x1b[O");
-        model.terminal.show(first);
+        model.terminal.show_focus(first);
         assert_eq!(model.shared.take_output(), b"\x1b[I");
     }
 
     #[test]
     fn a_blink_mode_change_reads_the_surface_instead_of_flipping() {
         let mut model = host();
-        let id = model.terminal.primary().unwrap().surface.id();
-        let surface = Arc::clone(&model.terminal.primary().unwrap().surface);
+        let id = model.terminal.focus_primary().unwrap().surface.id();
+        let surface = Arc::clone(&model.terminal.focus_primary().unwrap().surface);
         surface.inject_output(b"\x1b[?12h");
         assert!(apply_action(&mut model, id, Action::CursorBlinkingChange));
         assert!(model.terminal.get(id).unwrap().blink);
@@ -2059,7 +2069,7 @@ mod tests {
         assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1);
         assert_eq!(rt.state.active(0), 0);
         assert_eq!(rt.state.terminal.len(), 1);
-        assert_eq!(rt.state.terminal.shown_id(), Some(active_surface));
+        assert_eq!(rt.state.terminal.focus_shown_id(), Some(active_surface));
         assert_eq!(
             crate::tabs::surface_of(&rt.state.window(0).unwrap().tabs[0]),
             Some(active_surface)
@@ -2159,7 +2169,7 @@ mod pty_tests {
     fn poll_snapshots_tab_text_for_handover() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
         model.window_mut(0).unwrap().tabs[0].status = Some(crate::chrome::TabStatus {
             subtitle: "kept subtitle".to_owned(),
@@ -2178,7 +2188,7 @@ mod pty_tests {
     fn a_cleared_tab_text_replaces_the_snapshot() {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
         poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(model.shared.tab_text(surface).0, "kept title");

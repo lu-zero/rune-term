@@ -288,7 +288,7 @@ pub(crate) fn adopt(model: &mut Model) {
             while let Some(ad) = group.pop() {
                 let index = ad.index;
                 let shell = ad.shell;
-                let initial_pane = initial && first_pane && model.terminal.primary().is_none();
+                let initial_pane = initial && first_pane && model.terminal.focus_primary().is_none();
                 if !initial_pane && seeded && first_pane {
                     // A window opened for adoption holds a seed copy; the tab
                     // that came back takes its place.
@@ -420,7 +420,7 @@ pub(crate) fn adopt(model: &mut Model) {
             .tab(window, index)
             .and_then(|tab| crate::tabs::surface_of(&tab))
             .unwrap_or(surface);
-        model.terminal.show(target);
+        model.terminal.show_focus(target);
     }
 }
 
