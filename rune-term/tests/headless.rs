@@ -186,7 +186,7 @@ fn every_pane_on_screen_fills_its_own_grid() {
             hover_probe: None,
         });
     }
-    terminal.show(ids[0]);
+    terminal.show(0, ids[0]);
     let mut shown = term_grid::GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut beside = term_grid::GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut panes = [
@@ -202,6 +202,7 @@ fn every_pane_on_screen_fills_its_own_grid() {
         },
     ];
     terminal.sync_render(
+        0,
         &mut panes,
         &mut images,
         &gpu.device,
