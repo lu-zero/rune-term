@@ -1002,7 +1002,7 @@ mod tests {
         history(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b[?1049h\x1b[?1007h");
@@ -1122,7 +1122,7 @@ mod tests {
     ) -> core_terminal::LinkAction {
         let mark = model
             .terminal
-            .primary()
+            .focus_primary()
             .map(|host| host.mark)
             .unwrap_or(crate::chrome::PANE_MARK);
         let Some(host) = model.terminal.by_mark_mut(mark) else {
@@ -1140,7 +1140,7 @@ mod tests {
             true,
         );
         if let core_terminal::LinkAction::Confirm(uri) = &action {
-            model.pending_link_open = Some(uri.clone());
+            model.window_mut(0).unwrap().pending_link_open = Some(uri.clone());
         }
         action
     }
@@ -1149,7 +1149,7 @@ mod tests {
         sized(model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1172,7 +1172,7 @@ mod tests {
         select_hello(&mut model);
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1188,7 +1188,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1210,7 +1210,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1225,7 +1225,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1247,7 +1247,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1261,7 +1261,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"ABCDEF");
@@ -1283,7 +1283,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1297,7 +1297,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1319,7 +1319,7 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1333,7 +1333,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1355,7 +1355,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1390,7 +1390,7 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1447,7 +1447,7 @@ mod tests {
             &mut Tx::default(),
         );
         assert_eq!(
-            model.menu_link.as_ref().map(|link| link.uri.as_str()),
+            model.window(0).unwrap().menu_link.as_ref().map(|link| link.uri.as_str()),
             Some("https://example.com")
         );
     }
@@ -1522,8 +1522,8 @@ mod tests {
             "open-link",
             &mut Tx::default(),
         );
-        assert_eq!(model.pending_link_open.as_deref(), Some("file:///tmp/x"));
-        assert!(model.menu_link.is_none());
+        assert_eq!(model.window(0).unwrap().pending_link_open.as_deref(), Some("file:///tmp/x"));
+        assert!(model.window(0).unwrap().menu_link.is_none());
     }
 
     #[test]
@@ -1591,7 +1591,7 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1622,7 +1622,7 @@ mod tests {
         let shown = rt
             .state
             .terminal
-            .primary()
+            .focus_primary()
             .expect("shown shell")
             .surface
             .id();
@@ -1789,11 +1789,11 @@ mod tests {
             term_vt::Modifiers::CTRL
         };
         gesture_at(&mut model, Phase::Down, 1.0, 1.0, 1, mods);
-        assert_eq!(model.pending_link_open.as_deref(), Some("file:///tmp/x"));
+        assert_eq!(model.window(0).unwrap().pending_link_open.as_deref(), Some("file:///tmp/x"));
         assert!(model.shared.take_output().is_empty());
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1806,7 +1806,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1831,7 +1831,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD\x1b[?1000h\x1b[?1006h");
@@ -1854,7 +1854,7 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1868,7 +1868,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1906,7 +1906,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()

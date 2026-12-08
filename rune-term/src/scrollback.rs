@@ -300,7 +300,7 @@ mod viewport {
         bytes.extend_from_slice(b"BOTLINE\r\n");
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(&bytes);

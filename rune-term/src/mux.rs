@@ -917,7 +917,6 @@ fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>
 /// Mark a group's link up or down in the one place that owns the flag, so the
 /// strip's greyed state and the retry count cannot disagree.
 fn set_lost(model: &mut Model, group: TabGroupId, lost: bool) {
-    let window = model.window_of_group(group).unwrap_or(0);
     for window in model.window_ids() {
         if let Some(entry) = model
             .window_mut(window)

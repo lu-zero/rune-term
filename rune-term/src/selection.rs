@@ -150,7 +150,7 @@ mod tests {
             crate::selection::on_paste(model, "echo hi\n", tx);
         });
         assert!(rt.state.shared.take_output().is_empty());
-        assert!(rt.state.pending_paste.is_some());
+        assert!(rt.state.window(0).unwrap().pending_paste.is_some());
         rt.update(|model, tx| {
             crate::selection::confirm_paste(model, tx);
         });
@@ -171,7 +171,7 @@ mod tests {
             crate::selection::on_paste(model, "echo hi", tx);
         });
         assert_eq!(rt.state.shared.take_output(), b"echo hi");
-        assert!(rt.state.pending_paste.is_none());
+        assert!(rt.state.window(0).unwrap().pending_paste.is_none());
     }
 
     #[test]

@@ -24,19 +24,19 @@ pub struct Window {
     pub titlebar_h: f32,
     /// The window's own overlay and input state: each is drawn and answered in
     /// the window that set it, not in whichever window renders next.
-    pub search: SearchUi,
-    pub pending_link_open: Option<String>,
-    pub menu_link: Option<HoverLink>,
-    pub name_prompt: Option<crate::mux::NamePrompt>,
-    pub popup: Option<PopupMenuRequest>,
-    pub notices: Vec<crate::chrome::Notice>,
-    pub closing: Option<crate::closing::Closing>,
-    pub pending_paste: Option<(u32, String)>,
-    pub strip_drag: Option<crate::tabs::StripDrag>,
+    pub(crate) search: SearchUi,
+    pub(crate) pending_link_open: Option<String>,
+    pub(crate) menu_link: Option<HoverLink>,
+    pub(crate) name_prompt: Option<crate::mux::NamePrompt>,
+    pub(crate) popup: Option<PopupMenuRequest>,
+    pub(crate) notices: Vec<crate::chrome::Notice>,
+    pub(crate) closing: Option<crate::closing::Closing>,
+    pub(crate) pending_paste: Option<(u32, String)>,
+    pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
     /// A drop just ended on the strip. Rune runs the press its release also makes after it.
-    pub strip_dropped: bool,
-    pub menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
-    pub menu_built: Option<std::time::Instant>,
+    pub(crate) strip_dropped: bool,
+    pub(crate) menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
+    pub(crate) menu_built: Option<std::time::Instant>,
 }
 
 impl Window {
@@ -343,6 +343,49 @@ mod tests {
         assert!(
             model.routes(Route::Group(group)),
             "a window attached to the group owns its events"
+        );
+    }
+
+    /// A closed window is gone, not the primary one: its last events must not
+    /// be applied to window 0's state.
+    #[test]
+    fn a_closed_window_is_none_not_window_zero() {
+        let mut model = host();
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        assert_eq!(other, 1);
+        assert!(model.window(other).is_some());
+        model.windows.remove(&other);
+        assert!(model.window(other).is_none(), "no fallback to window 0");
+        assert!(model.window_mut(other).is_none());
+    }
+
+    /// Each window shows its own surface; the focus-reporting window is the
+    /// only one whose shell sees set_focus.
+    #[test]
+    fn each_window_shows_its_own_surface() {
+        let mut model = host();
+        let first = model.terminal.focus_shown_id().expect("window 0's pane");
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        let second = crate::delegate::open_host(&mut model, 99, 80, 24, None, None);
+        {
+            let window = model.window_mut(other).unwrap();
+            window.tabs[0].root = crate::chrome::Node::Leaf(crate::chrome::Leaf {
+                id: crate::chrome::LeafId(99),
+                surface: second,
+                mark: 99,
+                cols: 80,
+                rows: 24,
+            });
+        }
+        model.terminal.show(other as u64, second);
+        assert_eq!(model.terminal.shown_id(0), Some(first));
+        assert_eq!(model.terminal.shown_id(other as u64), Some(second));
+        // Window 1's shown pane is not window 0's, and window 0 stays primary
+        // for the focus window.
+        assert_eq!(model.terminal.primary(0).unwrap().surface.id(), first);
+        assert_eq!(
+            model.terminal.primary(other as u64).unwrap().surface.id(),
+            second
         );
     }
 }

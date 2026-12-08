@@ -152,8 +152,8 @@ mod tests {
             &event,
             &mut Tx::default()
         ));
-        assert!(model.search.open);
-        assert!(model.search.query.focused);
+        assert!(model.window(0).unwrap().search.open);
+        assert!(model.window(0).unwrap().search.query.focused);
         assert!(model.shared.take_output().is_empty());
     }
 
@@ -255,7 +255,7 @@ mod tests {
             mods: Mods::default(),
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.search.query.text, "b");
+        assert_eq!(rt.state.window(0).unwrap().search.query.text, "b");
         assert!(rt.state.shared.take_output().is_empty());
     }
 

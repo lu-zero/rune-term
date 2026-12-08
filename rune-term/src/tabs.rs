@@ -912,7 +912,7 @@ mod tests {
         let mut model = host();
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]7;file:///tmp/inherited\x07");

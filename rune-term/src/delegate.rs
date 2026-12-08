@@ -1422,7 +1422,6 @@ mod tests {
     use crate::chrome::Node;
     use crate::model;
     use crate::split::Axis;
-    use base64::Engine as _;
     use rune::{Env, Runtime, Shell};
 
     fn host() -> Model {
@@ -1484,7 +1483,7 @@ mod tests {
         // `clear=1` record drops both the resume record and the status.
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]7501;state=idle:app=vibe\x07");
@@ -1493,7 +1492,7 @@ mod tests {
 
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]7577;clear=1\x07");
@@ -1524,7 +1523,7 @@ mod tests {
         let surface = model.terminal.focus_primary().unwrap().surface.id();
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]9;done\x07");
@@ -1537,13 +1536,13 @@ mod tests {
             model.notifications.get(&surface),
             Some(&(String::new(), "done".into()))
         );
-        assert_eq!(model.notices.len(), 1);
-        assert_eq!(model.notices[0].title, "done");
-        assert!(model.notices[0].detail.is_empty());
+        assert_eq!(model.window(0).unwrap().notices.len(), 1);
+        assert_eq!(model.window(0).unwrap().notices[0].title, "done");
+        assert!(model.window(0).unwrap().notices[0].detail.is_empty());
 
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]777;notify;Build;the body\x07");
@@ -1556,12 +1555,11 @@ mod tests {
             model.notifications.get(&surface),
             Some(&("Build".into(), "the body".into()))
         );
-        assert_eq!(model.notices.len(), 2);
-        assert_eq!(model.notices[1].title, "Build");
-        assert_eq!(model.notices[1].detail, "the body");
+        assert_eq!(model.window(0).unwrap().notices.len(), 2);
+        assert_eq!(model.window(0).unwrap().notices[1].title, "Build");
+        assert_eq!(model.window(0).unwrap().notices[1].detail, "the body");
     }
 
-    #[test]
     /// An event for a surface no tab of this window shows is dropped whole:
     /// another window owns it, and this one must not act on it.
     #[test]
@@ -1900,7 +1898,7 @@ mod tests {
 
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b]9;quiet\x07");
@@ -1908,7 +1906,7 @@ mod tests {
             !poll(&mut model, 0.0, &mut Tx::default()),
             "no chrome changed"
         );
-        assert!(model.notices.is_empty(), "no window toast");
+        assert!(model.window(0).unwrap().notices.is_empty(), "no window toast");
         assert!(
             crate::notify::take_posted(surface).is_none(),
             "no system post"

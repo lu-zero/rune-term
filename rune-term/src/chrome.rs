@@ -622,19 +622,19 @@ fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) 
         .and_then(|drag| widths.get(drag.from))
         .copied()
         .unwrap_or(0.0);
-    for (at, block) in blocks.iter().enumerate() {
+    for (block_at, block) in blocks.iter().enumerate() {
         let index = block.start;
         let tab_group = known[index].0;
         let group = tab_group.and_then(group_at);
         let group_ref = group.as_ref();
-        let block_dx = slide(drag, None, at, moved);
-        let block_dragged = dragged(drag, None, at);
+        let block_dx = slide(drag, None, block_at, moved);
+        let block_dragged = dragged(drag, None, block_at);
         let lane = Rc::clone(&widths);
         let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-            drag_strip(model, at, None, at, &lane, drag, tx);
+            drag_strip(model, window, None, block_at, &lane, drag, tx);
         };
         if let Some(group) = group_ref {
-            let label = group_label(model, at, group, block.len(), tab_h, false, true, true, p)
+            let label = group_label(model, window, group, block.len(), tab_h, false, true, true, p)
                 .on_drag(on_block.clone());
             strip = strip.child(follow(label, block_dx, block_dragged));
         }
@@ -646,13 +646,13 @@ fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) 
             }
             let at_in = index - block.start;
             let pitch = pitches[index];
-            let tab = tab_in(model, at, index, tab_h, p, pitch - STRIP_GAP);
+            let tab = tab_in(model, window, index, tab_h, p, pitch - STRIP_GAP);
             let tab = match tab_group {
                 // A collapsed group shows one tab, which has nowhere to go.
                 Some(id) if group_ref.is_some_and(|group| group.collapsed) => {
                     let tab =
                         tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                            drag_strip(model, at, Some(id), 0, &[pitch], drag, tx);
+                            drag_strip(model, window, Some(id), 0, &[pitch], drag, tx);
                         });
                     follow(tab, block_dx, block_dragged)
                 }
@@ -662,7 +662,7 @@ fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) 
                     let held = block_dragged || dragged(drag, Some(id), at_in);
                     let tab =
                         tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                            drag_strip(model, at, Some(id), at_in, &lane, drag, tx);
+                            drag_strip(model, window, Some(id), at_in, &lane, drag, tx);
                         });
                     follow(tab, dx, held)
                 }
@@ -738,15 +738,15 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
         .and_then(|drag| block_widths.get(drag.from))
         .copied()
         .unwrap_or(0.0);
-    for (at, block) in blocks.iter().enumerate() {
+    for (block_at, block) in blocks.iter().enumerate() {
         let index = block.start;
         let tab_group = tabs[index].group;
         let group_ref = tab_group.and_then(group_of);
-        let dx = slide(drag, None, at, moved);
-        let held = dragged(drag, None, at);
+        let dx = slide(drag, None, block_at, moved);
+        let held = dragged(drag, None, block_at);
         let lane = Rc::clone(&block_widths);
         let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-            drag_strip(model, at, None, at, &lane, drag, tx);
+            drag_strip(model, at, None, block_at, &lane, drag, tx);
         };
         let collapsed = group_ref.is_some_and(|group| group.collapsed);
         let group_w: f32 = if collapsed {
@@ -2457,6 +2457,7 @@ mod tests {
         let mut model = host();
         crate::mux::ask_name(
             &mut model,
+            0,
             crate::mux::Target::local(crate::mux::Program::Tmux),
         );
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
@@ -2467,12 +2468,12 @@ mod tests {
             mods: rune::Mods::default(),
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.name_prompt.as_ref().unwrap().edit.text, "work");
+        assert_eq!(rt.state.window(0).unwrap().name_prompt.as_ref().unwrap().edit.text, "work");
         let (x, y) = rt.find("cancel-name-session").expect("the cancel button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.name_prompt.is_none());
+        assert!(rt.state.window(0).unwrap().name_prompt.is_none());
         assert!(rt.state.muxes.is_empty(), "cancel starts nothing");
     }
 
@@ -2717,7 +2718,7 @@ mod tests {
     #[test]
     fn a_notice_shows_until_its_close_button() {
         let mut model = host();
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "Lost tmux on thalia".to_owned(),
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
             source: None,
@@ -2730,13 +2731,13 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.notices.is_empty());
+        assert!(rt.state.window(0).unwrap().notices.is_empty());
     }
 
     #[test]
     fn a_lost_session_notice_offers_reconnect_and_dismisses_on_it() {
         let mut model = host();
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "Lost testing-rune-term@thalia".to_owned(),
             detail: "client_loop: send disconnect: Broken pipe".to_owned(),
             source: None,
@@ -2748,13 +2749,13 @@ mod tests {
         rt.pointer_down(x + 43.0, y + h * 0.5);
         rt.pointer_up(x + 43.0, y + h * 0.5);
         rt.frame(0.0);
-        assert!(rt.state.notices.is_empty(), "the act dismisses the toast");
+        assert!(rt.state.window(0).unwrap().notices.is_empty(), "the act dismisses the toast");
     }
 
     #[test]
     fn an_ordinary_notice_offers_no_reconnect() {
         let mut model = host();
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "Image too large to paste".to_owned(),
             detail: "detail".to_owned(),
             source: None,
@@ -2767,14 +2768,14 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.notices.len(), 1, "the toast itself does nothing");
+        assert_eq!(rt.state.window(0).unwrap().notices.len(), 1, "the toast itself does nothing");
     }
 
     #[test]
     fn several_notices_show_together_and_close_by_their_own_button() {
         let mut model = host();
         for title in ["First", "Second"] {
-            model.notices.push(Notice {
+            model.window_mut(0).unwrap().notices.push(Notice {
                 title: title.to_owned(),
                 detail: "detail".to_owned(),
                 group: None,
@@ -2789,8 +2790,8 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.notices.len(), 1);
-        assert_eq!(rt.state.notices[0].title, "Second");
+        assert_eq!(rt.state.window(0).unwrap().notices.len(), 1);
+        assert_eq!(rt.state.window(0).unwrap().notices[0].title, "Second");
     }
 
     #[test]
@@ -2800,7 +2801,7 @@ mod tests {
         let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[1])
             .expect("second tab's surface");
         crate::tabs::select(&mut model, 0, 0);
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
@@ -2818,7 +2819,7 @@ mod tests {
             1,
             "the click selects the originating tab"
         );
-        assert!(rt.state.notices.is_empty(), "the toast is dismissed");
+        assert!(rt.state.window(0).unwrap().notices.is_empty(), "the toast is dismissed");
     }
 
     #[test]
@@ -2828,7 +2829,7 @@ mod tests {
         let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[1])
             .expect("second tab's surface");
         crate::tabs::select(&mut model, 0, 0);
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
@@ -2845,7 +2846,7 @@ mod tests {
             0,
             "dismissing is not a jump to the pane"
         );
-        assert!(rt.state.notices.is_empty());
+        assert!(rt.state.window(0).unwrap().notices.is_empty());
     }
 
     #[test]
@@ -2865,7 +2866,7 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.closing.is_none());
+        assert!(rt.state.window(0).unwrap().closing.is_none());
         assert_eq!(rt.state.window(0).unwrap().tabs.len(), 2, "Cancel keeps it");
         rt.update(|model, tx| {
             let close = crate::closing::tab(model, 0, 1).unwrap();
