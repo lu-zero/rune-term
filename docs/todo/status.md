@@ -329,7 +329,12 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       one new agent until one answers. Tried against an aarch64 Linux host:
       ticket in 0.3 s, a command's round trip 4 ms. The keeper handover
       carries each tab's split shape: a restart rebuilds the tab's tree and
-      only the keepers that died drop to their own tab. Deployment:
+      only the keepers that died drop to their own tab. It also carries the
+      tab's title and whole `TabStatus` (as JSON on the keeper's `subtitle=`
+      line, with an older keeper's plain text read back as just a subtitle),
+      so a kept shell comes back with its state, colour and detail; the
+      snapshot is overwritten when a tab clears its text, so a restart does
+      not bring back what was dropped. Deployment:
       [`../agent.md`](../agent.md), `just agent-install`. Design:
       [`agent.md`](./agent.md).
 
@@ -347,12 +352,15 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       carries the message rather than repeating the name), so a program that
       reports its session name there keeps it through mux sessions. OSC 7501
       reports already feed it (OpenCode and Vibe
-      write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
-      (OSC 133 `A`, which a program's exit brings back) clearing the status
-      and the program's title, so the tab resets when the program exits, and
-      a 7577 `clear` dropping them and silencing the final 7501 report the
-      program sends after exiting (until the next prompt or resume record),
-      or a reset. OSC 21337 still needs a rio-vt parser, and the
+      write those: `idle`, `working`, `done`, `blocked:kind=…`). A prompt
+      (OSC 133 `A`, which a program's exit brings back), a 7577 `clear` or a
+      reset all clear one pane the same way, root record and nested records
+      together with its OSC title, so the tab resets when the program exits
+      and the 7501 report it sends afterwards is silenced until the next
+      prompt or resume record. A tab's title and status always follow one
+      pane (the most recently used), assigned together, so switching panes
+      cannot leave the previous pane's title behind; a multiplexed window's
+      tmux name is kept apart and only shows when no program title does. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
 - [x] **26. Desktop notifications.** `OSC 9; message` and

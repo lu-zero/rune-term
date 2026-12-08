@@ -61,6 +61,15 @@ pub(crate) fn publish(shared: &Arc<Shared>) {
     *PUBLISHED.lock().expect("harness") = Some(Arc::clone(shared));
 }
 
+/// The window's last size, for the exit hook, which has no model.
+pub(crate) fn published_window_size() -> Option<crate::geometry::Size> {
+    PUBLISHED
+        .lock()
+        .expect("harness")
+        .as_ref()
+        .and_then(|shared| shared.window_size())
+}
+
 /// The delegate's headless harness, when installed.
 pub fn harness() -> Option<Harness> {
     PUBLISHED
@@ -90,7 +99,8 @@ pub struct Shared {
     links: Mutex<HashMap<SurfaceId, crate::link::PtyLink>>,
     #[cfg(feature = "pty")]
     profiles: Mutex<HashMap<SurfaceId, String>>,
-    /// Tab title and subtitle at handover, so a kept shell comes back labelled.
+    /// Tab title and the status it last showed, as JSON, at handover, so a
+    /// kept shell comes back labelled with its state and colour too.
     #[cfg(feature = "pty")]
     tab_text: Mutex<HashMap<SurfaceId, (String, String)>>,
     /// Terminal mode bits at handover, so a program's mouse/scroll control survives.
@@ -298,22 +308,22 @@ impl Shared {
     /// Remember what the tab currently shows for this shell, for handover.
     #[cfg(feature = "pty")]
     fn note_tab_text(&self, id: SurfaceId, model: &Model) {
-        let text = crate::tabs::tab_of_surface(model, id).and_then(|index| {
+        let text = crate::tabs::tab_of_surface(model, id).map(|index| {
             let tab = &model.tabs[index];
-            if tab.title.is_empty() && tab.status.is_none() {
-                None
-            } else {
-                Some((
-                    tab.title.clone(),
-                    tab.status
-                        .as_ref()
-                        .map_or(String::new(), |status| status.subtitle.clone()),
-                ))
-            }
+            let status = tab
+                .status
+                .as_ref()
+                .and_then(|status| serde_json::to_string(status).ok())
+                .unwrap_or_default();
+            (tab.title.clone(), status)
         });
-        if let Some(text) = text {
-            self.tab_text.lock().expect("tab text").insert(id, text);
-        }
+        // A tab that cleared its text writes the empty one over the old, so a
+        // restart does not bring back what was dropped.
+        let mut held = self.tab_text.lock().expect("tab text");
+        match text {
+            Some(text) => held.insert(id, text),
+            None => held.remove(&id),
+        };
     }
 
     #[cfg(feature = "pty")]
@@ -390,17 +400,15 @@ impl Shared {
             .contains_key(&surface)
     }
 
-    /// Remember the live window's size so a restart opens at the same geometry.
+    /// Keep the live window's size, written once at exit so a restart opens
+    /// at the same geometry.
     pub(crate) fn note_window_size(&self, size: [f32; 2]) {
-        let size = (size[0], size[1]);
-        let mut last = self.window_size.lock().expect("window size");
-        let changed = last.is_none_or(|old: (f32, f32)| {
-            (old.0 - size.0).abs() > 0.5 || (old.1 - size.1).abs() > 0.5
-        });
-        if changed {
-            *last = Some(size);
-            crate::geometry::save(size);
-        }
+        *self.window_size.lock().expect("window size") = Some((size[0], size[1]));
+    }
+
+    /// The window's last size, for the exit hook.
+    pub(crate) fn window_size(&self) -> Option<crate::geometry::Size> {
+        *self.window_size.lock().expect("window size")
     }
 
     /// Remember the terminal modes so the adopted surface can re-enable them.
@@ -842,6 +850,18 @@ pub(crate) fn open_adopted(
     if ad.mode & crate::handover::FOCUS_IN_OUT != 0 {
         surface.write(b"\x1b[I\x1b[O");
     }
+    // The replay carries no program status, so the pane's title and the tab's
+    // status come back from what the keeper saved.
+    let title = ad.title;
+    let status = ad.status;
+    if let Some(status) = status.filter(|status| *status != crate::chrome::TabStatus::default()) {
+        model.pane_status.insert(id, status);
+    }
+    if !title.is_empty() {
+        if let Some(host) = model.terminal.get_mut(id) {
+            host.title = title;
+        }
+    }
     id
 }
 
@@ -1065,6 +1085,7 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
     if model.terminal.remove(id).is_none() {
         return false;
     }
+    forget_pane(model, id);
     drop_leaf(model, id);
     if model.terminal.is_empty() {
         tx.close_window();
@@ -1073,6 +1094,16 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
         crate::tabs::focus_active(model, tx);
     }
     true
+}
+
+/// Drop everything kept per surface: a later surface may reuse the id, and
+/// it must not start with the dead pane's records.
+pub(crate) fn forget_pane(model: &mut Model, surface: SurfaceId) {
+    model.pane_status.remove(&surface);
+    model.pane_nested.remove(&surface);
+    model.pane_resume.remove(&surface);
+    model.pane_exited.remove(&surface);
+    model.cwd_seen.remove(&surface);
 }
 
 fn drop_leaf(model: &mut Model, surface: SurfaceId) {
@@ -1108,19 +1139,16 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
         Action::SetTitle { title, .. } => {
             let changed = match model.terminal.get_mut(id) {
                 Some(host) if host.title != title => {
-                    host.title = title.clone();
+                    host.title = title;
                     true
                 }
                 Some(_) => false,
                 None => return false,
             };
-            let mru = crate::tabs::note_mru(model, id);
-            if changed {
-                crate::tabs::set_title(model, id, title);
-            }
+            let followed = crate::tabs::follow_pane(model, id);
             #[cfg(feature = "pty")]
             model.shared.note_tab_text(id, model);
-            changed || mru
+            changed || followed
         }
         Action::RingBell => {
             let Some(host) = model.terminal.get_mut(id) else {
@@ -1163,34 +1191,17 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     }
                     let before = crate::tabs::shown_status(model, id);
                     apply_report(model, id, &report);
-                    let status = crate::tabs::shown_status(model, id);
-                    let changed = status != before;
-                    let mru = crate::tabs::note_mru(model, id);
-                    crate::tabs::set_status(model, id, status) || changed || mru
+                    let changed = crate::tabs::shown_status(model, id) != before;
+                    crate::tabs::follow_pane(model, id) || changed
                 }
-                // A new prompt means the program that reported is gone: the
-                // status goes with it, done and error included, and the title
+                // A new prompt means the program that reported is gone: every
+                // record it left goes, done and error included, and the title
                 // it set goes back to the fallback (the shell now running).
                 ProgramStatusEvent::PromptStart => {
                     model.pane_exited.remove(&id);
-                    let cleared = crate::tabs::set_status(model, id, None);
-                    let title_cleared = match model.terminal.get_mut(id) {
-                        Some(host) if !host.title.is_empty() => {
-                            host.title = String::new();
-                            true
-                        }
-                        _ => false,
-                    };
-                    if title_cleared {
-                        crate::tabs::set_title(model, id, String::new());
-                    }
-                    cleared || title_cleared
+                    crate::tabs::reset_program_text(model, id)
                 }
-                ProgramStatusEvent::Reset => {
-                    model.pane_status.remove(&id);
-                    model.pane_nested.remove(&id);
-                    crate::tabs::set_status(model, id, None)
-                }
+                ProgramStatusEvent::Reset => crate::tabs::reset_program_text(model, id),
             };
             #[cfg(feature = "pty")]
             model.shared.note_tab_text(id, model);
@@ -1208,14 +1219,12 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 // pid means that program replaced it. A clear also silences
                 // the final 7501 report the program sends after exiting.
                 model.pane_resume.remove(&id);
-                model.pane_status.remove(&id);
-                model.pane_nested.remove(&id);
                 if record.clear {
                     model.pane_exited.insert(id);
                 } else {
                     model.pane_exited.remove(&id);
                 }
-                crate::tabs::set_status(model, id, None);
+                crate::tabs::reset_program_text(model, id);
                 #[cfg(feature = "pty")]
                 model.shared.note_tab_text(id, model);
                 return true;
@@ -1494,12 +1503,16 @@ mod tests {
             Some(surface),
             "the reporting pane is followed"
         );
-        let status = model.tabs[0].status.as_ref().expect("working status");
+        let tab = model.tabs[0].clone();
+        let status = tab.status.as_ref().expect("working status");
         assert_eq!(status.subtitle, "working · opencode");
         assert_eq!(status.indicator, "working");
         assert_eq!(status.color, Some(0xFF_95_00));
         assert_eq!(status.detail, "reading files");
-        assert!(status.title.is_empty(), "a report without a title keeps the OSC one");
+        assert!(
+            status.title.is_empty(),
+            "a report without a title keeps the OSC one"
+        );
 
         assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
@@ -1516,7 +1529,10 @@ mod tests {
             ps(ProgramStatusEvent::Report(report(ProgramState::Done))),
         ));
         assert_eq!(
-            model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
+            model.tabs[0]
+                .status
+                .as_ref()
+                .map(|s| s.indicator.as_str()),
             Some("done")
         );
         // The program exiting brings the shell's prompt back, and that drops
@@ -1621,7 +1637,10 @@ mod tests {
                 clear: true,
             }),
         ));
-        assert!(model.tabs[0].status.is_none(), "the clear drops the status");
+        assert!(
+            model.tabs[0].status.is_none(),
+            "the clear drops the status"
+        );
         assert!(!send(
             &mut model,
             Action::ProgramStatus(ProgramStatusEvent::Report(report)),
@@ -1630,11 +1649,12 @@ mod tests {
             model.tabs[0].status.is_none(),
             "the exited program's final report is stale and ignored"
         );
-        // A new prompt re-enables reporting for whatever runs next.
-        assert!(send(
+        // A new prompt re-enables reporting for whatever runs next. It need
+        // not report a chrome change: the clear above left nothing to drop.
+        send(
             &mut model,
             Action::ProgramStatus(ProgramStatusEvent::PromptStart),
-        ));
+        );
         assert!(send(
             &mut model,
             Action::ProgramStatus(ProgramStatusEvent::Report(ProgramStatus {
@@ -1643,7 +1663,10 @@ mod tests {
             })),
         ));
         assert_eq!(
-            model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
+            model.tabs[0]
+                .status
+                .as_ref()
+                .map(|s| s.indicator.as_str()),
             Some("working")
         );
     }
@@ -1819,10 +1842,11 @@ mod tests {
         assert!(rt.shell_request.is_none());
         assert_eq!(rt.state.terminal.len(), 1);
         assert_eq!(rt.state.terminal.shown_id(), Some(left_surface));
-        match &rt.state.tabs[0].root {
+        let tab = rt.state.tabs[0].clone();
+        match &tab.root {
             Node::Leaf(leaf) => {
                 assert_eq!(leaf.surface, left_surface);
-                assert_eq!(rt.state.tabs[0].focused, leaf.id);
+                assert_eq!(tab.focused, leaf.id);
             }
             other => panic!("expected one remaining leaf, got {other:?}"),
         }
@@ -1987,9 +2011,27 @@ mod pty_tests {
             ..crate::chrome::TabStatus::default()
         });
         poll(&mut model, 0.0, &mut Tx::default());
+        let (title, status) = model.shared.tab_text(surface);
+        assert_eq!(title, "kept title");
+        let status: crate::chrome::TabStatus = serde_json::from_str(&status).expect("the status");
+        assert_eq!(status.subtitle, "kept subtitle");
+    }
+
+    /// A tab that clears its text must not come back with the old one: the
+    /// snapshot is overwritten, not left alone.
+    #[test]
+    fn a_cleared_tab_text_replaces_the_snapshot() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        model.tabs[0].title = "kept title".to_owned();
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(model.shared.tab_text(surface).0, "kept title");
+        model.tabs[0].title.clear();
+        poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(
             model.shared.tab_text(surface),
-            ("kept title".to_owned(), "kept subtitle".to_owned())
+            (String::new(), String::new())
         );
     }
 

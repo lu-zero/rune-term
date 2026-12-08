@@ -158,7 +158,7 @@ pub struct TabGroup {
 }
 
 /// What a program reported for a tab's status line, ready for the strip to draw.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TabStatus {
     /// The program's own name for the session, from OSC 7501's `title`.
     /// Shown in place of the tab's title while it is set.
