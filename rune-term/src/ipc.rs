@@ -412,8 +412,13 @@ pub(crate) fn handle_control_request(model: &mut Model, req: Request) -> Respons
             Response::Handover { on }
         }
         Request::Quit { window } => match window {
-            // One window goes; the rest of the instance keeps running.
+            // One window goes; the rest of the instance keeps running. Its OS
+            // window closes too, not just the model entry: a window left open
+            // would draw nothing once its entry is gone.
             Some(id) if model.window_ids().len() > 1 && model.windows.contains_key(&id) => {
+                if let Some(handle) = model.window_handles.remove(&id) {
+                    handle.close();
+                }
                 model.windows.remove(&id);
                 Response::Quit
             }

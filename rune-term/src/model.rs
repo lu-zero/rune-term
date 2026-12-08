@@ -57,6 +57,9 @@ pub struct Model {
     pub windows: std::collections::BTreeMap<WindowId, Window>,
     /// The id the next opened window takes.
     pub(crate) next_window: WindowId,
+    /// The OS window handle of each opened window, so control can close it;
+    /// the primary window is closed by the app, not by a handle.
+    pub(crate) window_handles: HashMap<WindowId, rune::WindowHandle>,
     pub terminal: rune_term_core::terminal::Terminal,
     pub cell_points: (f32, f32),
     pub scale: f32,
@@ -129,19 +132,15 @@ impl Model {
         window_id(cx.window_key()).unwrap_or(0)
     }
 
-    /// Window `id`, or the primary one when it is no longer open: a closed
-    /// window's last event must not panic.
+    /// Window `id`, None when it is not open: an event for a closed window is
+    /// dropped at the routing boundary, not applied to another one.
     pub fn window(&self, id: WindowId) -> Option<&Window> {
-        self.windows.get(&id).or_else(|| self.windows.get(&0))
+        self.windows.get(&id)
     }
 
-    /// Window `id` for a write, with the same fallback.
+    /// Window `id` for a write, None when it is not open.
     pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
-        if self.windows.contains_key(&id) {
-            self.windows.get_mut(&id)
-        } else {
-            self.windows.get_mut(&0)
-        }
+        self.windows.get_mut(&id)
     }
 
     /// Every open window id, in order.
@@ -273,6 +272,7 @@ pub fn init() -> Model {
         engine,
         windows: std::collections::BTreeMap::from([(0, window)]),
         next_window: 1,
+        window_handles: HashMap::new(),
         terminal: rune_term_core::terminal::Terminal::new(palette.name.clone()),
         cell_points: metrics::cell_points_for(&face, font_size),
         scale: 1.0,

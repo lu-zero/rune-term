@@ -996,11 +996,19 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     let events = model.shared.take_events();
     let mut chrome = false;
     for event in events {
-        let target = route(&event).and_then(|route| model.route_window(route));
-        if target.is_some_and(|target| target != own) {
-            // Another window's: put it back for that window's turn.
-            model.shared.push_front(event);
-            continue;
+        match route(&event) {
+            Some(route) if !model.routes(route) => {
+                // Its window is closed: drop it rather than apply it to another.
+                continue;
+            }
+            Some(route) => {
+                if model.route_window(route) != Some(own) {
+                    // Another window's: put it back for that window's turn.
+                    model.shared.push_front(event);
+                    continue;
+                }
+            }
+            None => {}
         }
         if apply(model, event, tx) {
             chrome = true;
