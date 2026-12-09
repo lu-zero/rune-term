@@ -423,12 +423,15 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       windows by drag is not built: the drag is still one window's,
       whole-group or within-group, and its animation pass is pending.
 
-- [ ] **29. Vertical tab list.** Brave-style: a caret button next to the `+`
-      in the tab strip toggles a popover panel listing the window's tabs
-      vertically — search field, status dot, title, `host @ cwd` caption,
-      per-row close button; click selects the tab and closes the panel. All
-      rune-kit pieces exist at the pin (`Popover`, `List`/`ListRow`,
-      `IconButton`, glyphs `CHEVRON_DOWN`/`CLOSE`/`SEARCH`), so no Rune ask.
+- [ ] **29. Vertical tab list.** Brave-style, built in stages: the list
+      first (`vertical_tabs(model, window) -> El`, status dot, title,
+      `host: cwd` caption, per-row close through `close_tab`), then a caret
+      next to the `+` in the tab strip toggling it in a rune-kit `Popover`
+      (click selects the tab and closes the panel). Vertical mode (the list
+      as the only tab list) and search are later stages. The pieces exist at
+      the pin (`Popover`, `popover::fit_scroll`, `ListRow`, `IconButton`,
+      glyphs `CHEVRON_DOWN`/`CLOSE`), so no Rune ask; `List` is not used
+      because its items carry no description or trailing slot.
       Design: [`vertical-tabs.md`](./vertical-tabs.md).
 
 ## Outside this repository
