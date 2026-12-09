@@ -423,6 +423,14 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       windows by drag is not built: the drag is still one window's,
       whole-group or within-group, and its animation pass is pending.
 
+- [ ] **29. Vertical tab list.** Brave-style: a caret button next to the `+`
+      in the tab strip toggles a popover panel listing the window's tabs
+      vertically — search field, status dot, title, `host @ cwd` caption,
+      per-row close button; click selects the tab and closes the panel. All
+      rune-kit pieces exist at the pin (`Popover`, `List`/`ListRow`,
+      `IconButton`, glyphs `CHEVRON_DOWN`/`CLOSE`/`SEARCH`), so no Rune ask.
+      Design: [`vertical-tabs.md`](./vertical-tabs.md).
+
 ## Outside this repository
 
 What Rio still needs, sent and drafted, is [`rio/`](./rio/README.md).
