@@ -610,15 +610,14 @@ fn tab_strip(
     let h = band_height(insets.height);
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row().key("tabs").grow(1.0).min_w(0.0).scroll_x();
     let held = model.window(window).expect("a window");
     let active = held.active;
     let tabs = &held.tabs;
     let groups = &held.tab_groups;
     if tabs.is_empty() {
-        return strip.child(strip_actions(model, window, tab_h, p, overlay));
+        return bar.child(strip_actions(model, window, tab_h, p, overlay));
     }
     let blocks = crate::tabs::blocks(tabs);
     // A collapsed group's hidden tabs take no share of the bar; only the
@@ -712,7 +711,7 @@ fn tab_strip(
             strip = strip.child(tab);
         }
     }
-    strip.child(strip_actions(model, window, tab_h, p, overlay))
+    bar.child(strip).child(strip_actions(model, window, tab_h, p, overlay))
 }
 
 /// Group names on their own row above a full-width row of tabs.
@@ -726,9 +725,8 @@ fn grouped_tab_strip(
     let insets = cx.chrome_insets();
     let leading = insets.leading.max(cx.titlebar_inset());
     let h = band_height(insets.height);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row().key("tabs").grow(1.0).min_w(0.0).scroll_x();
     let window = model.window(at).expect("a window");
     let tab_h = group_tab_h_in(model, window);
     let active = window.active;
@@ -736,7 +734,7 @@ fn grouped_tab_strip(
     let groups = &window.tab_groups;
     let count = tabs.len();
     if count == 0 {
-        return strip.child(strip_actions(model, at, tab_h, p, overlay));
+        return bar.child(strip_actions(model, at, tab_h, p, overlay));
     }
     let group_of = |id: crate::chrome::TabGroupId| groups.iter().find(|group| group.id == id);
     let blocks = crate::tabs::blocks(tabs);
@@ -950,9 +948,8 @@ fn grouped_tab_strip(
             .child(row_el);
         strip = strip.child(follow(frame, dx, held));
     }
-    strip.child(
+    bar.child(strip).child(
         col()
-            .w(tab_h * 2.0 + STRIP_GAP)
             .child(el().h(GROUP_LABEL_H))
             .child(strip_actions(model, at, tab_h + 8.0, p, overlay)),
     )
@@ -1025,7 +1022,7 @@ fn tab_el(
     } else if let Some(hue) = hue {
         let mut border = hue;
         border.a = 0.5;
-        tab = tab.fill(wash(hue)).border(1.0, border);
+        tab = tab.border(1.0, border);
     } else {
         // Quieter than the frame on the focused tab, in every theme.
         let mut border = theme::linear(p.active_border);
@@ -1161,20 +1158,9 @@ fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
 /// The cap depends on how many tabs share the bar: an equal share, never less
 /// than twice the minimum. A strip too dense for half its tabs at twice the
 /// minimum gets a doubled allowance and scrolls instead of squeezing further.
-/// The width the new-tab button takes at the strip's end, as each style
-/// renders it: the tabs leave room for exactly this.
-fn new_tab_width(model: &Model, window: &Window, cx: &Cx<Model>) -> f32 {
-    if wants_grouped(model) {
-        group_tab_h_in(model, window)
-    } else {
-        tab_box_height(band_height(cx.chrome_insets().height)) - 8.0
-    }
-}
-
 /// The widths the tabs take: their desired widths clamped to an equal share
 /// of what the strip holds, grown to fill the bar. `reserved` is what
-/// collapsed groups take beside the tabs, freed when they expand again. The
-/// trailer holds the caret and the new-tab button.
+/// collapsed groups take beside the tabs, freed when they expand again.
 fn tab_widths(
     model: &Model,
     window: &Window,
@@ -1182,11 +1168,10 @@ fn tab_widths(
     indices: &[usize],
     reserved: f32,
 ) -> Vec<f32> {
+    // The strip row is what the tabs share: the bar has already taken the
+    // chrome padding and the caret and `+` pinned after it.
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let insets = cx.chrome_insets();
-    let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
     let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
-    let trailer = (new_tab_width(model, window, cx) + STRIP_GAP) * 2.0;
     // The group labels sit beside their tabs and take their own width, as
     // their last layout measured. The grouped style rows them above the tabs
     // and needs none of it here.
@@ -1208,7 +1193,7 @@ fn tab_widths(
             .sum::<f32>()
     };
     let n = indices.len().max(1) as f32;
-    let mut available = (holder - edges - gaps - trailer - labels - reserved).max(0.0);
+    let mut available = (holder - gaps - labels - reserved).max(0.0);
     if available < n * TAB_MIN {
         available *= TAB_SCROLL_LIMIT;
     }
@@ -1440,7 +1425,7 @@ fn group_label(
     if framed {
         let mut border = hue;
         border.a = 0.5;
-        label_el = label_el.fill(wash(hue)).border(1.0, border);
+        label_el = label_el.border(1.0, border);
     }
     // Deselected chrome sits a step quieter than the focused tab's frame.
     let mut dim = hue;
@@ -1455,7 +1440,7 @@ fn group_label(
     })
 }
 
-/// The group's color behind its label and tabs, faint enough for the text on it.
+/// The group's color behind its collapsed card, faint enough for the text on it.
 fn wash(mut hue: Color) -> Color {
     hue.a = 0.12;
     hue
@@ -1987,12 +1972,12 @@ mod tests {
         }
     }
 
-    /// Every style fills the strip: the new-tab button ends where the
-    /// padding begins, with no dead gap after it. A session group's label
-    /// sits beside its tabs and takes its own width, which the tabs leave
-    /// room for once it has been measured.
+    /// Every style keeps the caret and `+` pinned at the strip's end, outside
+    /// the scrolling row: `+` ends where the padding begins, with no dead gap
+    /// after it. A session group's label sits beside its tabs and takes its
+    /// own width, which the tabs leave room for once it has been measured.
     #[test]
-    fn every_tab_style_fills_the_strip_to_its_button() {
+    fn every_tab_style_pins_the_buttons_at_the_strip_end() {
         for style in [
             crate::settings::TabStyle::Compact,
             crate::settings::TabStyle::Detailed,
@@ -2021,14 +2006,18 @@ mod tests {
             let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(0.0);
-            let strip = rect(&rt, "tabs");
+            let strip = rect(&rt, "rune-term-root");
             let label = rect(&rt, "tab-group-testing-rune-term@thalia");
             assert!(label[2] > 40.0, "the label was measured: {label:?}");
+            let tabs = rt.presented("tabs").expect("the tab row").0;
+            let caret = rect(&rt, "tab-vertical-toggle");
             let button = rect(&rt, "tab-new");
+            assert!(tabs[0] + tabs[2] <= caret[0], "{style:?}: the tabs clip at the caret");
+            assert!(caret[0] + caret[2] <= button[0], "the caret sits before +");
             let end = button[0] + button[2];
             assert!(
                 end <= strip[0] + strip[2] - 9.0,
-                "{style:?}: the strip overruns its end by {}",
+                "{style:?}: the buttons overrun the strip by {}",
                 end - (strip[0] + strip[2] - 10.0)
             );
             let gap_after = strip[0] + strip[2] - 10.0 - end;
