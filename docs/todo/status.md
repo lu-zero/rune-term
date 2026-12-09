@@ -423,15 +423,20 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       windows by drag is not built: the drag is still one window's,
       whole-group or within-group, and its animation pass is pending.
 
-- [ ] **29. Vertical tab list.** Brave-style, built in stages: the list
-      first (`vertical_tabs(model, window) -> El`, status dot, title,
-      `host: cwd` caption, per-row close through `close_tab`), then a caret
-      next to the `+` in the tab strip toggling it in a rune-kit `Popover`
-      (click selects the tab and closes the panel). Vertical mode (the list
-      as the only tab list) and search are later stages. The pieces exist at
-      the pin (`Popover`, `popover::fit_scroll`, `ListRow`, `IconButton`,
-      glyphs `CHEVRON_DOWN`/`CLOSE`), so no Rune ask; `List` is not used
-      because its items carry no description or trailing slot.
+- [x] **29. Vertical tab list.** Brave-style, built in stages. The list is
+      `vertical_tabs` (status dot or bell, title, `host: cwd` caption,
+      per-row close through `close_tab`), drawn in strip order; the grouped
+      style adds a header per group and lists a collapsed group's tabs
+      anyway, since the panel is how a hidden tab is reached. A caret beside
+      the `+` in both strip builders toggles it per window
+      (`Window.vertical_tabs_open`), in a rune-kit `Popover` anchored to the
+      caret (`BottomEnd`, 320 pt, `popover::fit_scroll`), whose layer the
+      strip appends beside the other overlays. A row press selects the tab
+      and closes the panel; the row's close button leaves it open. Vertical
+      mode (the list as the only tab list) and search are later stages. The
+      pieces exist at the pin (`Popover`, `popover::fit_scroll`, `ListRow`,
+      `IconButton`, glyphs `CHEVRON_DOWN`/`CLOSE`), so no Rune ask; `List`
+      is not used because its items carry no description or trailing slot.
       Design: [`vertical-tabs.md`](./vertical-tabs.md).
 
 ## Outside this repository
