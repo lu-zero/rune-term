@@ -164,6 +164,13 @@ fn strip_actions(
     row().gap(STRIP_GAP).child(anchor).child(plus)
 }
 
+/// The strip's scrolling tab row, keyed `tabs` (what `tab_widths` measures
+/// and `reveal` scrolls). The caller puts the caret and `+` after it, so a
+/// long strip scrolls under them rather than past them.
+fn tab_row(strip: El) -> El {
+    row().key("tabs").grow(1.0).min_w(0.0).scroll_x().child(strip)
+}
+
 /// Tab strip. Dark chrome above the black pane.
 pub fn tab(p: &Palette) -> rune::Color {
     theme::linear(p.tab_bg)
@@ -611,7 +618,7 @@ fn tab_strip(
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
     let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
-    let mut strip = row().key("tabs").grow(1.0).min_w(0.0).scroll_x();
+    let mut strip = row();
     let held = model.window(window).expect("a window");
     let active = held.active;
     let tabs = &held.tabs;
@@ -711,7 +718,8 @@ fn tab_strip(
             strip = strip.child(tab);
         }
     }
-    bar.child(strip).child(strip_actions(model, window, tab_h, p, overlay))
+    bar.child(tab_row(strip))
+        .child(strip_actions(model, window, tab_h, p, overlay))
 }
 
 /// Group names on their own row above a full-width row of tabs.
@@ -726,7 +734,7 @@ fn grouped_tab_strip(
     let leading = insets.leading.max(cx.titlebar_inset());
     let h = band_height(insets.height);
     let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
-    let mut strip = row().key("tabs").grow(1.0).min_w(0.0).scroll_x();
+    let mut strip = row();
     let window = model.window(at).expect("a window");
     let tab_h = group_tab_h_in(model, window);
     let active = window.active;
@@ -948,7 +956,7 @@ fn grouped_tab_strip(
             .child(row_el);
         strip = strip.child(follow(frame, dx, held));
     }
-    bar.child(strip).child(
+    bar.child(tab_row(strip)).child(
         col()
             .child(el().h(GROUP_LABEL_H))
             .child(strip_actions(model, at, tab_h + 8.0, p, overlay)),
