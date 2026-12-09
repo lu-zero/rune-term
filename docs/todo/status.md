@@ -419,7 +419,7 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       second window is still not wired, and cannot be at the pinned Rune:
       shared windows get no `Compositor` (`comp: None` in the shared host), so
       a second OS window could not paint a pane even with a correct model —
-      asked for in [`rune/README.md`](./rune/README.md). Moving a tab between
+      asked for in anomalyco/rune#4903, tracked in [`rune/README.md`](./rune/README.md). Moving a tab between
       windows by drag is not built: the drag is still one window's,
       whole-group or within-group, and its animation pass is pending.
 
