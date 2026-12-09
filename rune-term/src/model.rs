@@ -37,6 +37,8 @@ pub struct Window {
     pub(crate) strip_dropped: bool,
     pub(crate) menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
     pub(crate) menu_built: Option<std::time::Instant>,
+    /// The caret's vertical tab panel is open in this window.
+    pub vertical_tabs_open: bool,
 }
 
 impl Window {
@@ -58,6 +60,7 @@ impl Window {
             strip_dropped: false,
             menu_shape: None,
             menu_built: None,
+            vertical_tabs_open: false,
         }
     }
 }
@@ -147,6 +150,13 @@ impl Model {
     /// Window `id` for a write, None when it is not open.
     pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
         self.windows.get_mut(&id)
+    }
+
+    /// Show or hide window `id`'s vertical tab panel.
+    pub fn set_vertical_tabs(&mut self, id: WindowId, open: bool) {
+        if let Some(window) = self.window_mut(id) {
+            window.vertical_tabs_open = open;
+        }
     }
 
     /// Every open window id, in order.
