@@ -629,6 +629,9 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
 /// Focus events (DECSET 1004): the pane gets CSI I / CSI O.
 pub(crate) const FOCUS_IN_OUT: u32 = 1 << 11;
 
+/// The alternate screen (DECSET 1049): a full-screen program owns it.
+pub(crate) const ALT_SCREEN: u32 = 1 << 12;
+
 pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     const SHOW_CURSOR: u32 = 1 << 0;
     const APP_CURSOR: u32 = 1 << 1;
@@ -641,7 +644,6 @@ pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     const LINE_FEED_NEW_LINE: u32 = 1 << 8;
     const ORIGIN: u32 = 1 << 9;
     const INSERT: u32 = 1 << 10;
-    const ALT_SCREEN: u32 = 1 << 12;
     const MOUSE_DRAG: u32 = 1 << 13;
     const UTF8_MOUSE: u32 = 1 << 14;
     const ALTERNATE_SCROLL: u32 = 1 << 15;
@@ -813,6 +815,38 @@ fn keeper_exe() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A full-screen program's saved grid holds its screen and none of the
+    /// history behind it, so a restored pane has nothing to scroll. (The
+    /// history is read before the switch: the alternate screen reports none.)
+    #[test]
+    fn an_alt_screen_serializes_without_its_history() {
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let surface = std::sync::Arc::new(
+            engine
+                .create_surface(&term_vt::SurfaceDesc::default())
+                .unwrap(),
+        );
+        // More lines than the 24-row default screen holds.
+        let many: String = (0..40).map(|n| format!("line-{n}\r\n")).collect();
+        surface.inject_output(many.as_bytes());
+        surface.inject_output(b"\x1b[?1049hALT-UI\r\n");
+        let blob = surface.serialize();
+        let restored = std::sync::Arc::new(
+            engine
+                .create_surface(&term_vt::SurfaceDesc::default())
+                .unwrap(),
+        );
+        restored.inject_output(blob.as_bytes());
+        let mut render = term_vt::RenderState::new(&restored);
+        render.update();
+        assert!(
+            (0..render.lines()).any(|line| render.text_row(line).contains("ALT-UI")),
+            "the screen comes back"
+        );
+        assert_eq!(restored.history_size(), 0, "the history does not");
+    }
+
     // scratch: does a PUA icon survive serialize -> fresh surface -> inject?
     #[test]
     fn pua_icon_survives_handover_replay() {
@@ -1159,6 +1193,13 @@ mod tests {
         assert!(
             (0..render.lines()).any(|line| render.text_row(line).contains("ALT-UI")),
             "the alt screen's content is on the visible screen"
+        );
+        // A full-screen program's history is not replayed: its pane has
+        // nothing to scroll behind the program's screen.
+        assert_eq!(
+            surface.display_offset(),
+            0,
+            "the restored pane opens on the live screen"
         );
         match previous {
             Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
