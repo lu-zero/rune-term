@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{col, el, row, text, Color, Cx, Drag, El, Phase, PopupItem, PopupMenu, Tx};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput, Toast, ToastRegion};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, TextInput, Toast, ToastRegion};
 
 use crate::chrome_view;
 use crate::model::Model;
@@ -221,6 +221,11 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         name_prompt(prompt, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
+    if let Some(popup) = &model.popup {
+        let mut layer = Vec::new();
+        popup_menu(popup, &crate::settings_ui::kit(p), &mut layer);
+        root = root.children(layer);
+    }
     if let Some(closing) = &model.closing {
         let mut layer = Vec::new();
         confirm_close(closing, &crate::settings_ui::kit(p), &mut layer);
@@ -269,6 +274,15 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         model.shared.note_window_size(size);
     }
     root
+}
+
+/// A platform with no native pop-up menus hands the request here: draw it in the window.
+fn popup_menu(request: &rune::PopupMenuRequest, k: &Kit, layer: &mut Vec<El>) {
+    Menu::from_popup_menu("popup-menu", request, |model: &mut Model, picked, tx| {
+        model.popup = None;
+        tx.resolve_popup_menu(picked);
+    })
+    .build_overlay(k, layer);
 }
 
 /// Return or the submit button takes the name; Escape, Cancel or a click outside drops it.
@@ -915,9 +929,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             .enumerate()
             .map(|(slot, &surface)| {
                 let label = char::from(b'a' + slot as u8).to_string();
-                let color = model
-                    .pane_status
-                    .get(&surface)
+                let color = crate::tabs::shown_status(model, surface)
                     .and_then(|status| status.color)
                     .map(theme::linear)
                     .unwrap_or_else(|| theme::linear(p.accent));

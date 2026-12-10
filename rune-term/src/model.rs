@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::AppHandle;
+use rune::{AppHandle, PopupMenuRequest};
 use term_vt::Engine;
 
 use crate::chrome::{Leaf, LeafId, Node, Tab, TabGroup, LEAF, PANE_MARK};
@@ -31,6 +31,8 @@ pub struct Model {
     pub(crate) menu_link: Option<HoverLink>,
     /// The name prompt for a new session or a saved one, while it is open.
     pub(crate) name_prompt: Option<crate::mux::NamePrompt>,
+    /// A pop-up menu the platform cannot open natively, drawn in the window until resolved.
+    pub(crate) popup: Option<PopupMenuRequest>,
     /// Notices shown in the window until closed: session errors and pane notifications.
     pub(crate) notices: Vec<crate::chrome::Notice>,
     pub(crate) closing: Option<crate::closing::Closing>,
@@ -40,6 +42,9 @@ pub struct Model {
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
     /// The last status each pane reported, keyed by surface.
     pub(crate) pane_status: HashMap<term_vt::SurfaceId, crate::chrome::TabStatus>,
+    /// The latest nested record of a pane with no root record, keyed by
+    /// surface: a program that reports only details still has a status.
+    pub(crate) pane_nested: HashMap<term_vt::SurfaceId, (String, crate::chrome::TabStatus)>,
     /// The latest OSC 7577 program resume record each pane reported,
     /// keyed by surface; a `clear=1` report removes the entry.
     pub(crate) pane_resume: HashMap<term_vt::SurfaceId, term_vt::ProgramResume>,
@@ -122,11 +127,13 @@ pub fn init() -> Model {
         pending_link_open: None,
         menu_link: None,
         name_prompt: None,
+        popup: None,
         notices: Vec::new(),
         closing: None,
         pending_paste: None,
         notifications: HashMap::new(),
         pane_status: HashMap::new(),
+        pane_nested: HashMap::new(),
         pane_resume: HashMap::new(),
         pane_exited: std::collections::HashSet::new(),
         cwd_seen: HashMap::new(),

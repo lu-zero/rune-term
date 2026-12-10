@@ -1155,34 +1155,17 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
         Action::ProgramStatus(event) => {
             let changed = match event {
                 ProgramStatusEvent::Report(report) => {
-                    if report.id.is_some() {
-                        return false; // nested records are not the tab's status
-                    }
                     // A program that exited (7577 clear) may still send a final
                     // report after the clear; it is stale.
                     if model.pane_exited.contains(&id) {
                         return false;
                     }
-                    let status = if report.state == ProgramState::Clear {
-                        None
-                    } else {
-                        Some(tab_status(&report))
-                    };
-                    let stored = if model.pane_status.get(&id) != status.as_ref() {
-                        match &status {
-                            Some(status) => {
-                                model.pane_status.insert(id, status.clone());
-                            }
-                            None => {
-                                model.pane_status.remove(&id);
-                            }
-                        }
-                        true
-                    } else {
-                        false
-                    };
+                    let before = crate::tabs::shown_status(model, id);
+                    apply_report(model, id, &report);
+                    let status = crate::tabs::shown_status(model, id);
+                    let changed = status != before;
                     let mru = crate::tabs::note_mru(model, id);
-                    crate::tabs::set_status(model, id, status) || stored || mru
+                    crate::tabs::set_status(model, id, status) || changed || mru
                 }
                 // A new prompt means the program that reported is gone: the
                 // status goes with it, done and error included, and the title
@@ -1202,7 +1185,11 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     }
                     cleared || title_cleared
                 }
-                ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
+                ProgramStatusEvent::Reset => {
+                    model.pane_status.remove(&id);
+                    model.pane_nested.remove(&id);
+                    crate::tabs::set_status(model, id, None)
+                }
             };
             #[cfg(feature = "pty")]
             model.shared.note_tab_text(id, model);
@@ -1221,6 +1208,7 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 // the final 7501 report the program sends after exiting.
                 model.pane_resume.remove(&id);
                 model.pane_status.remove(&id);
+                model.pane_nested.remove(&id);
                 if record.clear {
                     model.pane_exited.insert(id);
                 } else {
@@ -1238,6 +1226,43 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             changed
         }
     }
+}
+
+/// Fold one OSC 7501 report into the records a pane keeps. The root record is
+/// the tab summary; a nested one is shown only while the root is absent, so a
+/// program that reports nothing else still has a status.
+fn apply_report(model: &mut Model, surface: SurfaceId, report: &ProgramStatus) {
+    if report.state == ProgramState::Clear {
+        match &report.id {
+            None => {
+                model.pane_status.remove(&surface);
+                model.pane_nested.remove(&surface);
+            }
+            Some(record) => {
+                let cleared = model
+                    .pane_nested
+                    .get(&surface)
+                    .is_some_and(|(nested, _)| beneath(nested, record));
+                if cleared {
+                    model.pane_nested.remove(&surface);
+                }
+            }
+        }
+    } else if let Some(record) = &report.id {
+        model
+            .pane_nested
+            .insert(surface, (record.clone(), tab_status(report)));
+    } else {
+        model.pane_status.insert(surface, tab_status(report));
+    }
+}
+
+/// Whether `nested` is `record` or one of its descendants.
+fn beneath(nested: &str, record: &str) -> bool {
+    nested == record
+        || nested
+            .strip_prefix(record)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Map a root OSC 7501 report to what the tab strip draws.
@@ -1571,6 +1596,63 @@ mod tests {
         assert_eq!(
             model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
             Some("working")
+        );
+    }
+
+    #[test]
+    fn a_nested_only_report_drives_the_tab_status() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        let send = |model: &mut Model, report: ProgramStatus| {
+            model.shared.delegate().action(
+                surface,
+                Action::ProgramStatus(ProgramStatusEvent::Report(report)),
+            );
+            poll(model, 0.0, &mut Tx::default())
+        };
+        let nested = ProgramStatus {
+            state: ProgramState::Working,
+            id: Some("3".to_owned()),
+            ..report_for("maki")
+        };
+        assert!(send(&mut model, nested.clone()));
+        assert_eq!(
+            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("working · maki"),
+            "a report with only a nested record still describes the tab"
+        );
+
+        assert!(send(&mut model, report_for("opencode")));
+        assert_eq!(
+            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("idle · opencode"),
+            "the root record wins over a nested one"
+        );
+
+        send(
+            &mut model,
+            ProgramStatus {
+                state: ProgramState::Clear,
+                ..nested
+            },
+        );
+        assert_eq!(
+            model.tabs[0].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("idle · opencode"),
+            "clearing the nested record leaves the root alone"
+        );
+
+        send(
+            &mut model,
+            ProgramStatus {
+                state: ProgramState::Clear,
+                ..report_for("opencode")
+            },
+        );
+        assert!(
+            model.tabs[0].status.is_none(),
+            "the root clear drops every record beneath it"
         );
     }
 

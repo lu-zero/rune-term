@@ -363,6 +363,9 @@ fn deliver(
         return true;
     }
     let mapped = term_input::map_key(code, mods, pressed, repeat, text, consumed);
+    // First input on the pane answers a bell that rang while we were
+    // already on its tab.
+    let rang = host_mut(model, mark).is_some_and(|host| std::mem::replace(&mut host.bell, false));
     let Some(surface) = model
         .terminal
         .host_for_pane(mark, SHOWN_PANE)
@@ -405,7 +408,7 @@ fn deliver(
     if wrote {
         tx.wake_after(Duration::ZERO);
     }
-    wrote
+    wrote || rang
 }
 
 fn handle_app_chord(
@@ -499,6 +502,23 @@ mod tests {
             consumed_mods: consumed,
         };
         on_physical(model, &event, &mut Tx::default())
+    }
+
+    /// A bell that rang while we were already on the tab is answered by
+    /// the first keypress into the pane.
+    #[test]
+    fn first_input_on_the_focused_pane_clears_its_bell() {
+        let mut model = host();
+        let surface = model.terminal.primary().unwrap().surface.id();
+        model.terminal.get_mut(surface).unwrap().bell = true;
+        assert!(press(
+            &mut model,
+            Code::KeyA,
+            rune::Mods::default(),
+            Some("a"),
+            rune::Mods::default()
+        ));
+        assert!(!model.terminal.get(surface).unwrap().bell);
     }
 
     #[test]

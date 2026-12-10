@@ -298,9 +298,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       opened (a new-window we sent lands on its tab even when the listing's
       active flag lags the notification, `new_window_pending`), the strip
       scrolls the newly active tab into view, and the
-      shown window's panes are re-captured (`capture-pane`),
+      shown window's panes are re-captured (`capture-pane -p -e -N`,
       like a re-shown hidden window, so a restored pane that missed its early
-      output is filled when its tab is opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
+      output is filled when its tab is opened; `-N` keeps trailing cells so
+      an edge background survives the capture, and the redraw clears with
+      the default background (`\x1b[0m` before `ED`), not a leftover one. A mux pane's ctrl chords keep their legacy C0 bytes even when
       the pane turned kitty mode on (`EncodeContext::legacy_ctrl`, set in
       `open_pane`): a remote tmux without extended-keys does not pass
       `CSI u` through, so ctrl+c and ctrl+shift+enter never reached the
@@ -388,7 +390,8 @@ What Rio still needs, sent and drafted, is [`rio/`](./rio/README.md).
 What Rune still needs is [`rune/`](./rune/README.md).
 
 Rune and the crates it vendors (winit, parley_engine, the AccessKit adapters)
-come from `anomalyco/rune` branch `dev`; the rune-kit patch was upstreamed in
+come from `anomalyco/rune` pinned at rev `7327a8767` (dev as of 2026-12-06),
+so every build lands on the same checkpoint; the rune-kit patch was upstreamed in
 #2290/#2295 with fixes #2296/#2303, so no Rune patch is needed. Only Rio still
 needs `[patch]`: `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter`
 from `lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune
