@@ -318,6 +318,9 @@ pub(crate) struct Listener {
     held: HeldReplies,
     #[cfg(feature = "pty")]
     pty_writer: Arc<Mutex<Option<corcovado::channel::Sender<Msg>>>>,
+    /// The surface's, shared with its reply sink: a mux pane's answers stay
+    /// with the multiplexer.
+    answers_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Listener {
@@ -469,6 +472,10 @@ impl Listener {
     /// Hand one answer or reply to the terminal, now. Callers hold
     /// `held`, so a reply can't overtake one held behind a query.
     fn deliver(&self, bytes: Cow<'static, [u8]>) {
+        // The multiplexer answered already, on either build.
+        if self.answers_off.load(Ordering::Relaxed) {
+            return;
+        }
         #[cfg(feature = "pty")]
         if let Some(channel) = self.pty_writer.lock().unwrap().as_ref() {
             let _ = channel.send(Msg::Reply(bytes));
@@ -653,6 +660,9 @@ pub struct Surface {
     replies: Listener,
     alt_is_meta: std::sync::atomic::AtomicBool,
     legacy_ctrl: std::sync::atomic::AtomicBool,
+    /// The terminal's own answers stay here: a multiplexer owns this pane's
+    /// terminal and has already answered the program.
+    answers_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
     terminal: Arc<TerminalLock<Crosswords<Listener>>>,
     /// Compiled URL detector, built on first hover. Hit-testing runs per
     /// pointer event, so the four lazy DFAs must not be rebuilt each time.
@@ -778,6 +788,7 @@ impl Surface {
         let id = engine.next_surface_id.fetch_add(1, Ordering::SeqCst);
         #[cfg(feature = "pty")]
         let pty_writer = Arc::new(Mutex::new(None));
+        let answers_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let inline_images = InlineImages::default();
         // Without `graphics` nothing stores a registration to draw.
         let glyph_formats = if cfg!(feature = "graphics") {
@@ -795,6 +806,7 @@ impl Surface {
             held: HeldReplies::default(),
             #[cfg(feature = "pty")]
             pty_writer: pty_writer.clone(),
+            answers_off: answers_off.clone(),
         };
         #[cfg(feature = "graphics")]
         let replies = listener.clone();
@@ -840,6 +852,7 @@ impl Surface {
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
                 legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
+                answers_off: answers_off.clone(),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -874,8 +887,12 @@ impl Surface {
             // the PTY's channel, from the parse thread: a program that
             // queries DA and exits before reading must not leave the
             // reply in the queue for the shell to echo.
+            let sink_answers_off = answers_off.clone();
             terminal.set_reply_sink(Some(rio_vt::crosswords::ReplySink(Box::new(
                 move |text| {
+                    if sink_answers_off.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let _ = channel.send(Msg::Reply(text.into_bytes().into()));
                 },
             ))));
@@ -890,6 +907,7 @@ impl Surface {
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
                 legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
+                answers_off: answers_off.clone(),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -913,20 +931,23 @@ impl Surface {
 
     /// Send bytes to the child as terminal input.
     pub fn write<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) {
-        // Input snaps the view back to the live screen and drops any
-        // selection, the scroll-to-bottom / clear-on-typing convention
-        // (only reached when a key actually produced PTY bytes).
-        {
-            use rio_vt::crosswords::grid::Scroll;
-            let mut term = self.terminal.lock();
-            if term.display_offset() != 0 {
-                term.scroll_display(Scroll::Bottom);
-            }
-            if term.selection.is_some() {
-                term.selection = None;
-            }
-        }
+        self.fix_scroll();
         self.send(bytes);
+    }
+
+    /// Input snaps the view back to the live screen and drops any selection,
+    /// the scroll-to-bottom / clear-on-typing convention. Answers get it too,
+    /// so a reply never misses on a scrolled view, but the bytes it is called
+    /// for are the caller's to send.
+    fn fix_scroll(&self) {
+        use rio_vt::crosswords::grid::Scroll;
+        let mut term = self.terminal.lock();
+        if term.display_offset() != 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+        if term.selection.is_some() {
+            term.selection = None;
+        }
     }
 
     /// The Glyph Protocol registration a cell was printed with, by the
@@ -1100,6 +1121,14 @@ impl Surface {
     /// [`EncodeContext::legacy_ctrl`].
     pub fn set_legacy_ctrl(&self, enabled: bool) {
         self.legacy_ctrl.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Drop the terminal's answers to the program, for a pane a multiplexer
+    /// relays to: the multiplexer owns the pane's terminal and answers DA,
+    /// color and the other queries itself, so a second answer here reaches
+    /// the program as extra input. Typed input still goes through.
+    pub fn set_answers_off(&self, off: bool) {
+        self.answers_off.store(off, Ordering::Relaxed);
     }
 
     /// The colors the parser reports for `OSC 10`/`11` queries, so a

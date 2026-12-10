@@ -284,11 +284,13 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       window, whose own Reconnect acts as the tab menu's does. An attach
       sets `allow-passthrough`, `BROWSER` and `COLORTERM=truecolor` in the
       server's environment (ssh lines also carry `COLORTERM=truecolor` for a
-      server they start), and each mux pane gets its profile's query
-      palette, so a program's query burst is answered on the parse thread
-      instead of fencing DA1/OSC 7501 replies behind the UI round trip,
-      which through ssh lands after the program exited and the shell echoes
-      it. A restored session's attach client starts at size zero and the
+      server they start). Each mux pane gets its profile's query palette as
+      its default foreground and background, but answers nothing itself:
+      the multiplexer is the pane's terminal and already answers its
+      program's DA, color and other queries, so a second answer from
+      rune-term reached the program as input and the shell echoed whichever
+      copy it did not read (`Surface::set_answers_off`, set in `open_pane`
+      and on relink). Typed input still goes through. A restored session's attach client starts at size zero and the
       per-frame report only covers the focused group, so each unrestored
       group gets a one-time `refresh-client -C` with its first tab's size
       (`report_restored`), or its panes stream no redraws until the tab is
@@ -364,6 +366,8 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       tmux name is kept apart and only shows when no program title does. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
+      The per-pane dots read the pane's shown status, root record or the
+      latest nested one, and recolour as it updates.
 - [x] **26. Desktop notifications.** `OSC 9; message` and
       `OSC 777;notify;title;body` arrive as pane output, so they work through
       multiplexed sessions too. rio-vt emits `RioEvent::DesktopNotification`,
@@ -422,6 +426,22 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       asked for in anomalyco/rune#4903, tracked in [`rune/README.md`](./rune/README.md). Moving a tab between
       windows by drag is not built: the drag is still one window's,
       whole-group or within-group, and its animation pass is pending.
+
+- [x] **29. Vertical tab list.** Brave-style, built in stages. The list is
+      `vertical_tabs` (status dot or bell, title, `host: cwd` caption,
+      per-row close through `close_tab`), drawn in strip order; the grouped
+      style adds a header per group and lists a collapsed group's tabs
+      anyway, since the panel is how a hidden tab is reached. A caret beside
+      the `+` in both strip builders toggles it per window
+      (`Window.vertical_tabs_open`), in a rune-kit `Popover` anchored to the
+      caret (`BottomEnd`, 320 pt, `popover::fit_scroll`), whose layer the
+      strip appends beside the other overlays. A row press selects the tab
+      and closes the panel; the row's close button leaves it open. Vertical
+      mode (the list as the only tab list) and search are later stages. The
+      pieces exist at the pin (`Popover`, `popover::fit_scroll`, `ListRow`,
+      `IconButton`, glyphs `CHEVRON_DOWN`/`CLOSE`), so no Rune ask; `List`
+      is not used because its items carry no description or trailing slot.
+      Design: [`vertical-tabs.md`](./vertical-tabs.md).
 
 ## Outside this repository
 

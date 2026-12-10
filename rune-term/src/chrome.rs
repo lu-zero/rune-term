@@ -5,8 +5,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{col, el, row, text, Color, Cx, Drag, El, Phase, PopupItem, PopupMenu, Tx};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, TextInput, Toast, ToastRegion};
+use rune::{col, el, icon, row, text, Color, Cx, Drag, El, Phase, PopupItem, PopupMenu, Tx};
+use rune_kit::{
+    popover, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, ListRow, Menu,
+    Popover, TextInput, Toast, ToastRegion,
+};
 
 use crate::chrome_view;
 use crate::model::{Model, Window};
@@ -130,6 +133,44 @@ pub(crate) fn title_strip(band: f32, leading: f32, trailing: f32, fill: Color) -
         .window_drag()
 }
 
+/// A strip's trailing caret and `+` buttons, with the caret's vertical tab
+/// panel when it is open. The popover owns the caret, so the anchor is the
+/// button itself; its floating layer goes to `layer`, which the caller mounts.
+fn strip_actions(
+    model: &Model,
+    window: crate::model::WindowId,
+    tab_h: f32,
+    p: &Palette,
+    layer: &mut Vec<El>,
+) -> El {
+    let caret = vertical_tabs_button(model, tab_h, window, p);
+    let plus = new_tab_button(tab_h, window, p);
+    if !model.window(window).is_some_and(|w| w.vertical_tabs_open) {
+        return row().gap(STRIP_GAP).child(caret).child(plus);
+    }
+    let panel = col()
+        .w_full()
+        .min_h(0.0)
+        .child(popover::fit_scroll(vertical_tabs(model, window, p)));
+    let anchor = Popover::new("vertical-tabs")
+        .trigger(caret)
+        .width(320.0)
+        .padding(12.0)
+        .placement(rune_kit::Placement::BottomEnd)
+        .open(true)
+        .on_close(move |model: &mut Model| model.set_vertical_tabs(window, false))
+        .child(panel)
+        .build(&crate::settings_ui::kit(p), layer);
+    row().gap(STRIP_GAP).child(anchor).child(plus)
+}
+
+/// The strip's scrolling tab row, keyed `tabs` (what `tab_widths` measures
+/// and `reveal` scrolls). The caller puts the caret and `+` after it, so a
+/// long strip scrolls under them rather than past them.
+fn tab_row(strip: El) -> El {
+    row().key("tabs").grow(1.0).min_w(0.0).scroll_x().child(strip)
+}
+
 /// Tab strip. Dark chrome above the black pane.
 pub fn tab(p: &Palette) -> rune::Color {
     theme::linear(p.tab_bg)
@@ -183,6 +224,20 @@ pub struct TabStatus {
     pub detail: String,
 }
 
+impl TabStatus {
+    /// How pressing the status is, for the summary a tab shows across its
+    /// panes: blocked first, then error, done, working and idle.
+    pub(crate) fn rank(&self) -> u8 {
+        match self.indicator.as_str() {
+            "blocked" => 4,
+            "error" => 3,
+            "done" => 2,
+            "working" => 1,
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
     pub title: String,
@@ -219,7 +274,8 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
     let window = model.view_window(cx);
     cx.titlebar_height(titlebar_height(model, window));
     let p = model.palette.as_ref();
-    let tab = tab_strip(model, window, cx);
+    let mut overlay = Vec::new();
+    let tab = tab_strip(model, window, cx, &mut overlay);
     let pane = chrome_view::area(model, window, cx);
     // Rune delivers Cmd+V to the root handler, not to the focused pane.
     let mut root = col()
@@ -254,6 +310,7 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         confirm_paste(text, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
+    root = root.children(overlay);
     let notices = win.map(|w| w.notices.clone()).unwrap_or_default();
     if !notices.is_empty() {
         let k = crate::settings_ui::kit(p);
@@ -560,24 +617,28 @@ fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> 
         .child(card)
 }
 
-fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) -> El {
+fn tab_strip(
+    model: &Model,
+    window: crate::model::WindowId,
+    cx: &mut Cx<Model>,
+    overlay: &mut Vec<El>,
+) -> El {
     if wants_grouped(model) {
-        return grouped_tab_strip(model, window, cx);
+        return grouped_tab_strip(model, window, cx, overlay);
     }
     let p = model.palette.as_ref();
     let insets = cx.chrome_insets();
     let h = band_height(insets.height);
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row();
     let held = model.window(window).expect("a window");
     let active = held.active;
     let tabs = &held.tabs;
     let groups = &held.tab_groups;
     if tabs.is_empty() {
-        return strip.child(new_tab_button(tab_h, window, p));
+        return bar.child(strip_actions(model, window, tab_h, p, overlay));
     }
     let blocks = crate::tabs::blocks(tabs);
     // A collapsed group's hidden tabs take no share of the bar; only the
@@ -671,18 +732,23 @@ fn tab_strip(model: &Model, window: crate::model::WindowId, cx: &mut Cx<Model>) 
             strip = strip.child(tab);
         }
     }
-    strip.child(new_tab_button(tab_h, window, p))
+    bar.child(tab_row(strip))
+        .child(strip_actions(model, window, tab_h, p, overlay))
 }
 
 /// Group names on their own row above a full-width row of tabs.
-fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Model>) -> El {
+fn grouped_tab_strip(
+    model: &Model,
+    at: crate::model::WindowId,
+    cx: &mut Cx<Model>,
+    overlay: &mut Vec<El>,
+) -> El {
     let p = model.palette.as_ref();
     let insets = cx.chrome_insets();
     let leading = insets.leading.max(cx.titlebar_inset());
     let h = band_height(insets.height);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row();
     let window = model.window(at).expect("a window");
     let tab_h = group_tab_h_in(model, window);
     let active = window.active;
@@ -690,7 +756,7 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
     let groups = &window.tab_groups;
     let count = tabs.len();
     if count == 0 {
-        return strip.child(new_tab_button(tab_h, at, p));
+        return bar.child(strip_actions(model, at, tab_h, p, overlay));
     }
     let group_of = |id: crate::chrome::TabGroupId| groups.iter().find(|group| group.id == id);
     let blocks = crate::tabs::blocks(tabs);
@@ -904,11 +970,10 @@ fn grouped_tab_strip(model: &Model, at: crate::model::WindowId, cx: &mut Cx<Mode
             .child(row_el);
         strip = strip.child(follow(frame, dx, held));
     }
-    strip.child(
+    bar.child(tab_row(strip)).child(
         col()
-            .w(tab_h)
             .child(el().h(GROUP_LABEL_H))
-            .child(new_tab_button(tab_h + 8.0, at, p)),
+            .child(strip_actions(model, at, tab_h + 8.0, p, overlay)),
     )
 }
 
@@ -979,7 +1044,7 @@ fn tab_el(
     } else if let Some(hue) = hue {
         let mut border = hue;
         border.a = 0.5;
-        tab = tab.fill(wash(hue)).border(1.0, border);
+        tab = tab.border(1.0, border);
     } else {
         // Quieter than the frame on the focused tab, in every theme.
         let mut border = theme::linear(p.active_border);
@@ -1115,16 +1180,6 @@ fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
 /// The cap depends on how many tabs share the bar: an equal share, never less
 /// than twice the minimum. A strip too dense for half its tabs at twice the
 /// minimum gets a doubled allowance and scrolls instead of squeezing further.
-/// The width the new-tab button takes at the strip's end, as each style
-/// renders it: the tabs leave room for exactly this.
-fn new_tab_width(model: &Model, window: &Window, cx: &Cx<Model>) -> f32 {
-    if wants_grouped(model) {
-        group_tab_h_in(model, window)
-    } else {
-        tab_box_height(band_height(cx.chrome_insets().height)) - 8.0
-    }
-}
-
 /// The widths the tabs take: their desired widths clamped to an equal share
 /// of what the strip holds, grown to fill the bar. `reserved` is what
 /// collapsed groups take beside the tabs, freed when they expand again.
@@ -1135,11 +1190,10 @@ fn tab_widths(
     indices: &[usize],
     reserved: f32,
 ) -> Vec<f32> {
+    // The strip row is what the tabs share: the bar has already taken the
+    // chrome padding and the caret and `+` pinned after it.
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let insets = cx.chrome_insets();
-    let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
     let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
-    let trailer = new_tab_width(model, window, cx) + STRIP_GAP;
     // The group labels sit beside their tabs and take their own width, as
     // their last layout measured. The grouped style rows them above the tabs
     // and needs none of it here.
@@ -1161,7 +1215,7 @@ fn tab_widths(
             .sum::<f32>()
     };
     let n = indices.len().max(1) as f32;
-    let mut available = (holder - edges - gaps - trailer - labels - reserved).max(0.0);
+    let mut available = (holder - gaps - labels - reserved).max(0.0);
     if available < n * TAB_MIN {
         available *= TAB_SCROLL_LIMIT;
     }
@@ -1393,7 +1447,7 @@ fn group_label(
     if framed {
         let mut border = hue;
         border.a = 0.5;
-        label_el = label_el.fill(wash(hue)).border(1.0, border);
+        label_el = label_el.border(1.0, border);
     }
     // Deselected chrome sits a step quieter than the focused tab's frame.
     let mut dim = hue;
@@ -1408,7 +1462,7 @@ fn group_label(
     })
 }
 
-/// The group's color behind its label and tabs, faint enough for the text on it.
+/// The group's color behind its collapsed card, faint enough for the text on it.
 fn wash(mut hue: Color) -> Color {
     hue.a = 0.12;
     hue
@@ -1451,6 +1505,138 @@ fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El
             crate::tabs::reveal(model, window, tx);
         })
         .child(text("+").color(theme::linear(p.muted)))
+}
+
+/// The caret beside `+` that opens the vertical tab list. Its press toggles
+/// the panel; the popover itself is built in [`view`].
+fn vertical_tabs_button(
+    model: &Model,
+    tab_h: f32,
+    window: crate::model::WindowId,
+    p: &Palette,
+) -> El {
+    let size = tab_h - 8.0;
+    let open = model.window(window).is_some_and(|w| w.vertical_tabs_open);
+    let glyph = crate::settings_ui::kit(p).glyph;
+    row()
+        .key("tab-vertical-toggle")
+        .w(size)
+        .h(size)
+        .center()
+        .radius(TAB_RADIUS)
+        .hover(hover_overlay(p))
+        .preserve_focus_on_press(true)
+        .on_press(move |model: &mut Model| {
+            let open = model.window(window).is_some_and(|w| w.vertical_tabs_open);
+            model.set_vertical_tabs(window, !open);
+        })
+        .child(
+            icon(
+                if open {
+                    glyph.chevron_up
+                } else {
+                    glyph.chevron_down
+                },
+                12.0,
+            )
+            .color(theme::linear(p.muted)),
+        )
+}
+
+/// The vertical list of the window's tabs, strip order, every tab shown even
+/// when its group is collapsed: the panel is how a hidden tab is reached.
+fn vertical_tabs(model: &Model, window: crate::model::WindowId, p: &Palette) -> El {
+    let held = model.window(window).expect("a window");
+    let k = crate::settings_ui::kit(p);
+    let mut rows = col().key("vertical-tabs").w_full().gap(2.0);
+    let mut group_shown: Option<TabGroupId> = None;
+    for (index, tab) in held.tabs.iter().enumerate() {
+        let group = tab
+            .group
+            .and_then(|id| held.tab_groups.iter().find(|g| g.id == id));
+        let header = (wants_grouped(model))
+            .then_some(group)
+            .flatten()
+            .filter(|group| group_shown != Some(group.id));
+        if let Some(group) = header {
+            group_shown = Some(group.id);
+            rows = rows.child(
+                text(group.label.clone())
+                    .key(format!("vertical-tab-group-{}", group.label))
+                    .font(k.ty.caption())
+                    .color(theme::linear(p.muted))
+                    .truncate()
+                    .px(10.0)
+                    .pt(6.0),
+            );
+        }
+        rows = rows.child(vertical_tab_row(model, held, window, index, p, &k));
+    }
+    rows
+}
+
+/// One tab in [`vertical_tabs`]: a leading status dot (or the bell), the
+/// title, the caption as description, and a close button outside the press
+/// target so pressing it does not also select the tab.
+fn vertical_tab_row(
+    model: &Model,
+    window: &Window,
+    at: crate::model::WindowId,
+    index: usize,
+    p: &Palette,
+    k: &Kit,
+) -> El {
+    let tab = &window.tabs[index];
+    let active = window.active;
+    let surface = crate::tabs::surface_of(tab);
+    let bell = surface
+        .and_then(|id| model.terminal.get(id))
+        .is_some_and(|host| host.bell);
+    let dot_color = surface
+        .and_then(|id| crate::tabs::shown_status(model, id))
+        .and_then(|status| status.color)
+        .map(theme::linear)
+        .unwrap_or_else(|| theme::linear(p.accent));
+    let mut row = ListRow::new(caption_in(window, model, index))
+        .key(format!("vertical-tab-{index}"))
+        .selected(index == active)
+        .on_press(move |model: &mut Model| {
+            if crate::tabs::select(model, at, index) {
+                if let Some(w) = model.window_mut(at) {
+                    w.vertical_tabs_open = false;
+                }
+            }
+        });
+    // The status subtitle when the program sent one; the caption only when
+    // the tab has a known cwd to place, since a group's label already says
+    // where a session lives.
+    let subtitle = tab
+        .status
+        .as_ref()
+        .map(|status| status.subtitle.trim())
+        .filter(|subtitle| !subtitle.is_empty());
+    if let Some(subtitle) = subtitle {
+        row = row.description(subtitle.to_owned());
+    } else if crate::tabs::cwd(model, tab).is_some() {
+        row = row.description(thin_caption(model, tab.clone()));
+    }
+    if bell {
+        row = row.leading(icon(&crate::icons::BELL, 14.0).color(dot_color));
+    } else {
+        row = row.leading(el().size(8.0, 8.0).radius(4.0).fill(dot_color));
+    }
+    row.trailing(
+        IconButton::new(k.glyph.close)
+            .variant(IconButtonVariant::Ghost)
+            .control_size(rune_kit::ControlSize::Mini)
+            .label("Close tab")
+            .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+                crate::tabs::close_tab(model, at, index, tx);
+            })
+            .build(k)
+            .key(format!("vertical-tab-close-{index}")),
+    )
+    .build(k)
 }
 
 /// A tmux tab tells hiding its window, killing it, and leaving the session apart.
@@ -1808,12 +1994,12 @@ mod tests {
         }
     }
 
-    /// Every style fills the strip: the new-tab button ends where the
-    /// padding begins, with no dead gap after it. A session group's label
-    /// sits beside its tabs and takes its own width, which the tabs leave
-    /// room for once it has been measured.
+    /// Every style keeps the caret and `+` pinned at the strip's end, outside
+    /// the scrolling row: `+` ends where the padding begins, with no dead gap
+    /// after it. A session group's label sits beside its tabs and takes its
+    /// own width, which the tabs leave room for once it has been measured.
     #[test]
-    fn every_tab_style_fills_the_strip_to_its_button() {
+    fn every_tab_style_pins_the_buttons_at_the_strip_end() {
         for style in [
             crate::settings::TabStyle::Compact,
             crate::settings::TabStyle::Detailed,
@@ -1842,14 +2028,18 @@ mod tests {
             let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(0.0);
-            let strip = rect(&rt, "tabs");
+            let strip = rect(&rt, "rune-term-root");
             let label = rect(&rt, "tab-group-testing-rune-term@thalia");
             assert!(label[2] > 40.0, "the label was measured: {label:?}");
+            let tabs = rt.presented("tabs").expect("the tab row").0;
+            let caret = rect(&rt, "tab-vertical-toggle");
             let button = rect(&rt, "tab-new");
+            assert!(tabs[0] + tabs[2] <= caret[0], "{style:?}: the tabs clip at the caret");
+            assert!(caret[0] + caret[2] <= button[0], "the caret sits before +");
             let end = button[0] + button[2];
             assert!(
                 end <= strip[0] + strip[2] - 9.0,
-                "{style:?}: the strip overruns its end by {}",
+                "{style:?}: the buttons overrun the strip by {}",
                 end - (strip[0] + strip[2] - 10.0)
             );
             let gap_after = strip[0] + strip[2] - 10.0 - end;
@@ -2450,6 +2640,56 @@ mod tests {
         assert_eq!(order(&rt), [c, b, a], "the label takes its tabs along");
         assert_eq!(rt.state.tab(0, 0).expect("tab").group, Some(group));
         assert_eq!(rt.state.tab(0, 1).expect("tab").group, Some(group));
+    }
+
+    #[test]
+    fn the_vertical_tab_panel_toggles_selects_and_closes() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        assert_eq!(model.active(0), 2);
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("vertical-tabs-content").is_none(),
+            "closed at first"
+        );
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.find("vertical-tabs-content").is_some(),
+            "the caret opens it"
+        );
+        // A press on a row selects that tab and closes the panel.
+        let (x, y) = rt.find("vertical-tab-0").expect("the first row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active(0), 0, "the row selected its tab");
+        assert!(
+            !rt.state.window(0).unwrap().vertical_tabs_open,
+            "selecting closes the panel"
+        );
+        // The row's close button closes the tab, not the panel.
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tabs = rt.state.window(0).unwrap().tabs.len();
+        let (x, y) = rt.find("vertical-tab-close-1").expect("the second row's x");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), tabs - 1);
+        assert!(
+            rt.state.window(0).unwrap().vertical_tabs_open,
+            "the panel stays"
+        );
     }
 
     #[test]

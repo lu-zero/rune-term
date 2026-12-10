@@ -1253,14 +1253,16 @@ fn open_pane(
     let profile = model.muxes[index].profile.clone();
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
-    // A mux pane's program queries colors like a local one; without the
-    // palette the query fences the replies behind it (DA1, OSC 7501) onto
-    // the UI round trip, which through ssh/tmux lands after the program
-    // exited and the shell echoes it.
+    // The palette is the pane's default foreground and background, what the
+    // grid reports for them; its answers to the program stay off below.
     delegate::set_query_palette(model, &surface, &profile);
     // The pane's input crosses the multiplexer, whose remote end may not
     // pass kitty `CSI u` through: ctrl chords keep their legacy C0 bytes.
     surface.set_legacy_ctrl(true);
+    // The multiplexer is the pane's terminal and already answers DA, color
+    // and the other queries; a second answer here reaches the program as
+    // extra input, and the shell echoes whichever copy it does not read.
+    surface.set_answers_off(true);
     let mux = &mut model.muxes[index];
     // A fresh surface starts from the pane's last known modes: a reattach
     // does not replay the escapes that set them, and a re-shown window's
@@ -1390,6 +1392,11 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
     let mux = &model.muxes[at];
     for (pane, id) in &mux.surfaces {
         model.shared.route_to_mux(*id, input.clone(), *pane);
+        // A relinked pane answers nothing either: the new client is the
+        // pane's terminal just as the old one was.
+        if let Some(host) = model.terminal.get(*id) {
+            host.surface.set_answers_off(true);
+        }
     }
     let mux = &mut model.muxes[at];
     mux.input = input;
@@ -2401,11 +2408,10 @@ mod tests {
         assert!(commands.contains("capture-pane"), "{commands}");
     }
 
-    /// A mux pane answers a color query on the parse thread, like a local
-    /// one: without the palette the reply fences behind the UI round trip,
-    /// which through ssh/tmux lands after the program exited.
+    /// A mux pane answers nothing: the multiplexer is the pane's terminal
+    /// and already answered, so a second reply would come back as input.
     #[test]
-    fn a_mux_pane_answers_color_queries_inline() {
+    fn a_mux_pane_leaves_queries_to_the_multiplexer() {
         let mut model = model();
         let (group, rx) = attach_by_hand(&mut model);
         push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
@@ -2416,15 +2422,18 @@ mod tests {
             .get(pane)
             .unwrap()
             .surface
-            .inject_output(b"\x1b]11;?\x07");
-        // The pane's input path carries the reply to the multiplexer as
-        // send-keys hex; decode it back.
+            .inject_output(b"\x1b]11;?\x07\x1b[c");
         let sent = drain(&rx);
-        let bytes: Vec<u8> = sent
-            .split_whitespace()
-            .filter_map(|word| u8::from_str_radix(word, 16).ok())
-            .collect();
-        assert!(bytes.windows(9).any(|w| w == b"\x1b]11;rgb:"), "{sent}");
+        assert!(!sent.contains("1b 5d 31 31"), "the color reply went out: {sent}");
+        assert!(!sent.contains("1b 5b 3f 36 32"), "the DA1 reply went out: {sent}");
+        // Typed input still reaches the multiplexer.
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .write("x".as_bytes().to_vec());
+        assert!(drain(&rx).contains("78"), "typed input still goes through");
     }
 
     /// A restored session is not the active tab, so the per-frame report

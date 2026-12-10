@@ -354,18 +354,10 @@ fn dup(fd: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(copy) })
 }
 
-/// A GUI host inherits no TERM, or a stale one. Prefer Rio's terminfo when it
-/// is installed, as a terminal's own PTY would.
+/// A GUI host inherits no TERM, or a stale one.
 fn env() -> Vec<(String, String)> {
-    let term = if teletypewriter::terminfo_exists("xterm-rio") {
-        "xterm-rio"
-    } else if teletypewriter::terminfo_exists("rio") {
-        "rio"
-    } else {
-        "xterm-256color"
-    };
     vec![
-        ("TERM".to_owned(), term.to_owned()),
+        ("TERM".to_owned(), crate::term_name().to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
     ]
 }
