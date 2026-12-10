@@ -62,6 +62,7 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
 /// runs `Server::drop`), so a failed `rune-term-ctl ping` means the exit is
 /// fully done and the next instance can adopt.
 fn exit_hook() {
+    crate::geometry::save(delegate::published_window_sizes());
     #[cfg(all(unix, feature = "pty"))]
     delegate::handover_all();
     crate::ipc::cleanup_own_sockets();
@@ -74,7 +75,12 @@ pub fn app() -> App<Model> {
     App::new(spec())
         .compositor(GridCompositor::default())
         .on_ime(ime::on_ime)
-        .on_popup_menu(|model: &mut Model, request, _tx| model.popup = Some(request))
+        .on_popup_menu(|model: &mut Model, request, tx| {
+            let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+            if let Some(w) = model.window_mut(window) {
+                w.popup = Some(request);
+            }
+        })
         .on_modifiers(|model, mods, tx| {
             if model
                 .terminal
@@ -88,7 +94,7 @@ pub fn app() -> App<Model> {
 }
 
 fn spec() -> AppSpec<Model> {
-    let size = crate::geometry::load().unwrap_or((800.0, 500.0));
+    let size = crate::geometry::load_window(0).unwrap_or((800.0, 500.0));
     AppSpec {
         setup: Some(delegate::setup),
         poll: Some(delegate::poll),
@@ -97,6 +103,9 @@ fn spec() -> AppSpec<Model> {
     }
 }
 
+/// Open another window on this app, with its own tabs. Rune runs it as a
+/// shared window over the same `Model`, so its view draws the window keyed
+/// `window-N` while the existing ones keep theirs.
 /// Applies `window_points`, terminal surface resize, and `live_only`.
 /// The caller stores `cols`, `rows`, and `cell_px` on the host when needed.
 pub fn perform_resize(tx: &mut Tx, host: &crate::surfaces::HostSurface, effect: ResizeEffect) {
@@ -113,10 +122,11 @@ pub fn on_pane_layout(model: &mut Model, slot: (f32, f32), scale: f32, tx: &mut 
     if scale.is_finite() && scale > 0.0 {
         model.scale = scale;
     }
-    let Some(effect) = fit_layout(model, slot, scale) else {
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+    let Some(effect) = fit_layout(model, window, slot, scale) else {
         return;
     };
-    let Some(host) = model.terminal.primary() else {
+    let Some(host) = model.terminal.primary_mut(window as u64) else {
         return;
     };
     // `fit_layout` already resized the surface. `perform_resize` still owns
@@ -129,16 +139,22 @@ pub fn on_pane_layout(model: &mut Model, slot: (f32, f32), scale: f32, tx: &mut 
 /// Floors the pane and resizes the surface when the cell count changed.
 /// The layout callback reports the rect on the following frame, so the
 /// paint path calls this with the rect it is about to draw.
-pub fn fit_layout(model: &mut Model, slot: (f32, f32), scale: f32) -> Option<ResizeEffect> {
+pub fn fit_layout(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    slot: (f32, f32),
+    scale: f32,
+) -> Option<ResizeEffect> {
     if scale.is_finite() && scale > 0.0 {
         model.scale = scale;
     }
     let cell_points = model.cell_points;
+    let window = window as u64;
     let remote = model
         .terminal
-        .primary()
+        .primary(window)
         .is_some_and(|host| crate::mux::owns(model, host.surface.id()));
-    let host = model.terminal.primary_mut()?;
+    let host = model.terminal.primary_mut(window)?;
     if !remote {
         return Some(rune_term_core::resize::fit_layout_host(
             host,
@@ -209,16 +225,16 @@ impl Compositor<Model> for GridCompositor {
         self.ensure(f.device, f.format, f.device_key());
         let srgb_blend = f.srgb_blend();
         let color = chrome::slot_premul(f.rt.state.palette.bg, srgb_blend);
-        let blinking = f.rt.state.terminal.primary().is_some_and(|host| host.blink);
+        let blinking = f.rt.state.terminal.primary(0).is_some_and(|host| host.blink);
         let cursor_on = f.rt.state.terminal.blink_phase_on() || !blinking;
-        let visible = crate::chrome_view::visible(&f.rt.state);
+        let visible = crate::chrome_view::visible(&f.rt.state, 0); // the primary window; see above
         let rects = pane_rects(&f.rt.instances);
         // A split's leaves fit themselves on layout. The lone pane is fitted to
         // the rect it is about to draw, which layout reports a frame late.
         if let [(chrome::PANE_MARK, _)] = visible.as_slice() {
             if let Some((rect, scale)) = rects.get(&chrome::PANE_MARK) {
                 if scale.is_finite() && *scale > 0.0 {
-                    fit_layout(&mut f.rt.state, (rect[2] / scale, rect[3] / scale), *scale);
+                    fit_layout(&mut f.rt.state, 0, (rect[2] / scale, rect[3] / scale), *scale);
                 }
             }
         }
@@ -246,6 +262,7 @@ impl Compositor<Model> for GridCompositor {
             .collect();
         grid_pass::sync(
             &mut f.rt.state,
+            0,
             &mut grids,
             self.images.as_mut().expect("images"),
             f.device,
@@ -259,7 +276,7 @@ impl Compositor<Model> for GridCompositor {
             &f.rt.instances,
             f.size,
         );
-        let shown = f.rt.state.terminal.shown_id();
+        let shown = f.rt.state.terminal.shown_id(0);
         let mut shown_mark = None;
         let mut pane_origin = [0.0, 0.0];
         for (mark, pane) in &mut self.panes {

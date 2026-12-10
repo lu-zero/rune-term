@@ -58,6 +58,17 @@ has no TabStrip group support.
 
 - [`tab-strip-groups.md`](./tab-strip-groups.md): rune-kit's `TabStrip` has no
   tab groups, so rune-term keeps its own strip for tmux sessions.
+- A compositor for shared windows. At the pin, `App::compositor` is taken by
+  the primary window's host only; a window opened with
+  `Tx::open_shared_window` / `App::shared_window` runs with `comp: None`, so
+  its `El::effect` slots are never painted and a terminal pane would be
+  blank. rune-term wants either a `SharedWindowSpec::compositor` (one per
+  shared window, sharing the app's `wgpu::Device`) or an effect relay from a
+  shared window to the primary's compositor, plus the frame's window key on
+  `compose::Frame` (today only `Cx`/`Tx` expose `window_key`; `Runtime::core`
+  is crate-private) so the compositor can draw the window it is rendering.
+  Until then rune-term keeps one OS window; the model side (per-window shown
+  surface, view state, event routing) is already in place.
 
 ## On the pin
 

@@ -10,9 +10,9 @@ use rune_term_core::input as core_input;
 use rune_term_core::terminal_input as core_terminal;
 
 use crate::model::Model;
-use crate::surfaces::{HostSurface, SHOWN_PANE};
 #[cfg(all(test, not(feature = "pty")))]
 use crate::surfaces::Pointer;
+use crate::surfaces::{HostSurface, SHOWN_PANE};
 
 #[cfg(all(test, not(feature = "pty")))]
 pub fn on_physical(model: &mut Model, event: &PhysicalInput, tx: &mut Tx) -> bool {
@@ -119,7 +119,10 @@ fn apply_link_action(model: &mut Model, action: core_terminal::LinkAction, tx: &
             tx.wake_after(Duration::ZERO);
         }
         core_terminal::LinkAction::Confirm(uri) => {
-            model.pending_link_open = Some(uri);
+            let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+            if let Some(w) = model.window_mut(window) {
+                w.pending_link_open = Some(uri);
+            }
             tx.wake_after(Duration::ZERO);
         }
         core_terminal::LinkAction::None => {
@@ -158,7 +161,7 @@ pub fn on_secondary_mark(
     scale: f32,
     tx: &mut Tx,
 ) {
-    crate::chrome_view::focus_mark(model, mark, tx);
+    crate::chrome_view::focus_mark(model, 0, mark, tx);
     let report = model.config.settings.report_right_click;
     let Some(host) = host_mut(model, mark) else {
         return;
@@ -172,9 +175,12 @@ pub fn on_secondary_mark(
     let link = core_input::cell_under(host, point.x, point.y, scale)
         .and_then(|(col, row)| hyperlink::resolve(host, usize::from(row), usize::from(col)));
     let has_selection = host.surface.selection_text().is_some_and(|t| !t.is_empty());
-    model.menu_link = link;
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+    if let Some(w) = model.window_mut(window) {
+        w.menu_link = link;
+    }
     let mut menu = rune::PopupMenu::new();
-    if model.menu_link.is_some() {
+    if model.window(window).is_some_and(|w| w.menu_link.is_some()) {
         menu = menu
             .item(rune::PopupItem::new("open-link", "Open Link"))
             .item(rune::PopupItem::new("copy-link", "Copy Link"))
@@ -195,7 +201,7 @@ pub fn on_secondary_mark(
             rune::PopupItem::new("split-down", "Split Down")
                 .key_equivalent(shortcut("cmd+shift+d")),
         );
-    if crate::tabs::has_panes(model) || crate::mux::kills(model, model.active) {
+    if crate::tabs::has_panes(model, 0) || crate::mux::kills(model, model.active(0)) {
         menu = menu.item(
             rune::PopupItem::new("close-pane", "Close Pane").key_equivalent(shortcut("cmd+w")),
         );
@@ -234,14 +240,15 @@ fn shortcut(text: &str) -> rune::Shortcut {
 }
 
 fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
     match id {
         "copy-link" => {
-            if let Some(link) = model.menu_link.take() {
+            if let Some(link) = model.window_mut(window).and_then(|w| w.menu_link.take()) {
                 tx.copy(link.uri);
             }
         }
         "open-link" => {
-            if let Some(link) = model.menu_link.take() {
+            if let Some(link) = model.window_mut(window).and_then(|w| w.menu_link.take()) {
                 apply_link_action(model, link_action(&link.uri), tx);
             }
         }
@@ -257,33 +264,32 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         "paste" => tx.request_paste(),
         "edit-profile" => {
             let name = model
-                .tabs
-                .get(model.active)
+                .active_tab(window)
                 .map(|tab| tab.profile.clone())
                 .unwrap_or_else(|| model.config.default_profile_name().to_owned());
             crate::settings_ui::open_profile(model, &name);
             tx.live_only();
         }
-        "search" => crate::search::toggle(model),
+        "search" => crate::search::toggle(model, window),
         "new-tab" => {
             if !crate::mux::open_window(model) {
-                crate::tabs::open(model);
+                crate::tabs::open(model, window);
             }
-            crate::tabs::reveal(model, tx);
+            crate::tabs::reveal(model, window, tx);
         }
-        "split-right" => crate::tabs::split(model, crate::split::Axis::Horizontal, tx),
-        "split-down" => crate::tabs::split(model, crate::split::Axis::Vertical, tx),
-        "close-pane" => crate::tabs::close_pane(model, tx),
+        "split-right" => crate::tabs::split(model, 0, crate::split::Axis::Horizontal, tx),
+        "split-down" => crate::tabs::split(model, 0, crate::split::Axis::Vertical, tx),
+        "close-pane" => crate::tabs::close_pane(model, 0, tx),
         _ if crate::mux::menu_action(model, id) => {}
         _ if id.starts_with("show-window:") => {
             if crate::mux::show(model, &id["show-window:".len()..]) {
-                crate::tabs::reveal(model, tx);
+                crate::tabs::reveal(model, 0, tx);
             }
         }
         _ if id.starts_with("new-tab-profile:") => {
             let name = &id["new-tab-profile:".len()..];
-            crate::tabs::open_with_profile(model, name);
-            crate::tabs::reveal(model, tx);
+            crate::tabs::open_with_profile(model, 0, name);
+            crate::tabs::reveal(model, 0, tx);
         }
         _ => {}
     }
@@ -293,8 +299,9 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
 /// `Tx::physical_key` and `Tx::key_base`. Once the pane is focused,
 /// `on_physical` is the only path, so this does not write the key twice.
 pub fn on_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
     if crate::search::is_chord(&event.key, event.mods) {
-        crate::search::open(model);
+        crate::search::open(model, window);
         return true;
     }
     if tx.focused().is_some() {
@@ -311,7 +318,7 @@ pub fn on_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
         .unwrap_or_else(|| core_input::logical_code(&event.key));
     let mark = model
         .terminal
-        .primary()
+        .focus_primary()
         .map(|host| host.mark)
         .unwrap_or(crate::chrome::PANE_MARK);
     deliver(
@@ -333,10 +340,11 @@ pub fn on_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The host a pane event belongs to. Mark 0 is the shell the window shows.
 fn host_mut(model: &mut Model, mark: u32) -> Option<&mut HostSurface> {
-    if model.terminal.host_for_pane_mut(mark, SHOWN_PANE).is_some() {
-        model.terminal.host_for_pane_mut(mark, SHOWN_PANE)
+    let window = model.terminal.focus_window();
+    if model.terminal.host_for_pane_mut(window, mark, SHOWN_PANE).is_some() {
+        model.terminal.host_for_pane_mut(window, mark, SHOWN_PANE)
     } else {
-        model.terminal.primary_mut()
+        model.terminal.focus_primary_mut()
     }
 }
 
@@ -368,10 +376,11 @@ fn deliver(
     // First input on the pane answers a bell that rang while we were
     // already on its tab.
     let rang = host_mut(model, mark).is_some_and(|host| std::mem::replace(&mut host.bell, false));
+    let window = model.terminal.focus_window();
     let Some(surface) = model
         .terminal
-        .host_for_pane(mark, SHOWN_PANE)
-        .or_else(|| model.terminal.primary())
+        .host_for_pane(window, mark, SHOWN_PANE)
+        .or_else(|| model.terminal.focus_primary())
         .map(|host| host.surface.id())
     else {
         return false;
@@ -429,7 +438,8 @@ fn handle_app_chord(
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyF {
-        crate::search::open(model);
+        let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+        crate::search::open(model, window);
         return true;
     }
     if code == term_input::PhysicalKeyCode::Comma {
@@ -442,14 +452,14 @@ fn handle_app_chord(
     }
     if code == term_input::PhysicalKeyCode::KeyT {
         if !crate::mux::open_window(model) {
-            crate::tabs::open(model);
+            crate::tabs::open(model, 0);
         }
-        crate::tabs::reveal(model, tx);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyW {
-        crate::tabs::close_pane(model, tx);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::close_pane(model, 0, tx);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyD {
@@ -458,18 +468,18 @@ fn handle_app_chord(
         } else {
             crate::split::Axis::Horizontal
         };
-        crate::tabs::split(model, axis, tx);
+        crate::tabs::split(model, 0, axis, tx);
         return true;
     }
     if let Some(digit) = core_input::tab_digit(code) {
-        crate::tabs::select_digit(model, digit);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::select_digit(model, 0, digit);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::Tab {
         let delta = if mods.shift { -1 } else { 1 };
-        crate::tabs::cycle(model, delta);
-        crate::tabs::reveal(model, tx);
+        crate::tabs::cycle(model, 0, delta);
+        crate::tabs::reveal(model, 0, tx);
         return true;
     }
     false
@@ -511,7 +521,7 @@ mod tests {
     #[test]
     fn first_input_on_the_focused_pane_clears_its_bell() {
         let mut model = host();
-        let surface = model.terminal.primary().unwrap().surface.id();
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
         model.terminal.get_mut(surface).unwrap().bell = true;
         assert!(press(
             &mut model,
@@ -609,7 +619,7 @@ mod tests {
     }
 
     fn leaf_surface(model: &Model, index: usize) -> term_vt::SurfaceId {
-        let crate::chrome::Node::Leaf(leaf) = &model.tabs[index].root else {
+        let crate::chrome::Node::Leaf(leaf) = &model.window(0).unwrap().tabs[index].root else {
             panic!("tab {index} is not one shell");
         };
         leaf.surface
@@ -618,7 +628,7 @@ mod tests {
     #[test]
     fn command_t_opens_a_tab() {
         let mut model = host();
-        let first = model.terminal.primary().unwrap().surface.id();
+        let first = model.terminal.focus_primary().unwrap().surface.id();
         assert!(press(
             &mut model,
             Code::KeyT,
@@ -627,10 +637,10 @@ mod tests {
             rune::Mods::default()
         ));
         assert!(model.shared.take_output().is_empty());
-        assert_eq!(model.tabs.len(), 2);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
         assert_eq!(model.terminal.len(), 2);
-        assert_eq!(model.active, 1);
-        let second = model.terminal.primary().unwrap().surface.id();
+        assert_eq!(model.active(0), 1);
+        let second = model.terminal.focus_primary().unwrap().surface.id();
         assert_ne!(first, second);
         assert_eq!(leaf_surface(&model, 1), second);
         assert!(press(
@@ -655,18 +665,18 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.tabs.len(), 2);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+            assert_eq!(model.active(0), 1);
         } else {
             assert!(!took);
-            assert_eq!(model.tabs.len(), 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         }
     }
 
     #[test]
     fn command_1_selects_the_first_tab_on_macos() {
         let mut model = host();
-        let first = model.terminal.primary().unwrap().surface.id();
+        let first = model.terminal.focus_primary().unwrap().surface.id();
         assert!(press(
             &mut model,
             Code::KeyT,
@@ -683,8 +693,8 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.active, 0);
-            assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
+            assert_eq!(model.active(0), 0);
+            assert_eq!(model.terminal.focus_primary().unwrap().surface.id(), first);
             assert!(press(
                 &mut model,
                 Code::Digit9,
@@ -692,18 +702,18 @@ mod tests {
                 None,
                 rune::Mods::default()
             ));
-            assert_eq!(model.active, 0);
+            assert_eq!(model.active(0), 0);
             assert!(model.shared.take_output().is_empty());
         } else {
             assert!(!took);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.active(0), 1);
         }
     }
 
     #[test]
     fn ctrl_tab_cycles_tabs() {
         let mut model = host();
-        let first = model.terminal.primary().unwrap().surface.id();
+        let first = model.terminal.focus_primary().unwrap().surface.id();
         assert!(press(
             &mut model,
             Code::KeyT,
@@ -711,7 +721,7 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        let second = model.terminal.primary().unwrap().surface.id();
+        let second = model.terminal.focus_primary().unwrap().surface.id();
         let ctrl = rune::Mods {
             ctrl: true,
             ..rune::Mods::default()
@@ -723,8 +733,8 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.active, 0);
-        assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
+        assert_eq!(model.active(0), 0);
+        assert_eq!(model.terminal.focus_primary().unwrap().surface.id(), first);
         let back = rune::Mods {
             ctrl: true,
             shift: true,
@@ -737,15 +747,19 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.active, 1);
-        assert_eq!(model.terminal.primary().unwrap().surface.id(), second);
+        assert_eq!(model.active(0), 1);
+        assert_eq!(model.terminal.focus_primary().unwrap().surface.id(), second);
         assert!(model.shared.take_output().is_empty());
+    }
+
+    fn tabs_len(model: &Model) -> usize {
+        model.window(0).unwrap().tabs.len()
     }
 
     #[test]
     fn command_w_closes_the_selected_tab() {
         let mut model = host();
-        let first = model.terminal.primary().unwrap().surface.id();
+        let first = model.terminal.focus_primary().unwrap().surface.id();
         assert!(press(
             &mut model,
             Code::KeyT,
@@ -761,10 +775,10 @@ mod tests {
             rune::Mods::default()
         ));
         assert!(model.shared.take_output().is_empty());
-        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(tabs_len(&model), 1);
         assert_eq!(model.terminal.len(), 1);
-        assert_eq!(model.active, 0);
-        assert_eq!(model.terminal.primary().unwrap().surface.id(), first);
+        assert_eq!(model.active(0), 0);
+        assert_eq!(model.terminal.focus_primary().unwrap().surface.id(), first);
     }
 
     #[test]
@@ -779,8 +793,9 @@ mod tests {
             ..rune::Mods::default()
         };
         let shift_cmd = rune::Mods { shift: true, ..cmd };
-        let first = model.terminal.primary().unwrap().surface.id();
-        let panes = |model: &Model| crate::tabs::surfaces_of(&model.tabs[0].root);
+        let first = model.terminal.focus_primary().unwrap().surface.id();
+        let panes =
+            |model: &Model| crate::tabs::surfaces_of(&model.window(0).unwrap().tabs[0].root);
         assert!(press(
             &mut model,
             Code::KeyD,
@@ -788,16 +803,14 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        let crate::chrome::Node::Split { axis, .. } = &model.tabs[0].root else {
+        let root = model.window(0).unwrap().tabs[0].root.clone();
+        let crate::chrome::Node::Split { axis, .. } = root else {
             panic!("no split");
         };
-        assert_eq!(*axis, crate::split::Axis::Horizontal);
+        assert_eq!(axis, crate::split::Axis::Horizontal);
         let right = panes(&model)[1];
-        assert_eq!(
-            crate::tabs::surface_of(&model.tabs[0]),
-            Some(right),
-            "the new pane has focus"
-        );
+        let shown = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]);
+        assert_eq!(shown, Some(right), "the new pane has focus");
         assert!(press(
             &mut model,
             Code::KeyD,
@@ -822,7 +835,11 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert_eq!(model.tabs.len(), 1, "the tab stays while it has a pane");
+        assert_eq!(
+            model.window(0).unwrap().tabs.len(),
+            1,
+            "the tab stays while it has a pane"
+        );
         assert_eq!(panes(&model), [first]);
         assert_eq!(model.terminal.len(), 1);
         assert!(press(
@@ -832,7 +849,7 @@ mod tests {
             None,
             rune::Mods::default()
         ));
-        assert!(model.tabs.is_empty());
+        assert!(model.window(0).unwrap().tabs.is_empty());
     }
 
     #[test]
@@ -854,7 +871,7 @@ mod tests {
             };
             assert!(on_physical(model, &event, tx));
         });
-        assert!(rt.state.tabs.is_empty());
+        assert!(rt.state.window(0).unwrap().tabs.is_empty());
         assert_eq!(rt.state.terminal.len(), 0);
         assert_eq!(rt.shell_request, Some(Shell::Close));
     }
@@ -863,7 +880,7 @@ mod tests {
     fn shift_page_up_scrolls_and_writes_nothing() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.rows = 24;
             let mut bytes = Vec::new();
             for _ in 0..40 {
@@ -883,7 +900,7 @@ mod tests {
             rune::Mods::default()
         ));
         assert!(model.shared.take_output().is_empty());
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         host.render.update();
         assert!(host.render.display_offset() > 0);
     }
@@ -938,23 +955,23 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         if cfg!(target_os = "macos") {
             assert!(took);
-            assert_eq!(model.tabs.len(), 2);
-            assert_eq!(model.active, 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+            assert_eq!(model.active(0), 1);
         } else {
             assert!(!took);
-            assert_eq!(model.tabs.len(), 1);
+            assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         }
     }
 
     fn sized(model: &mut Model) {
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         host.cell_px = (10, 20);
         host.cols = 80;
         host.rows = 24;
     }
 
     fn history(model: &mut Model) {
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         let mut bytes = Vec::new();
         for _ in 0..40 {
             bytes.extend_from_slice(b"line\r\n");
@@ -973,7 +990,7 @@ mod tests {
     }
 
     fn offset(model: &mut Model) -> usize {
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         host.render.update();
         host.render.display_offset()
     }
@@ -985,12 +1002,12 @@ mod tests {
         history(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"\x1b[?1049h\x1b[?1007h");
         assert!(wheel(&mut model, 0.0, 20.0, rune::Mods::default()));
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         assert_eq!(
             host.scrollbar.active_until, 0.0,
             "the bar was not asked to show"
@@ -1008,7 +1025,7 @@ mod tests {
         sized(&mut model);
         history(&mut model);
         assert!(wheel(&mut model, 0.0, 2.0, rune::Mods::default()));
-        let remainder = model.terminal.primary().unwrap().wheel_remainder;
+        let remainder = model.terminal.focus_primary().unwrap().wheel_remainder;
         assert!((remainder - 0.1).abs() < 1e-5, "{remainder}");
         assert_eq!(offset(&mut model), 0);
         assert!(model.shared.take_output().is_empty());
@@ -1022,7 +1039,7 @@ mod tests {
         for _ in 0..5 {
             assert!(wheel(&mut model, 0.0, 6.0, rune::Mods::default()));
         }
-        let remainder = model.terminal.primary().unwrap().wheel_remainder;
+        let remainder = model.terminal.focus_primary().unwrap().wheel_remainder;
         assert!((remainder - 0.5).abs() < 1e-4, "{remainder}");
         assert_eq!(offset(&mut model), 1);
     }
@@ -1049,7 +1066,7 @@ mod tests {
         let moved = offset(&mut model);
         if cfg!(target_os = "macos") {
             assert_eq!(moved, 0);
-            assert_eq!(model.terminal.primary().unwrap().wheel_remainder, 0.0);
+            assert_eq!(model.terminal.focus_primary().unwrap().wheel_remainder, 0.0);
         } else {
             assert_eq!(moved, 2);
         }
@@ -1065,23 +1082,20 @@ mod tests {
             &PhysicalInput::FocusLost,
             &mut Tx::default()
         ));
-        assert_eq!(model.terminal.primary().unwrap().wheel_remainder, 0.0);
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.focus_primary().unwrap().wheel_remainder, 0.0);
+        assert_eq!(model.terminal.focus_primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
     fn hit_testing_uses_the_drawn_pitch() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.cell_px = (15, 15);
             host.cols = 78;
             host.rows = 78;
         }
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         let scale = 2.0;
         for i in 0..78 {
             let center = (i as f32 + 0.5) * 7.5;
@@ -1108,7 +1122,7 @@ mod tests {
     ) -> core_terminal::LinkAction {
         let mark = model
             .terminal
-            .primary()
+            .focus_primary()
             .map(|host| host.mark)
             .unwrap_or(crate::chrome::PANE_MARK);
         let Some(host) = model.terminal.by_mark_mut(mark) else {
@@ -1126,7 +1140,7 @@ mod tests {
             true,
         );
         if let core_terminal::LinkAction::Confirm(uri) = &action {
-            model.pending_link_open = Some(uri.clone());
+            model.window_mut(0).unwrap().pending_link_open = Some(uri.clone());
         }
         action
     }
@@ -1135,7 +1149,7 @@ mod tests {
         sized(model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1158,17 +1172,14 @@ mod tests {
         select_hello(&mut model);
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
             .unwrap_or_default();
         assert!(text.contains("HELLO"), "{text:?}");
         assert!(!text.contains("WORLD"), "{text:?}");
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.focus_primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
@@ -1177,7 +1188,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1199,7 +1210,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1214,7 +1225,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1236,7 +1247,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1250,7 +1261,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"ABCDEF");
@@ -1272,7 +1283,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1286,7 +1297,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1308,7 +1319,7 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1322,7 +1333,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1344,7 +1355,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1358,7 +1369,7 @@ mod tests {
         let mut model = host();
         sized(&mut model);
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(
                 b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07\x1b[?1000h\x1b[?1006h",
             );
@@ -1379,7 +1390,7 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1391,7 +1402,7 @@ mod tests {
         let mut model = host();
         sized(&mut model);
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface
                 .inject_output(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07");
             host.render.update();
@@ -1401,20 +1412,20 @@ mod tests {
         point.x = 1.0;
         point.y = 1.0;
         on_pointer_move_mark(&mut model, mark, point, 1.0, &mut Tx::default());
-        let probe = model.terminal.primary().and_then(|h| h.hover_probe.clone());
+        let probe = model.terminal.focus_primary().and_then(|h| h.hover_probe.clone());
         assert!(probe.is_some());
         let mut point = PointerEvent::default();
         point.x = 2.0;
         point.y = 2.0;
         on_pointer_move_mark(&mut model, mark, point, 1.0, &mut Tx::default());
         assert_eq!(
-            model.terminal.primary().and_then(|h| h.hover_probe.clone()),
+            model.terminal.focus_primary().and_then(|h| h.hover_probe.clone()),
             probe
         );
     }
 
     fn with_link(model: &mut Model, uri: &str) {
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         host.surface
             .inject_output(format!("\x1b]8;;{uri}\x07link\x1b]8;;\x07").as_bytes());
         host.render.update();
@@ -1436,7 +1447,7 @@ mod tests {
             &mut Tx::default(),
         );
         assert_eq!(
-            model.menu_link.as_ref().map(|link| link.uri.as_str()),
+            model.window(0).unwrap().menu_link.as_ref().map(|link| link.uri.as_str()),
             Some("https://example.com")
         );
     }
@@ -1511,8 +1522,8 @@ mod tests {
             "open-link",
             &mut Tx::default(),
         );
-        assert_eq!(model.pending_link_open.as_deref(), Some("file:///tmp/x"));
-        assert!(model.menu_link.is_none());
+        assert_eq!(model.window(0).unwrap().pending_link_open.as_deref(), Some("file:///tmp/x"));
+        assert!(model.window(0).unwrap().menu_link.is_none());
     }
 
     #[test]
@@ -1580,7 +1591,7 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1611,7 +1622,7 @@ mod tests {
         let shown = rt
             .state
             .terminal
-            .primary()
+            .focus_primary()
             .expect("shown shell")
             .surface
             .id();
@@ -1664,7 +1675,7 @@ mod tests {
             consumed_mods: rune::Mods::default(),
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1);
+        assert_eq!(rt.state.active(0), 1);
         let panes: Vec<_> = rt
             .elements()
             .into_iter()
@@ -1690,7 +1701,7 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1);
+        assert_eq!(rt.state.active(0), 1);
         let pane = rt
             .elements()
             .into_iter()
@@ -1733,7 +1744,7 @@ mod tests {
         let mut model = host();
         select_hello(&mut model);
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.wheel_remainder = 0.3;
             host.pointer = Pointer::Held {
                 button: 0,
@@ -1755,7 +1766,7 @@ mod tests {
             &PhysicalInput::FocusLost,
             &mut Tx::default()
         ));
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         assert_eq!(host.wheel_remainder, 0.0);
         assert_eq!(host.pointer, Pointer::Idle);
         assert!(host.hover_link.is_none());
@@ -1767,7 +1778,7 @@ mod tests {
         let mut model = host();
         sized(&mut model);
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface
                 .inject_output(b"\x1b]8;;file:///tmp/x\x07link\x1b]8;;\x07");
             host.render.update();
@@ -1778,11 +1789,11 @@ mod tests {
             term_vt::Modifiers::CTRL
         };
         gesture_at(&mut model, Phase::Down, 1.0, 1.0, 1, mods);
-        assert_eq!(model.pending_link_open.as_deref(), Some("file:///tmp/x"));
+        assert_eq!(model.window(0).unwrap().pending_link_open.as_deref(), Some("file:///tmp/x"));
         assert!(model.shared.take_output().is_empty());
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
@@ -1795,7 +1806,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO\x1b[?1000h\x1b[?1006h");
@@ -1820,14 +1831,14 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD\x1b[?1000h\x1b[?1006h");
         let mods = term_vt::Modifiers::empty();
         gesture_at(&mut model, Phase::Down, 1.0, 1.0, 1, mods);
         assert_eq!(
-            model.terminal.primary().unwrap().pointer,
+            model.terminal.focus_primary().unwrap().pointer,
             Pointer::Held {
                 button: 0,
                 selecting: false
@@ -1843,15 +1854,12 @@ mod tests {
         );
         assert!(model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()
             .is_none());
-        assert_eq!(
-            model.terminal.primary().unwrap().pointer,
-            Pointer::Idle
-        );
+        assert_eq!(model.terminal.focus_primary().unwrap().pointer, Pointer::Idle);
     }
 
     #[test]
@@ -1860,7 +1868,7 @@ mod tests {
         sized(&mut model);
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(b"HELLO WORLD");
@@ -1898,7 +1906,7 @@ mod tests {
         );
         let text = model
             .terminal
-            .primary()
+            .focus_primary()
             .unwrap()
             .surface
             .selection_text()

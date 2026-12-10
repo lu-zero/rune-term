@@ -10,6 +10,7 @@ use crate::search;
 
 pub fn sync(
     model: &mut Model,
+    window: crate::model::WindowId,
     panes: &mut [PaneGrid<'_>],
     images: &mut Images,
     device: &wgpu::Device,
@@ -19,12 +20,13 @@ pub fn sync(
     for pane in panes.iter_mut() {
         pane.grid.set_hint_fallback(hint_fallback);
     }
-    let shown = search::shown(model);
+    let shown = search::shown(model, window);
     let hover_active_mods = crate::hyperlink::open_mods(rune_term_core::input::host_modifiers(
         model.terminal.held_mods(),
     ));
     let palette = model.palette.clone();
     let report = model.terminal.sync_render(
+        window as u64,
         panes,
         images,
         device,

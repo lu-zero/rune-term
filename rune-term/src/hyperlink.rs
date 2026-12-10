@@ -38,12 +38,12 @@ mod tests {
     fn osc8_link_resolves_from_render_state() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface
                 .inject_output(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07");
             host.render.update();
         }
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         let link = resolve(host, 0, 1).expect("osc8 link");
         assert_eq!(link.uri, "https://example.com");
         assert_eq!(link.spans[0].start, 0);
@@ -54,13 +54,13 @@ mod tests {
     fn hover_tint_underlines_the_run() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(b"plain text");
             host.render.update();
         }
         let palette = model.palette;
         let accent = palette.accent;
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         let hover = HoverLink {
             line: 0,
             uri: "https://example.com".to_string(),
@@ -85,11 +85,11 @@ mod tests {
     fn implicit_url_resolves_when_no_osc8_link() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(b"go https://example.com ok");
             host.render.update();
         }
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         let link = resolve(host, 0, 5).expect("implicit url");
         assert!(link.uri.starts_with("https://example.com"), "{}", link.uri);
     }
@@ -98,11 +98,11 @@ mod tests {
     fn echo_output_url_is_detected() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(b"https://example.com\r\n");
             host.render.update();
         }
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         let link = resolve(host, 0, 0).expect("url from echo output");
         assert!(link.uri.starts_with("https://example.com"), "{}", link.uri);
         assert_eq!(link.spans[0].start, 0);
@@ -114,11 +114,11 @@ mod tests {
         let mut model = host();
         let url = format!("https://example.com/{}", "a".repeat(100));
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.surface.inject_output(url.as_bytes());
             host.render.update();
         }
-        let host = model.terminal.primary().unwrap();
+        let host = model.terminal.focus_primary().unwrap();
         let link = resolve(host, 1, 0).expect("wrapped url from the continuation row");
         assert_eq!(link.uri, url);
         assert_eq!(link.spans.len(), 2);
@@ -132,7 +132,7 @@ mod tests {
     fn a_wrapped_osc8_link_underlines_both_rows() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             let mut seq = String::from("\x1b]8;;https://example.com/long/path\x07");
             seq.push_str(&"x".repeat(100));
             seq.push_str("\x1b]8;;\x07");
@@ -140,7 +140,7 @@ mod tests {
             host.render.update();
         }
         let hover = {
-            let host = model.terminal.primary().unwrap();
+            let host = model.terminal.focus_primary().unwrap();
             resolve(host, 1, 0).expect("wrapped osc8 link")
         };
         assert_eq!(hover.uri, "https://example.com/long/path");
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(hover.spans[0].line, 0);
         assert_eq!(hover.spans[1].line, 1);
         let accent = model.palette.accent;
-        let host = model.terminal.primary_mut().unwrap();
+        let host = model.terminal.focus_primary_mut().unwrap();
         let source = SurfaceGrid {
             render: &mut host.render,
             palette: model.palette,

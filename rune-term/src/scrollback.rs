@@ -34,11 +34,12 @@ fn pane_of(mark: u32) -> u32 {
 }
 
 fn host_ref(model: &Model, pane: u32) -> Option<&HostSurface> {
-    model.terminal.host_for_pane(pane, SHOWN_PANE)
+    model.terminal.host_for_pane(model.terminal.focus_window(), pane, SHOWN_PANE)
 }
 
 fn host_mut(model: &mut Model, pane: u32) -> Option<&mut HostSurface> {
-    model.terminal.host_for_pane_mut(pane, SHOWN_PANE)
+    let window = model.terminal.focus_window();
+    model.terminal.host_for_pane_mut(window, pane, SHOWN_PANE)
 }
 
 /// Wheel and programmatic scroll keep the bar visible briefly.
@@ -299,7 +300,7 @@ mod viewport {
         bytes.extend_from_slice(b"BOTLINE\r\n");
         model
             .terminal
-            .primary_mut()
+            .focus_primary_mut()
             .unwrap()
             .surface
             .inject_output(&bytes);
@@ -310,7 +311,7 @@ mod viewport {
     fn dragging_to_the_top_shows_history_and_hides_the_cursor() {
         let mut model = host();
         {
-            let host = model.terminal.primary_mut().unwrap();
+            let host = model.terminal.focus_primary_mut().unwrap();
             host.render.update();
             assert!(host.render.cursor_visible());
             assert!(

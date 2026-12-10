@@ -11,7 +11,7 @@ pub mod transport;
 use std::path::PathBuf;
 
 /// Protocol/API version for the control surface.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Default socket name within the runtime/config directory.
 pub const SOCKET_NAME: &str = "control.sock";
@@ -39,7 +39,10 @@ pub enum Request {
         name: String,
     },
     /// List windows/tabs/panes from a running instance (IPC).
-    ListTabs,
+    ListTabs {
+        /// Show only this window, by id; every window when `None`.
+        window: Option<usize>,
+    },
     /// Basic runtime/app info from a running instance (IPC).
     Info,
     /// Subscribe to read-only events (IPC).
@@ -54,7 +57,10 @@ pub enum Request {
         on: bool,
     },
     /// Ask the running instance to quit, running its exit hooks.
-    Quit,
+    Quit {
+        /// Quit this window only, by id; the whole instance when `None`.
+        window: Option<usize>,
+    },
 }
 
 /// Answer to a [`Request`], or why it failed.
@@ -189,6 +195,9 @@ pub struct AppInfo {
 pub struct WindowInfo {
     /// Window id.
     pub id: String,
+    /// Whether it is the window the user is looking at, out of the app's
+    /// several.
+    pub active: bool,
     /// Whether the window has focus.
     pub focused: bool,
     /// Tabs in the window.
