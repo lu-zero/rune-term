@@ -1396,6 +1396,17 @@ fn local_host() -> String {
         .to_owned()
 }
 
+/// `~/…` for a path under the home directory, so the caption stays short.
+fn shorten_home(path: &str) -> String {
+    let Ok(home) = etcetera::home_dir() else {
+        return path.to_owned();
+    };
+    let home = home.to_string_lossy();
+    path.strip_prefix(home.as_ref())
+        .map(|rest| format!("~{rest}"))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// The plain text above an ungrouped tab: where its shell lives.
 fn thin_caption(model: &Model, tab: &Tab) -> String {
     let profile = model.config.profile(&tab.profile);
@@ -1407,10 +1418,10 @@ fn thin_caption(model: &Model, tab: &Tab) -> String {
         .filter(|host| !host.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(local_host);
-    let cwd = crate::tabs::cwd(model, tab);
+    let cwd = crate::tabs::cwd(model, tab).map(|cwd| shorten_home(&cwd));
     match cwd {
-        Some(cwd) => format!("{host} @ {cwd}"),
-        None if remote.is_some() => format!("{host} @"),
+        Some(cwd) => format!("{host}: {cwd}"),
+        None if remote.is_some() => format!("{host}:"),
         None => host,
     }
 }
@@ -1497,6 +1508,32 @@ mod tests {
         let mut model = crate::model::init();
         crate::delegate::setup(&mut model, std::sync::Arc::new(|| {}));
         model
+    }
+
+    #[test]
+    fn the_grouped_label_row_names_host_and_cwd() {
+        let mut model = host();
+        crate::tabs::open(&mut model);
+        let tab = model.tabs[model.active].clone();
+        assert_eq!(thin_caption(&model, &tab), local_host(), "no cwd yet");
+        let surface = crate::tabs::surface_of(&model.tabs[model.active]).unwrap();
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/work\x07");
+        let tab = model.tabs[model.active].clone();
+        let home = etcetera::home_dir().expect("home");
+        let expected_cwd = if home.to_string_lossy().as_ref() == "/Users/lu_zero" {
+            "~/work".to_owned()
+        } else {
+            "/Users/lu_zero/work".to_owned()
+        };
+        assert_eq!(
+            thin_caption(&model, &tab),
+            format!("{}: {expected_cwd}", local_host())
+        );
     }
 
     fn rect(rt: &Runtime<Model>, key: &str) -> [f32; 4] {

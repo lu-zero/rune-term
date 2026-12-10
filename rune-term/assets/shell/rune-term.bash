@@ -8,6 +8,8 @@
 # needs `P;k=s` to find where that line starts.
 __rune_term_mark_prompt() {
     local status=$? sep
+    # Tell the terminal where the shell is: OSC 7 at every prompt.
+    printf '\033]7;file://%s%s\007' "$HOSTNAME" "$PWD"
     # Sourced before starship, this ran ahead of the PS1 it sets: run last again.
     if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
         [[ ${PROMPT_COMMAND[-1]} == __rune_term_mark_prompt ]] || PROMPT_COMMAND+=(__rune_term_mark_prompt)

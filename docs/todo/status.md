@@ -42,10 +42,11 @@ The public-item documentation sweep is recorded in
       The strip shows a coloured dot per pane — inline for one, a vertical
       stack for two or three, and two columns for four — with the most
       recently used one larger and a `+N` marker past the fourth. The tab's
-      title and subtitle follow that pane's title and status. A local tab with
-      no program subtitle shows its shell's working directory instead (OSC 7,
-      else the foreground process's cwd, home shortened to `~`). Search,
-      hover, preedit, and images stay on the focused pane.
+      title and subtitle follow that pane's title and status. In the grouped
+      style the label row above an ungrouped tab is `{hostname}: {cwd}` (home
+      shortened to `~`); the shell integration emits OSC 7 at every prompt and
+      the foreground process's cwd is the fallback. Search, hover, preedit,
+      and images stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the
       user left, so each split keeps its proportion; a session's windows get
@@ -285,7 +286,13 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       per-frame report only covers the focused group, so each unrestored
       group gets a one-time `refresh-client -C` with its first tab's size
       (`report_restored`), or its panes stream no redraws until the tab is
-      opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
+      opened. `report` also resends `refresh-client -C` when the selected
+      window/pane changes: even a same-size refresh delivers SIGWINCH to the
+      panes, so a program that repaints on resize redraws when its tab is
+      opened, the strip scrolls the newly active tab into view, and the
+      shown window's panes are re-captured (`capture-pane`),
+      like a re-shown hidden window, so a restored pane that missed its early
+      output is filled when its tab is opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
       the pane turned kitty mode on (`EncodeContext::legacy_ctrl`, set in
       `open_pane`): a remote tmux without extended-keys does not pass
       `CSI u` through, so ctrl+c and ctrl+shift+enter never reached the
@@ -327,8 +334,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       action. The strip shows a subtitle, activity dot and detail tooltip from
       the tab's status. OSC 7501 reports already feed it (OpenCode and Vibe
       write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
-      dropping working/blocked status and a reset
-      clearing all of it. OSC 21337 still needs a rio-vt parser, and the
+      (OSC 133 `A`, which a program's exit brings back) clearing the status
+      and the program's title, so the tab resets when the program exits, and
+      a 7577 `clear` dropping them and silencing the final 7501 report the
+      program sends after exiting (until the next prompt or resume record),
+      or a reset. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
 - [x] **26. Desktop notifications.** `OSC 9; message` and

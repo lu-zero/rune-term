@@ -951,9 +951,6 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model.shared.resize_links(&mut model.terminal);
     crate::mux::report_restored(model);
     crate::mux::report(model);
-    if crate::tabs::sync_cwd(model) {
-        chrome = true;
-    }
     if crate::scrollback::refresh(model, now, tx) {
         chrome = true;
     }
@@ -1147,6 +1144,11 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     if report.id.is_some() {
                         return false; // nested records are not the tab's status
                     }
+                    // A program that exited (7577 clear) may still send a final
+                    // report after the clear; it is stale.
+                    if model.pane_exited.contains(&id) {
+                        return false;
+                    }
                     let status = if report.state == ProgramState::Clear {
                         None
                     } else {
@@ -1168,19 +1170,23 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                     let mru = crate::tabs::note_mru(model, id);
                     crate::tabs::set_status(model, id, status) || stored || mru
                 }
-                // A new prompt drops what was still running; done and error stay until reset.
+                // A new prompt means the program that reported is gone: the
+                // status goes with it, done and error included, and the title
+                // it set goes back to the fallback (the shell now running).
                 ProgramStatusEvent::PromptStart => {
-                    let keep = crate::tabs::tab_of_surface(model, id)
-                        .and_then(|index| model.tabs.get(index))
-                        .and_then(|tab| tab.status.as_ref())
-                        .is_some_and(|status| {
-                            matches!(status.indicator.as_str(), "done" | "error")
-                        });
-                    if keep {
-                        false
-                    } else {
-                        crate::tabs::set_status(model, id, None)
+                    model.pane_exited.remove(&id);
+                    let cleared = crate::tabs::set_status(model, id, None);
+                    let title_cleared = match model.terminal.get_mut(id) {
+                        Some(host) if !host.title.is_empty() => {
+                            host.title = String::new();
+                            true
+                        }
+                        _ => false,
+                    };
+                    if title_cleared {
+                        crate::tabs::set_title(model, id, String::new());
                     }
+                    cleared || title_cleared
                 }
                 ProgramStatusEvent::Reset => crate::tabs::set_status(model, id, None),
             };
@@ -1197,9 +1203,15 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             if record.clear || replaced {
                 // The program that owned the status record is gone: a
                 // user-initiated exit clears it, and a record from another
-                // pid means that program replaced it.
+                // pid means that program replaced it. A clear also silences
+                // the final 7501 report the program sends after exiting.
                 model.pane_resume.remove(&id);
                 model.pane_status.remove(&id);
+                if record.clear {
+                    model.pane_exited.insert(id);
+                } else {
+                    model.pane_exited.remove(&id);
+                }
                 crate::tabs::set_status(model, id, None);
                 #[cfg(feature = "pty")]
                 model.shared.note_tab_text(id, model);
@@ -1419,18 +1431,25 @@ mod tests {
             progress: None,
             id: None,
         };
-        let send = |model: &mut Model, event| {
-            model
-                .shared
-                .delegate()
-                .action(surface, Action::ProgramStatus(event));
+        let send = |model: &mut Model, event: Action| {
+            model.shared.delegate().action(surface, event);
             poll(model, 0.0, &mut Tx::default())
         };
+        let ps = |event| Action::ProgramStatus(event);
 
         assert!(send(
             &mut model,
-            ProgramStatusEvent::Report(report(ProgramState::Working)),
+            ps(ProgramStatusEvent::Report(report(ProgramState::Working))),
         ));
+        // A program sets its own title while it runs.
+        assert!(send(
+            &mut model,
+            Action::SetTitle {
+                title: "Claude Code".to_owned(),
+                subtitle: None,
+            },
+        ));
+        assert_eq!(model.tabs[0].title, "Claude Code");
         assert_eq!(
             model.tabs[0].mru,
             Some(surface),
@@ -1442,28 +1461,115 @@ mod tests {
         assert_eq!(status.color, Some(0xFF_95_00));
         assert_eq!(status.detail, "reading files");
 
-        assert!(send(&mut model, ProgramStatusEvent::PromptStart));
+        assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
         assert!(
             model.tabs[0].status.is_none(),
             "a prompt drops working status"
         );
+        assert!(
+            model.tabs[0].title.is_empty(),
+            "a prompt clears the program's title, so the caption falls back"
+        );
 
         assert!(send(
             &mut model,
-            ProgramStatusEvent::Report(report(ProgramState::Done)),
+            ps(ProgramStatusEvent::Report(report(ProgramState::Done))),
         ));
-        assert!(!send(&mut model, ProgramStatusEvent::PromptStart));
         assert_eq!(
             model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
-            Some("done"),
-            "done survives a new prompt"
+            Some("done")
+        );
+        // The program exiting brings the shell's prompt back, and that drops
+        // even a done status: the subtitle area resets on exit.
+        assert!(send(&mut model, ps(ProgramStatusEvent::PromptStart)));
+        assert!(
+            model.tabs[0].status.is_none(),
+            "a prompt drops done status too"
         );
 
-        assert!(send(&mut model, ProgramStatusEvent::Reset));
+        assert!(send(
+            &mut model,
+            ps(ProgramStatusEvent::Report(report(ProgramState::Working))),
+        ));
+        assert!(send(&mut model, ps(ProgramStatusEvent::Reset)));
         assert!(
             model.tabs[0].status.is_none(),
             "a reset clears every status"
         );
+    }
+
+    #[test]
+    fn a_clear_silences_the_final_report_of_the_exited_program() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+        let send = |model: &mut Model, event: Action| {
+            model.shared.delegate().action(surface, event);
+            poll(model, 0.0, &mut Tx::default())
+        };
+        let report = ProgramStatus {
+            state: ProgramState::Idle,
+            kind: None,
+            app: Some("vibe".to_owned()),
+            msg: None,
+            title: None,
+            progress: None,
+            id: None,
+        };
+        assert!(send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::Report(report.clone())),
+        ));
+        assert!(model.tabs[0].status.is_some());
+        // User exit: 7577 clear=1, then vibe's trailing idle report.
+        assert!(send(
+            &mut model,
+            Action::ProgramResume(term_vt::ProgramResume {
+                pid: Some(1),
+                time: None,
+                argv: vec![],
+                cwd: None,
+                mac: None,
+                clear: true,
+            }),
+        ));
+        assert!(model.tabs[0].status.is_none(), "the clear drops the status");
+        assert!(!send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::Report(report)),
+        ));
+        assert!(
+            model.tabs[0].status.is_none(),
+            "the exited program's final report is stale and ignored"
+        );
+        // A new prompt re-enables reporting for whatever runs next.
+        assert!(send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::PromptStart),
+        ));
+        assert!(send(
+            &mut model,
+            Action::ProgramStatus(ProgramStatusEvent::Report(ProgramStatus {
+                state: ProgramState::Working,
+                ..report_for("vibe")
+            })),
+        ));
+        assert_eq!(
+            model.tabs[0].status.as_ref().map(|s| s.indicator.as_str()),
+            Some("working")
+        );
+    }
+
+    fn report_for(app: &str) -> ProgramStatus {
+        ProgramStatus {
+            state: ProgramState::Idle,
+            kind: None,
+            app: Some(app.to_owned()),
+            msg: None,
+            title: None,
+            progress: None,
+            id: None,
+        }
     }
 
     #[test]

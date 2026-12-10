@@ -930,7 +930,12 @@ fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
     }
     if (first || on_group) && now != was {
         if let Some(at) = now.and_then(|(window, _)| tab_of(model, group, window)) {
-            model.active = at;
+            if model.active != at {
+                model.active = at;
+                // The new tab can be off-screen in the strip; bring it into
+                // view, as a tab the user clicked is.
+                tx.scroll_into_view_in("tabs", format!("tab-{at}"));
+            }
         }
     }
     crate::tabs::show_active(model);
@@ -1599,7 +1604,11 @@ pub(crate) fn report(model: &mut Model) {
     if let Some(cell_px) = cell_px {
         mux.panes.lock().expect("panes").cell_px = cell_px;
     }
-    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size)) {
+    // A same-size refresh-client still delivers SIGWINCH to the panes, so a
+    // program that repaints on resize (vibe) redraws when its tab is opened,
+    // not only when the size actually changed.
+    let resend = size.is_some() && mux.selected != Some((window, pane));
+    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size) || resend) {
         mux.reported = Some((cols, rows));
         let mut commands = tmux::refresh_client(cols, rows);
         for window in &mux.windows {
@@ -1616,7 +1625,17 @@ pub(crate) fn report(model: &mut Model) {
     }
     if mux.selected != Some((window, pane)) {
         mux.selected = Some((window, pane));
-        let _ = mux.input.send(tmux::select(window, pane).into_bytes());
+        // Redraw the newly shown window from a capture, like a re-shown
+        // hidden window does: output that arrived before its pane existed
+        // may have been capped, and a restored session's pane can be blank
+        // until tmux sends its screen again.
+        let mut commands = tmux::select(window, pane);
+        if let Some(shown) = mux.windows.iter().find(|one| one.id == window) {
+            for pane in tmux::panes(&shown.layout) {
+                commands.push_str(&tmux::capture(pane));
+            }
+        }
+        let _ = mux.input.send(commands.into_bytes());
     }
 }
 
@@ -2292,6 +2311,23 @@ mod tests {
         // Once reported, it is the focused report's job again.
         report_restored(&mut model);
         assert!(drain(&rx).is_empty());
+        // Opening the session's tab resends the size even when unchanged: a
+        // same-size refresh-client still SIGWINCHes the panes, so a program
+        // that repaints on resize redraws when its tab is shown.
+        model.active = model
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .unwrap();
+        model.muxes[0].selected = None;
+        let _ = drain(&rx);
+        report(&mut model);
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert!(
+            sent.contains("capture-pane"),
+            "the shown window redraws from a capture: {sent}"
+        );
     }
 
     /// A server option the attach depends on is reported once per link when
