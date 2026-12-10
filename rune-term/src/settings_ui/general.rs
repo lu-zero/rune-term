@@ -43,6 +43,14 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         })
         .build(kit)
         .key("report-right-click");
+    let inherit_cwd = Switch::new(settings.inherit_cwd)
+        .label("New tabs and panes open in the current tab's directory")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| settings.inherit_cwd = !settings.inherit_cwd);
+        })
+        .build(kit)
+        .key("inherit-cwd");
 
     let hint = Switch::new(settings.hint_fallback)
         .label("Hint fallback glyphs")
@@ -195,6 +203,17 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 "Send right-clicks to a program",
                 "When the program reports the mouse, pass the right-click through instead of opening the menu.",
                 report,
+            )],
+        ))
+        .child(section(
+            kit,
+            "general-cwd",
+            "Working directory",
+            vec![setting(
+                kit,
+                "Follow the current directory",
+                "A new tab or split starts where this tab's shell is, falling back to the profile's directory.",
+                inherit_cwd,
             )],
         ))
         .child(section(

@@ -46,8 +46,29 @@ pub enum Update {
     Windows(Vec<Window>),
     /// The session became current or was renamed.
     Session(String),
+    /// A global option's value, from the `show-options` sent on attach.
+    /// `None` when the server did not know the option.
+    Option { name: String, value: Option<String> },
     /// The control link ended, with a reason when tmux sent one.
     Exit(Option<String>),
+}
+
+/// The global options the attach depends on, asked once per link. Each
+/// `show-options -g` reply names itself (`allow-passthrough on`).
+pub const SHOW_OPTIONS: &[&str] = &["allow-passthrough", "focus-events", "set-clipboard"];
+
+/// Set every option in [`SHOW_OPTIONS`] on, then ask each back. The ask is
+/// what says whether the server took it; each its own line, so a failed set
+/// is not mistaken for a failed ask.
+fn set_and_show_options() -> String {
+    let mut out = String::new();
+    for name in SHOW_OPTIONS {
+        out.push_str(&format!("set-option -g {name} on\n"));
+    }
+    for name in SHOW_OPTIONS {
+        out.push_str(&format!("show-options -g {name}\n"));
+    }
+    out
 }
 
 /// Turns control-mode events into updates and commands to write back.
@@ -60,6 +81,17 @@ pub struct Client {
     /// The pane the next reply is a capture of, and its cursor.
     capture: Option<(u32, u16, u16)>,
     commands: String,
+    /// Commands sent whose replies name nothing, in command order, so a
+    /// failed reply is matched to its command by position. Only a failed
+    /// ask is reported; a failed set is silent, the ask after it says.
+    pending_options: std::collections::VecDeque<PendingOption>,
+}
+
+/// One sent command waiting for its reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingOption {
+    Set(&'static str),
+    Show(&'static str),
 }
 
 impl Client {
@@ -77,6 +109,19 @@ impl Client {
         std::mem::take(&mut self.commands)
     }
 
+    /// Set the options the attach depends on and ask them back, so a wrong
+    /// value is only reported when the server would not take the fix. Call
+    /// once, when the link starts; the replies arrive as [`Update::Option`].
+    pub fn request_options(&mut self) {
+        for name in SHOW_OPTIONS {
+            self.pending_options.push_back(PendingOption::Set(name));
+        }
+        for name in SHOW_OPTIONS {
+            self.pending_options.push_back(PendingOption::Show(name));
+        }
+        self.commands.push_str(&set_and_show_options());
+    }
+
     fn event(&mut self, event: Event, updates: &mut Vec<Update>) {
         match event {
             Event::Reply { client: false, .. } => {}
@@ -90,9 +135,34 @@ impl Client {
                     }
                     return;
                 }
+                if !ok {
+                    // A failed reply names nothing; match the pending command
+                    // by position. A failed set is silent: the ask after it
+                    // reports the option as unknown.
+                    if let Some(PendingOption::Show(name)) = self.pending_options.pop_front() {
+                        updates.push(Update::Option {
+                            name: name.to_owned(),
+                            value: None,
+                        });
+                    }
+                    return;
+                }
                 let Some(first) = lines.first() else {
                     return;
                 };
+                if let Some((name, value)) = parse_option(first) {
+                    while let Some(pending) = self.pending_options.pop_front() {
+                        if let PendingOption::Show(found) = pending {
+                            debug_assert_eq!(found, name);
+                            break;
+                        }
+                    }
+                    updates.push(Update::Option {
+                        name: name.to_owned(),
+                        value: Some(value.to_owned()),
+                    });
+                    return;
+                }
                 if let Some(rest) = first.strip_prefix(CAPTURE.as_bytes()) {
                     self.capture = parse_capture(rest);
                 } else if first.starts_with(WINDOW.as_bytes()) {
@@ -158,6 +228,13 @@ impl Client {
             updates.push(Update::Windows(self.windows.clone()));
         }
     }
+}
+
+/// `allow-passthrough on`, one of the [`SHOW_OPTIONS`] the attach asked for.
+fn parse_option(line: &[u8]) -> Option<(&str, &str)> {
+    let text = std::str::from_utf8(line).ok()?;
+    let (name, value) = text.split_once(' ')?;
+    SHOW_OPTIONS.contains(&name).then_some((name, value))
 }
 
 /// `@0 1 %0 a87d,100x30,0,0,0 vim notes.md` after the marker.
@@ -319,6 +396,39 @@ mod tests {
         assert_eq!(
             passthrough(b"\x1b]0;title\x07"),
             b"\x1bPtmux;\x1b\x1b]0;title\x07\x1b\\"
+        );
+    }
+
+    #[test]
+    fn set_then_show_options_reports_only_the_ask() {
+        let mut client = Client::default();
+        client.request_options();
+        let commands = client.take_commands();
+        assert!(commands.contains("set-option -g focus-events on\n"), "{commands}");
+        assert!(commands.contains("show-options -g focus-events\n"), "{commands}");
+        // A failed set-option is silent; the ask after it reports the option
+        // as unknown. Failed replies name nothing, so they match the pending
+        // commands by position.
+        for n in 1..=3 {
+            assert_eq!(
+                client.feed(format!("%begin {n} 27{n} 1\n%error unknown option\n%end {n} 27{n} 1\n").as_bytes()),
+                Vec::new(),
+                "failed set-option {n} must not report"
+            );
+        }
+        assert_eq!(
+            client.feed(b"%begin 4 274 1\nallow-passthrough on\n%end 4 274 1\n"),
+            vec![Update::Option {
+                name: "allow-passthrough".to_owned(),
+                value: Some("on".to_owned()),
+            }]
+        );
+        assert_eq!(
+            client.feed(b"%begin 5 275 1\n%error unknown option\n%end 5 275 1\n"),
+            vec![Update::Option {
+                name: "focus-events".to_owned(),
+                value: None,
+            }]
         );
     }
 

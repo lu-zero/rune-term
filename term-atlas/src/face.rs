@@ -44,6 +44,11 @@ pub(crate) fn bundled_data() -> &'static [u8] {
 
 /// The embedded fallback faces, smallest tier first, decoded once. Empty in
 /// a build with no fallback features: callers then rely on system fonts alone.
+/// The bundled Maple NF face is last: the language tiers do not carry Nerd
+/// Font PUA icons, so a primary face without them must still land on a
+/// bundled face that has them, not on a system font that may lack them
+/// (macOS skips system discovery with a bundled face). Emoji deliberately
+/// stay out: they belong to the color cascade, not this monochrome list.
 pub fn fallback_bytes() -> &'static [Blob<u8>] {
     static FACES: OnceLock<Vec<Blob<u8>>> = OnceLock::new();
     FACES.get_or_init(|| {
@@ -54,6 +59,8 @@ pub fn fallback_bytes() -> &'static [Blob<u8>] {
             FAILOVER_JA_ZSTD,
             #[cfg(feature = "fallback-zh-full")]
             FAILOVER_ZH_FULL_ZSTD,
+            #[cfg(feature = "bundled-font")]
+            BUNDLED_ZSTD,
         ]
         .into_iter()
         .map(|zstd| Blob::new(Arc::new(term_font::data::decompress(zstd))))
@@ -433,5 +440,19 @@ mod tests {
         let face = Face::load("Menlo");
         assert_ne!(face, Face::bundled());
         assert_eq!(face.family(), "Menlo");
+    }
+
+    #[test]
+    fn the_bundled_faces_cover_nerd_font_icons_and_emoji() {
+        // A primary face without these glyphs must find them in a bundled
+        // fallback face, not blank.
+        for ch in ['\u{e0a0}', '\u{e718}'] {
+            let hit = fallback_bytes().iter().any(|blob| {
+                swash::FontRef::from_index(blob.data(), 0)
+                    .map(|font| font.charmap().map(ch))
+                    .is_some_and(|gid| gid != 0)
+            });
+            assert!(hit, "no bundled fallback face covers U+{:04X}", ch as u32);
+        }
     }
 }

@@ -42,8 +42,10 @@ The public-item documentation sweep is recorded in
       The strip shows a coloured dot per pane — inline for one, a vertical
       stack for two or three, and two columns for four — with the most
       recently used one larger and a `+N` marker past the fourth. The tab's
-      title and subtitle follow that pane's title and status. Search, hover,
-      preedit, and images stay on the focused pane.
+      title and subtitle follow that pane's title and status. A local tab with
+      no program subtitle shows its shell's working directory instead (OSC 7,
+      else the foreground process's cwd, home shortened to `~`). Search,
+      hover, preedit, and images stay on the focused pane.
       Dragging a divider moves it by whole cells, and neither side gives up a
       leaf's last cell. A window resize scales the tree from the layout the
       user left, so each split keeps its proportion; a session's windows get
@@ -148,7 +150,7 @@ The public-item documentation sweep is recorded in
       families this tree targets. Other symbols still come from the face or
       cascade.
 - [ ] **18. Sixel and iTerm2.**
-- [~] **19. Hyperlinks and URL opening.** OSC 8 links come from term-vt's
+- [x] **19. Hyperlinks and URL opening.** OSC 8 links come from term-vt's
       render state and plain URLs from `Surface::url_at`; OSC 8 wins. The
       hovered link is underlined in the theme's accent, and with Cmd (Ctrl
       elsewhere) held it takes a pointer cursor and a click opens it, before
@@ -158,9 +160,11 @@ The public-item documentation sweep is recorded in
             is refused, as is a drive letter. Web and mail links open through
             Rune's `Tx::open_url`; a confirmed one through `open`,
             `xdg-open`, or `rundll32` on Windows.
-      - [ ] **Wrapped links.** Only the hovered row is underlined. OSC 8 can
-            walk the rows here; `url_at` clips to the row, so plain URLs need
-            term-vt to return the whole span.
+      - [x] **Wrapped links.** Hovering underlines every row the link
+            occupies. Plain URLs resolve whole from the logical line
+            (`url_spans_at` walks the wrap flags), and OSC 8 fragments
+            sharing a URI group across rows, stopping at the first row
+            without it. The address tooltip sits on the pointer's row.
       - [x] **Where a link goes.** Show the address while Cmd is held, and
             Open Link and Copy Link in the pane's menu.
       - [x] **Holding Cmd still.** `App::on_modifiers` redraws the hovered
@@ -177,7 +181,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       with default-profile resolution/fallback/persistence, and `Profile`
       carries `font_family`/`font_size`/`theme` plus `backend` (default
       `local`), `shell` (program/args), and `cwd` wired into local
-      `SurfaceDesc` creation. Tabs record a profile; `open_with_profile`
+      `SurfaceDesc` creation, with a setting for a new tab or split to
+      start where the active tab's shell is (OSC 7 or the foreground
+      process's cwd; mux panes and tmux keep their own). Tabs record a profile; `open_with_profile`
       (and pane context menu entries) creates a tab for a selected profile,
       falling back to the default for unknown names. The settings window's
       profiles tab views profiles, sets the default, renames, duplicates,
@@ -187,7 +193,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       A session tab's menu saves the group as such a profile, and
       `--profile NAME` opens one. The settings window edits the backend,
       and for a session its host and name in place of the shell fields; a
-      profile a tab saves reaches its open copy of the config. Selecting a tab
+      profile a tab saves reaches its open copy of the config. A profile may
+      also declare `group = "name"`: tabs opened with it join the tab group
+      labeled "name" (adopted tabs rejoin it after a handover), so local tabs
+      lay out like session groups in the grouped style; without the key they
+      stay ungrouped. Selecting a tab
       applies its profile's font, size and theme to the window, the chrome
       included. A tab's panes share its profile: a split is whole cells of
       one size. A tab group (a labelled group of
@@ -264,7 +274,28 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       reaching its session greys its group; the tab menu's Reconnect attaches
       it again into the same tabs, and tmux redraws every pane. Why a link
       failed, ssh's last line when it was ssh, shows in a notice in the
-      window. Design: [`multiplexer-sessions.md`](./multiplexer-sessions.md).
+      window, whose own Reconnect acts as the tab menu's does. An attach
+      sets `allow-passthrough`, `BROWSER` and `COLORTERM=truecolor` in the
+      server's environment (ssh lines also carry `COLORTERM=truecolor` for a
+      server they start), and each mux pane gets its profile's query
+      palette, so a program's query burst is answered on the parse thread
+      instead of fencing DA1/OSC 7501 replies behind the UI round trip,
+      which through ssh lands after the program exited and the shell echoes
+      it. A restored session's attach client starts at size zero and the
+      per-frame report only covers the focused group, so each unrestored
+      group gets a one-time `refresh-client -C` with its first tab's size
+      (`report_restored`), or its panes stream no redraws until the tab is
+      opened. A mux pane's ctrl chords keep their legacy C0 bytes even when
+      the pane turned kitty mode on (`EncodeContext::legacy_ctrl`, set in
+      `open_pane`): a remote tmux without extended-keys does not pass
+      `CSI u` through, so ctrl+c and ctrl+shift+enter never reached the
+      program. On attach the control client also asks the server's global
+      `allow-passthrough`, `focus-events` and `set-clipboard`
+      (`request_options` sets each `on` on its own line, then asks each
+      back; a failed set is silent and matched from a failed ask by
+      position), and only a value still wrong or an unknown option raises
+      a one-time notice, without a group so it offers no Reconnect. Design:
+      [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features
       and/or `rune-term-*` helpers) with progressive adapters: local, rmux
       (local), ssh/tmux (wrapper or native), rmux (web-share client), osewa,
@@ -279,7 +310,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       over ssh and reaches control mode over QUIC after. A link that drops
       retries on its own, waiting 1 s and doubling to 32 s, and starts at most
       one new agent until one answers. Tried against an aarch64 Linux host:
-      ticket in 0.3 s, a command's round trip 4 ms. Deployment:
+      ticket in 0.3 s, a command's round trip 4 ms. The keeper handover
+      carries each tab's split shape: a restart rebuilds the tab's tree and
+      only the keepers that died drop to their own tab. Deployment:
       [`../agent.md`](../agent.md), `just agent-install`. Design:
       [`agent.md`](./agent.md).
 
@@ -292,8 +325,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       it themselves. Show the state on the tab and in a window-wide list, keep
       it through mux sessions, and offer notify-on-status-change with a reveal
       action. The strip shows a subtitle, activity dot and detail tooltip from
-      the tab's status. OSC 7501 reports already feed it (OpenCode writes
-      those), with a prompt dropping working/blocked status and a reset
+      the tab's status. OSC 7501 reports already feed it (OpenCode and Vibe
+      write those: `idle`, `working`, `done`, `blocked:kind=…`), with a prompt
+      dropping working/blocked status and a reset
       clearing all of it. OSC 21337 still needs a rio-vt parser, and the
       window-wide list is not built. `anomalyco/rune#1173` is fixed upstream
       (#1944), and our fork now carries it, so a menu-bar list can be built.
@@ -310,6 +344,25 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       selects its originating tab and pane and dismisses it. A
       `notification_handling` policy and system-notification clicks are not
       built.
+- [x] **27. Program resume, OSC 7577.** When a spawned pane's environment
+      carries `OSC7577_TOKEN` (random, per pane), Vibe reports the command
+      that reopens its session and updates it on session, flag or
+      working-directory changes; a user-initiated exit sends `clear=1`,
+      while SIGTERM, SIGHUP and losing the tty keep the record. rio-vt
+      parses the 7501 pair dialect (`:`-separated `key=value`, base64
+      `argv` and `cwd`, the program's own `mac` tag) and emits
+      `ProgramResume`; term-vt forwards it as an action and the app keeps
+      the latest record per pane, dropping it on `clear=1`. The Session
+      menu's Vibe submenu lists the logged sessions (their `meta.json`,
+      newest 15, skipping ones this window already runs) and opens each
+      as `vibe --resume <id>` in a tab whose pane is vibe itself. Running
+      a record automatically — the restore path a machine restart wants —
+      is not wired: keeper adoption keeps the program alive, so there is
+      nothing to resume there, and without a verified mac the recorded
+      command is offered, not run. An adopted pane's running shell cannot
+      have a token injected, so a Vibe started there after the restart
+      reports nothing until a fresh pane. Vibe could serve both ends
+      better with a listing subcommand; asked upstream.
 
 ## Outside this repository
 
@@ -339,7 +392,10 @@ itself takes any 30.x.
       does not use them.
 - [ ] **New upstream APIs to consider.** #2310 (`QuitResponse` and
       `App::on_quit_request` for macOS quit consent), #2339 (default Open Link
-      and Copy Link menu), #2291 (`TabStrip::breaks`), #2317/#2335
+      and Copy Link menu), #2291 (`TabStrip::breaks`; evaluated against
+      #2543's `TabGroup` in a ported branch and dropped — subtitles are
+      vertical-only and the overflow fills the strip, reported in the
+      issue's comments), #2317/#2335
       (content-sized overlays), #2319 (`ResizeSync`), #2330 (`GpuLossPolicy`),
       and, after the 2026-11-30 sync to `dev` at `6fc63df0`, the APIs listed in
       [`rune/README.md`](./rune/README.md) — `Tx::hold_frame`, vsync honoured

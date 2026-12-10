@@ -37,6 +37,11 @@ static QUEUED: Mutex<Option<Queued>> = Mutex::new(None);
 /// Above any group a test or the strip made by hand.
 static NEXT_GROUP: AtomicU32 = AtomicU32::new(1 << 16);
 
+/// A fresh group id for a group the strip makes itself.
+pub(crate) fn next_group_id() -> TabGroupId {
+    TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Output kept for a pane that has no surface yet. Past this it is dropped:
 /// showing a hidden window redraws it from a capture.
 const EARLY_CAP: usize = 1 << 20;
@@ -89,6 +94,8 @@ pub(crate) struct Mux {
     basis: HashMap<u32, Layout>,
     /// The scaled layout sent to each window and not reported back yet.
     sent: HashMap<u32, Layout>,
+    /// Options already reported as wrong on this link.
+    warned: BTreeSet<String>,
 }
 
 impl Drop for Mux {
@@ -248,8 +255,10 @@ fn notify(model: &mut Model, title: String, detail: String) {
         title,
         detail,
         source: None,
+        group: None,
     });
 }
+
 
 pub(crate) fn attach_queued(model: &mut Model) {
     match QUEUED.lock().expect("tmux").take() {
@@ -538,9 +547,13 @@ fn attach_via(
         Duration::ZERO,
     )?;
     if matches!(target.program, Program::Tmux | Program::Rmux) {
-        let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
+        // allow-passthrough and the other options the attach depends on are
+        // set by the control client itself, ahead of its show-options asks.
         let helper = crate::settings::BROWSER_HELPER;
         let _ = input.send(format!("set-environment -g BROWSER {helper}\n").into_bytes());
+        // ssh and an already-running server both miss the COLORTERM a local
+        // pane gets, and the panes' programs read it there.
+        let _ = input.send(b"set-environment -g COLORTERM truecolor\n".to_vec());
     }
     model.tab_groups.push(TabGroup {
         id: group,
@@ -568,6 +581,7 @@ fn attach_via(
         resized: None,
         basis: HashMap::new(),
         sent: HashMap::new(),
+        warned: BTreeSet::new(),
     });
     Ok(group)
 }
@@ -696,6 +710,11 @@ fn read(
     group: TabGroupId,
 ) -> Result<Option<String>, Option<String>> {
     let mut client = tmux::Client::default();
+    client.request_options();
+    let commands = client.take_commands();
+    if !commands.is_empty() {
+        let _ = input.send(commands.into_bytes());
+    }
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match stdout.read(&mut buf) {
@@ -791,6 +810,7 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
         if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
             entry.lost = false;
         }
+        model.notices.retain(|notice| notice.group != Some(group));
     }
     match update {
         Update::Output { .. } => false,
@@ -806,6 +826,10 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
             follow(model, index, windows, tx);
             true
         }
+        Update::Option { name, value } => {
+            check_option(model, index, &name, value.as_deref());
+            false
+        }
         Update::Exit(reason) => {
             if let Some(reason) = reason {
                 let title = model.muxes[index].target.program.name().to_owned();
@@ -815,6 +839,45 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
             true
         }
     }
+}
+
+/// Report a server option this attach depends on once per link, as a notice.
+/// `value` is None when the server did not know the option at all.
+fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>) {
+    let mux = &mut model.muxes[index];
+    if !mux.warned.insert(name.to_owned()) {
+        return;
+    }
+    let program = mux.target.program.name();
+    let detail = match (name, value) {
+        ("allow-passthrough", Some("on")) | ("focus-events", Some("on")) => return,
+        ("set-clipboard", v) if v != Some("off") => return,
+        (name, None) => format!(
+            "{program} did not answer for `{name}`; it may be too old. \
+             Pane escape sequences may not reach rune-term."
+        ),
+        ("allow-passthrough", _) => {
+            "allow-passthrough is still not on after rune-term set it: OSC \
+             sequences from panes (program status, resume records) do not \
+             reach rune-term"
+                .to_owned()
+        }
+        ("focus-events", _) => {
+            "focus-events is still not on after rune-term set it: panes do \
+             not see focus in/out, so a program does not re-send its title \
+             when its tab is selected"
+                .to_owned()
+        }
+        ("set-clipboard", _) => {
+            "set-clipboard is still off after rune-term set it: OSC 52 \
+             clipboard writes from panes do not reach the system clipboard"
+                .to_owned()
+        }
+        _ => return,
+    };
+    // No group on the notice: a group would offer a Reconnect action, and
+    // reconnecting does not fix a server option.
+    notify(model, format!("{program} option `{name}`"), detail);
 }
 
 /// A window's layout is the basis scaled to its size, the multiplexer's even
@@ -1082,8 +1145,17 @@ fn open_pane(
         rows,
         ..SurfaceDesc::default()
     };
+    let profile = model.muxes[index].profile.clone();
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    // A mux pane's program queries colors like a local one; without the
+    // palette the query fences the replies behind it (DA1, OSC 7501) onto
+    // the UI round trip, which through ssh/tmux lands after the program
+    // exited and the shell echoes it.
+    delegate::set_query_palette(model, &surface, &profile);
+    // The pane's input crosses the multiplexer, whose remote end may not
+    // pass kitty `CSI u` through: ctrl chords keep their legacy C0 bytes.
+    surface.set_legacy_ctrl(true);
     let mux = &mut model.muxes[index];
     // A fresh surface starts from the pane's last known modes: a reattach
     // does not replay the escapes that set them, and a re-shown window's
@@ -1127,11 +1199,7 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     };
     let mux = &model.muxes[index];
     let title = match &mux.session {
-        Some(session) => format!(
-            "Lost {} session {}",
-            mux.target.program.name(),
-            mux.target.label(session)
-        ),
+        Some(session) => format!("Lost {}", mux.target.label(session)),
         None => format!(
             "Could not open {}",
             mux.target.label(mux.target.program.name())
@@ -1141,7 +1209,12 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     let roams = matches!(mux.via, Via::Agent(_));
     let retries = mux.retries;
     if retries == 0 {
-        notify(model, title, reason.to_owned());
+        model.notices.push(crate::chrome::Notice {
+            title,
+            detail: reason.to_owned(),
+            source: None,
+            group: reached.then_some(group),
+        });
     }
     if !reached {
         end(model, index, tx);
@@ -1168,6 +1241,15 @@ pub(crate) fn reconnect(model: &mut Model, index: usize) {
         if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
             entry.lost = false;
         }
+    }
+}
+
+/// The lost-session toast's reconnect. A group that ended or recovered on its
+/// own only dismisses the toast.
+pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
+    model.notices.retain(|notice| notice.group != Some(group));
+    if let Some(index) = model.muxes.iter().position(|mux| mux.group == group) {
+        reconnect(model, index);
     }
 }
 
@@ -1538,6 +1620,33 @@ pub(crate) fn report(model: &mut Model) {
     }
 }
 
+/// A restored session's attach client starts at size zero, and tmux streams
+/// no redraws to a zero-size client; the per-frame `report` only covers the
+/// focused group, so a restored one stayed blank until its tab was opened.
+/// Send each group its first tab's size once, here.
+pub(crate) fn report_restored(model: &mut Model) {
+    for index in 0..model.muxes.len() {
+        if model.muxes[index].reported.is_some() {
+            continue;
+        }
+        let group = model.muxes[index].group;
+        let size = model
+            .tabs
+            .iter()
+            .find(|tab| tab.group == Some(group))
+            .and_then(crate::tabs::surface_of)
+            .and_then(|id| model.terminal.get(id))
+            .map(|host| (host.cols, host.rows))
+            .filter(|(cols, rows)| *cols > 0 && *rows > 0);
+        if let Some((cols, rows)) = size {
+            model.muxes[index].reported = Some((cols, rows));
+            let _ = model.muxes[index]
+                .input
+                .send(tmux::refresh_client(cols, rows).into_bytes());
+        }
+    }
+}
+
 /// One entry of a menu, shared by the pane's popup and the menu bar: the
 /// same ids, labels, and greying out, so both act alike.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1593,7 +1702,51 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
             sections.push(section);
         }
     }
+    sections.push(vibe_section(model));
     sections
+}
+
+/// The vibe submenu: a fresh session, then the logged ones grouped by
+/// the folder they ran in, the current folder's group first.
+fn vibe_section(model: &Model) -> MenuTree {
+    let open = crate::vibe::open_here(model);
+    let current = model
+        .tabs
+        .get(model.active)
+        .and_then(|tab| crate::tabs::cwd(model, tab));
+    let groups = crate::vibe::grouped(current.as_deref());
+    let mut items = vec![
+        MenuTree::Item {
+            id: "vibe-new".to_owned(),
+            label: "New Session".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Separator,
+    ];
+    for (cwd, sessions) in groups {
+        let entries: Vec<MenuTree> = sessions
+            .iter()
+            .filter(|session| !open.contains(&session.id))
+            .map(|session| MenuTree::Item {
+                id: format!("vibe-resume:{}", session.id),
+                label: crate::vibe::label(session),
+                enabled: true,
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        items.push(MenuTree::Submenu {
+            label: cwd.unwrap_or_else(|| "unknown folder".to_owned()),
+            enabled: true,
+            items: entries,
+        });
+    }
+    MenuTree::Submenu {
+        label: "vibe".to_owned(),
+        enabled: true,
+        items,
+    }
 }
 
 /// The sections for the menu bar's Session menu, from the listings already in.
@@ -1620,6 +1773,7 @@ pub(crate) fn refresh_listings(model: &Model) {
         }
         *refreshed = Some(Instant::now());
     }
+    crate::vibe::invalidate();
     for program in [Program::Tmux, Program::Rmux] {
         remote::listing(&Target::local(program));
     }
@@ -1810,6 +1964,14 @@ fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
 
 /// A menu id from [`program_menu`]. True when it was one.
 pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
+    if id == "vibe-new" {
+        crate::vibe::open(model, &[], None);
+        return true;
+    }
+    if let Some(session) = id.strip_prefix("vibe-resume:") {
+        open_vibe_session(model, session);
+        return true;
+    }
     let Some((program, action)) = id.split_once('-') else {
         return false;
     };
@@ -1833,6 +1995,15 @@ enum Action<'a> {
     Named,
     Host,
     Attach(&'a str),
+}
+
+/// Reopen a logged vibe session in a fresh tab: `vibe --resume <id>` in
+/// the directory the session ran in, found again from the listing.
+fn open_vibe_session(model: &mut Model, id: &str) {
+    let Some(session) = crate::vibe::listing().into_iter().find(|s| s.id == id) else {
+        return;
+    };
+    crate::vibe::open(model, &["--resume".to_owned(), id.to_owned()], session.cwd.as_deref());
 }
 
 /// `new`, `named`, `host`, or `attach:SESSION`. After the verb, `/SERVER` names a
@@ -1968,6 +2139,7 @@ mod tests {
             resized: None,
             basis: HashMap::new(),
             sent: HashMap::new(),
+        warned: BTreeSet::new(),
         });
         (group, rx)
     }
@@ -2073,6 +2245,76 @@ mod tests {
         let commands = drain(&rx);
         assert!(commands.contains("list-windows"), "{commands}");
         assert!(commands.contains("capture-pane"), "{commands}");
+    }
+
+    /// A mux pane answers a color query on the parse thread, like a local
+    /// one: without the palette the reply fences behind the UI round trip,
+    /// which through ssh/tmux lands after the program exited.
+    #[test]
+    fn a_mux_pane_answers_color_queries_inline() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let pane = surface_of(&model);
+        let _ = drain(&rx);
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]11;?\x07");
+        // The pane's input path carries the reply to the multiplexer as
+        // send-keys hex; decode it back.
+        let sent = drain(&rx);
+        let bytes: Vec<u8> = sent
+            .split_whitespace()
+            .filter_map(|word| u8::from_str_radix(word, 16).ok())
+            .collect();
+        assert!(
+            bytes.windows(9).any(|w| w == b"\x1b]11;rgb:"),
+            "{sent}"
+        );
+    }
+
+    /// A restored session is not the active tab, so the per-frame report
+    /// never reaches it; it still gets a `refresh-client -C` with its first
+    /// tab's size once, or tmux streams it no redraws until it is opened.
+    #[test]
+    fn a_restored_session_gets_its_size_while_in_the_background() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        model.muxes[0].restored = true;
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        assert_ne!(model.tabs[model.active].group, Some(group));
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert_eq!(model.muxes[0].reported, Some((80, 24)));
+        // Once reported, it is the focused report's job again.
+        report_restored(&mut model);
+        assert!(drain(&rx).is_empty());
+    }
+
+    /// A server option the attach depends on is reported once per link when
+    /// it is wrong, and not at all when it is right.
+    #[test]
+    fn a_wrong_server_option_is_reported_once() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let option = |name: &str, value: &str| Update::Option {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+        };
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("allow-passthrough", "on"));
+        let notes: Vec<_> = model
+            .notices
+            .iter()
+            .filter(|notice| notice.group.is_none())
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].detail.contains("focus-events"), "{}", notes[0].detail);
     }
 
     /// A capture reply redraws the pane it names, as a shown hidden window
@@ -2242,8 +2484,10 @@ mod tests {
     }
 
     /// Keys reach a pane in the form its own modes ask for: legacy bytes by
-    /// default, application SS3 and kitty CSI u once the pane turned those
-    /// modes on, and back when it turns them off.
+    /// default, application SS3 once the pane turned that mode on, and back
+    /// when it turns it off. Kitty CSI u is the exception: the multiplexer
+    /// in the middle may not pass it through, so ctrl chords keep their
+    /// legacy C0 bytes even in kitty mode.
     #[test]
     fn pane_keys_follow_the_modes_the_pane_sets() {
         let mut model = model();
@@ -2266,8 +2510,28 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "kitty ctrl+c is CSI 99;5u"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl+c stays 0x03 through a mux even in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::CTRL | term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 0a\n"),
+            "ctrl+shift+enter stays legacy LF through a mux in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 1b 5b 31 33 3b 32 75\n"),
+            "shift+enter still uses kitty CSI 13;2u through a mux"
         );
 
         deliver(&model.muxes[0].panes, &model.shared, 0, b"\x1b[<u");
@@ -2340,8 +2604,8 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "the replayed modes encode the keys"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl chords stay legacy through a mux even with kitty replayed"
         );
     }
 

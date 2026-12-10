@@ -17,9 +17,12 @@ use std::time::Duration;
 use etcetera::BaseStrategy;
 use rune_term_keeper::{recv_master, send_fd};
 
-use crate::chrome::PANE_MARK;
+use term_vt::SurfaceId;
+
+use crate::chrome::{Leaf, LeafId, Node, Tab, TabStatus, PANE_MARK};
 use crate::delegate;
 use crate::model::Model;
+use crate::split::Axis;
 
 /// One shell a keeper holds: `fd` is the master, `blob` the output it read
 /// while waiting for the next instance.
@@ -36,12 +39,120 @@ pub(crate) struct Adopted {
     pub(crate) active: bool,
     /// The tab's position in the strip when the app handed over.
     pub(crate) index: usize,
+    /// This pane's leaf id in its tab's split tree.
+    pub(crate) leaf: u32,
+    /// The tab's split tree, encoded: a leaf is its saved leaf id, a split
+    /// its axis and two children, as `H(1,2)`.
+    pub(crate) tree: String,
     /// The grid the old instance showed, including scrollback.
     pub(crate) scrollback: Vec<u8>,
     /// How far the viewport was scrolled back when the app handed over.
     pub(crate) offset: usize,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
+}
+
+/// The shape of a tab's split tree with the surfaces stripped: a leaf is
+/// its saved leaf id, a split its axis and two children.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Leaf(u32),
+    Split(Axis, Box<Shape>, Box<Shape>),
+}
+
+/// Encode a tab's root for the keepers: leaves carry only digits, splits
+/// their axis and children, as `H(1,V(2,3))`.
+pub(crate) fn encode_shape(node: &Node) -> String {
+    match node {
+        Node::Leaf(leaf) => leaf.id.0.to_string(),
+        Node::Split { axis, left, right } => format!(
+            "{}({},{})",
+            match axis {
+                Axis::Horizontal => 'H',
+                Axis::Vertical => 'V',
+            },
+            encode_shape(left),
+            encode_shape(right)
+        ),
+    }
+}
+
+/// Decode an encoded shape. Anything malformed is `None`.
+pub(crate) fn decode_shape(text: &str) -> Option<Shape> {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl Parser<'_> {
+        fn expect(&mut self, byte: u8) -> Option<()> {
+            if self.bytes.get(self.pos) == Some(&byte) {
+                self.pos += 1;
+                Some(())
+            } else {
+                None
+            }
+        }
+        fn shape(&mut self) -> Option<Shape> {
+            match self.bytes.get(self.pos)? {
+                b'H' | b'V' => {
+                    let axis = if self.bytes[self.pos] == b'H' {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    };
+                    self.pos += 1;
+                    self.expect(b'(')?;
+                    let left = self.shape()?;
+                    self.expect(b',')?;
+                    let right = self.shape()?;
+                    self.expect(b')')?;
+                    Some(Shape::Split(axis, Box::new(left), Box::new(right)))
+                }
+                _ => {
+                    let start = self.pos;
+                    while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                        self.pos += 1;
+                    }
+                    if self.pos == start {
+                        return None;
+                    }
+                    let digits = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+                    digits.parse().ok().map(Shape::Leaf)
+                }
+            }
+        }
+    }
+    let mut parser = Parser {
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
+    let shape = parser.shape()?;
+    (parser.pos == text.len()).then_some(shape)
+}
+
+impl Shape {
+    /// How many leaves survive.
+    pub(crate) fn leaves(&self) -> usize {
+        match self {
+            Shape::Leaf(_) => 1,
+            Shape::Split(_, left, right) => left.leaves() + right.leaves(),
+        }
+    }
+
+    /// Drop the leaves the keepers did not keep; a split with one side gone
+    /// collapses to the other, an empty one to nothing.
+    pub(crate) fn pruned(&self, kept: &std::collections::BTreeSet<u32>) -> Option<Shape> {
+        match self {
+            Shape::Leaf(id) => kept.contains(id).then(|| self.clone()),
+            Shape::Split(axis, left, right) => match (left.pruned(kept), right.pruned(kept)) {
+                (Some(left), Some(right)) => {
+                    Some(Shape::Split(*axis, Box::new(left), Box::new(right)))
+                }
+                (Some(one), None) | (None, Some(one)) => Some(one),
+                (None, None) => None,
+            },
+        }
+    }
 }
 
 type Winsize = (u16, u16, u16, u16);
@@ -115,86 +226,258 @@ pub(crate) fn adopt(model: &mut Model) {
     let Some(dir) = keepers_dir() else {
         return;
     };
-    let mut active_shell = None;
-    let mut order = Vec::new();
-    for ad in adopt_all(&dir) {
-        if ad.active {
-            active_shell = Some(ad.shell);
-        }
-        let index = ad.index;
-        let shell = ad.shell;
-        let profile = ad.profile.clone();
-        let title = ad.title.clone();
-        let subtitle = ad.subtitle.clone();
-        if model.terminal.primary().is_none() {
-            let id = delegate::open_adopted(model, PANE_MARK, ad);
-            order.push((id, index, shell));
-            crate::chrome_view::attach_initial(model, id);
-            if let Some(tab) = model.tabs.get_mut(model.active) {
-                if let Some(profile) = profile {
-                    tab.profile = profile;
-                }
-                if !title.is_empty() {
-                    tab.title = title;
-                }
-                if !subtitle.is_empty() {
-                    tab.status = Some(crate::chrome::TabStatus {
-                        subtitle,
-                        ..crate::chrome::TabStatus::default()
-                    });
-                }
-                tab.mru = Some(id);
+    let mut all = adopt_all(&dir);
+    // Panes of one tab share its saved index and its shape; the strip
+    // order follows the index.
+    all.sort_by_key(|ad| ad.index);
+    let mut groups: Vec<Vec<Adopted>> = Vec::new();
+    for ad in all {
+        match groups.last_mut() {
+            Some(group) if group[0].index == ad.index && group[0].tree == ad.tree => {
+                group.push(ad);
             }
-        } else {
-            let opened = crate::tabs::open_adopted(model, ad);
-            if opened {
-                if let Some(tab) = model.tabs.last() {
-                    if let Some(surface) = crate::tabs::surface_of(tab) {
-                        order.push((surface, index, shell));
+            _ => groups.push(vec![ad]),
+        }
+    }
+    let active_shell: Option<u32> = groups
+        .iter()
+        .flatten()
+        .find(|ad| ad.active)
+        .map(|ad| ad.shell);
+
+    // (the surface a tab sorts by, its saved index, the shell focused in it)
+    let mut order: Vec<(SurfaceId, usize, Option<u32>)> = Vec::new();
+    for (at, mut group) in groups.into_iter().enumerate() {
+        let initial = at == 0;
+        let saved_index = group.first().map_or(usize::MAX, |ad| ad.index);
+        let focused_shell = group.iter().find(|ad| ad.active).map(|ad| ad.shell);
+        let shape = group
+            .iter()
+            .find_map(|ad| decode_shape(&ad.tree))
+            .and_then(|shape| {
+                let kept: std::collections::BTreeSet<u32> =
+                    group.iter().map(|ad| ad.leaf).collect();
+                shape.pruned(&kept)
+            });
+
+        // One pane — an unsplit tab, or the only keeper that survived. The
+        // first group takes the model's bare first tab, the rest open as
+        // tabs of their own.
+        let single = !matches!(&shape, Some(shape) if shape.leaves() > 1);
+        if single {
+            let mut first_pane = true;
+            while let Some(ad) = group.pop() {
+                let index = ad.index;
+                let shell = ad.shell;
+                let initial_pane = initial && first_pane && model.terminal.primary().is_none();
+                first_pane = false;
+                if initial_pane {
+                    let profile = ad.profile.clone();
+                    let title = ad.title.clone();
+                    let subtitle = ad.subtitle.clone();
+                    let id = delegate::open_adopted(model, PANE_MARK, ad);
+                    order.push((id, index, focused_shell));
+                    crate::chrome_view::attach_initial(model, id);
+                    if let Some(tab) = model.tabs.get_mut(model.active) {
+                        if let Some(profile) = profile {
+                            tab.profile = profile;
+                        }
+                        if !title.is_empty() {
+                            tab.title = title;
+                        }
+                        if !subtitle.is_empty() {
+                            tab.status = Some(TabStatus {
+                                subtitle,
+                                ..TabStatus::default()
+                            });
+                        }
+                        tab.mru = Some(id);
+                    }
+                } else if crate::tabs::open_adopted(model, ad) {
+                    if let Some(tab) = model.tabs.last() {
+                        if let Some(surface) = crate::tabs::surface_of(tab) {
+                            order.push((surface, index, Some(shell)));
+                        }
                     }
                 }
             }
+            continue;
         }
+
+        // A split tab: rebuild the tree from the shape. The keepers that
+        // died are already pruned from it.
+        let shape = shape.expect("a multi-leaf shape");
+        let mut kept: std::collections::BTreeMap<u32, Adopted> =
+            group.drain(..).map(|ad| (ad.leaf, ad)).collect();
+        let Some((root, focused_surface)) = open_split(model, &shape, &mut kept, initial) else {
+            continue;
+        };
+        let (title, subtitle, profile) = kept
+            .values()
+            .next()
+            .map(|ad| (ad.title.clone(), ad.subtitle.clone(), ad.profile.clone()))
+            .unwrap_or_default();
+        let focused_leaf = leaf_at(&root, focused_surface).map(|leaf| leaf.id);
+        if initial {
+            let tab = &mut model.tabs[model.active];
+            tab.root = root;
+            tab.mru = Some(focused_surface);
+            if let Some(id) = focused_leaf {
+                tab.focused = id;
+            }
+            if let Some(profile) = profile {
+                tab.profile = profile;
+            }
+            if !title.is_empty() {
+                tab.title = title;
+            }
+            if !subtitle.is_empty() {
+                tab.status = Some(TabStatus {
+                    subtitle,
+                    ..TabStatus::default()
+                });
+            }
+        } else {
+            model.tabs.push(Tab {
+                title,
+                profile: profile.unwrap_or_else(|| model.config.default_profile_name().to_string()),
+                root,
+                focused: focused_leaf.expect("the focused leaf"),
+                group: None,
+                window: None,
+                fit: None,
+                status: if subtitle.is_empty() {
+                    None
+                } else {
+                    Some(TabStatus {
+                        subtitle,
+                        ..TabStatus::default()
+                    })
+                },
+                mru: Some(focused_surface),
+            });
+            model.active = model.tabs.len() - 1;
+        }
+        order.push((focused_surface, saved_index, focused_shell));
     }
-    let active_surface = model
-        .tabs
-        .get(model.active)
-        .and_then(crate::tabs::surface_of);
-    model.tabs.sort_by_key(|tab| {
-        crate::tabs::surface_of(tab)
-            .and_then(|surface| {
-                order
-                    .iter()
-                    .find(|(id, _, _)| *id == surface)
-                    .map(|(_, index, _)| *index)
-            })
-            .unwrap_or(usize::MAX)
-    });
-    if let Some(index) = active_surface.and_then(|surface| {
-        model
-            .tabs
+
+    // The tab holding the pane the old instance focused, else where the
+    // openings left the selection.
+    let surface = match active_shell {
+        Some(shell) => order
             .iter()
-            .position(|tab| crate::tabs::surface_of(tab) == Some(surface))
-    }) {
-        model.active = index;
-    }
-    let Some(shell) = active_shell else {
+            .find(|(_, _, shell_of)| *shell_of == Some(shell))
+            .map(|(surface, _, _)| *surface)
+            .or_else(|| {
+                model
+                    .tabs
+                    .get(model.active)
+                    .and_then(crate::tabs::surface_of)
+            }),
+        None => model
+            .tabs
+            .get(model.active)
+            .and_then(crate::tabs::surface_of),
+    };
+    let Some(surface) = surface else {
         return;
     };
-    let active = order
+    if let Some(index) = model
+        .tabs
         .iter()
-        .find(|(_, _, pane_shell)| *pane_shell == shell)
-        .and_then(|(surface, _, _)| {
-            model
-                .tabs
-                .iter()
-                .position(|tab| crate::tabs::surface_of(tab) == Some(*surface))
-        });
-    if let Some(index) = active {
+        .position(|tab| crate::tabs::surfaces_of(&tab.root).contains(&surface))
+    {
         model.active = index;
         model
             .terminal
-            .show(crate::tabs::surface_of(&model.tabs[index]).expect("adopted pane"));
+            .show(crate::tabs::surface_of(&model.tabs[index]).unwrap_or(surface));
+    }
+}
+
+/// Open every leaf the shape names, each from its keeper; sides whose
+/// keepers died are pruned before this. Returns the root and the surface
+/// of the pane the old instance focused.
+fn open_split(
+    model: &mut Model,
+    shape: &Shape,
+    panes: &mut std::collections::BTreeMap<u32, Adopted>,
+    initial: bool,
+) -> Option<(Node, SurfaceId)> {
+    // The model's bare first tab is replaced, so its leaf id and mark are
+    // free for the first leaf to reuse.
+    let (mut next_leaf, mut next_mark) = crate::tabs::next_ids(model);
+    let mut first = initial;
+    let mut focused: Option<SurfaceId> = None;
+    let root = build_shape(
+        model,
+        shape,
+        panes,
+        &mut first,
+        &mut next_leaf,
+        &mut next_mark,
+        &mut focused,
+    )?;
+    let surface = focused.or_else(|| crate::tabs::surfaces_of(&root).first().copied());
+
+    fn build_shape(
+        model: &mut Model,
+        shape: &Shape,
+        panes: &mut std::collections::BTreeMap<u32, Adopted>,
+        first: &mut bool,
+        next_leaf: &mut u32,
+        next_mark: &mut u32,
+        focused: &mut Option<SurfaceId>,
+    ) -> Option<Node> {
+        match shape {
+            Shape::Leaf(saved) => {
+                let was_active = panes.get(saved)?.active;
+                let mark = if *first { PANE_MARK } else { *next_mark };
+                if *first {
+                    *first = false;
+                } else {
+                    *next_mark += 1;
+                }
+                let ad = panes.remove(saved)?;
+                let surface = delegate::open_adopted(model, mark, ad);
+                if was_active {
+                    *focused = Some(surface);
+                }
+                let (cols, rows) = model
+                    .terminal
+                    .get(surface)
+                    .map(|host| (host.cols, host.rows))
+                    .unwrap_or((80, 24));
+                let id = LeafId(*next_leaf);
+                *next_leaf += 1;
+                Some(Node::Leaf(Leaf {
+                    id,
+                    surface,
+                    mark,
+                    cols,
+                    rows,
+                }))
+            }
+            Shape::Split(axis, left, right) => {
+                let left = build_shape(model, left, panes, first, next_leaf, next_mark, focused)?;
+                let right = build_shape(model, right, panes, first, next_leaf, next_mark, focused)?;
+                Some(Node::Split {
+                    axis: *axis,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                })
+            }
+        }
+    }
+    surface.map(|surface| (root, surface))
+}
+
+/// The leaf a surface sits in.
+fn leaf_at(node: &Node, surface: SurfaceId) -> Option<&Leaf> {
+    match node {
+        Node::Leaf(leaf) => (leaf.surface == surface).then_some(leaf),
+        Node::Split { left, right, .. } => {
+            leaf_at(left, surface).or_else(|| leaf_at(right, surface))
+        }
     }
 }
 
@@ -277,6 +560,21 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .strip_prefix("offset=")
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or_default();
+    // A pane of an unsplit tab: a bare leaf and no tree. Older keepers
+    // send neither.
+    let mut leaf = 0;
+    let mut tree = String::new();
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    if let Some(value) = line.strip_prefix("leaf=") {
+        leaf = value.trim().parse().unwrap_or_default();
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        tree = line
+            .strip_prefix("tree=")
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default();
+    }
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: master,
@@ -287,6 +585,8 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         mode,
         active,
         index,
+        leaf,
+        tree,
         scrollback,
         offset,
         winsize: crate::link::winsize_of(fd),
@@ -296,6 +596,9 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
 
 /// Re-enable the modes the program had set before the handover. Mouse and
 /// scroll routing depends on these; the replayed bytes alone do not carry them.
+/// Focus events (DECSET 1004): the pane gets CSI I / CSI O.
+pub(crate) const FOCUS_IN_OUT: u32 = 1 << 11;
+
 pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     const SHOW_CURSOR: u32 = 1 << 0;
     const APP_CURSOR: u32 = 1 << 1;
@@ -308,7 +611,6 @@ pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
     const LINE_FEED_NEW_LINE: u32 = 1 << 8;
     const ORIGIN: u32 = 1 << 9;
     const INSERT: u32 = 1 << 10;
-    const FOCUS_IN_OUT: u32 = 1 << 11;
     const ALT_SCREEN: u32 = 1 << 12;
     const MOUSE_DRAG: u32 = 1 << 13;
     const UTF8_MOUSE: u32 = 1 << 14;
@@ -380,6 +682,8 @@ pub(crate) fn hand_over_fd(
     mode: u32,
     active: bool,
     index: usize,
+    leaf: u32,
+    tree: &str,
     scrollback: &[u8],
     offset: usize,
     dir: &Path,
@@ -416,6 +720,10 @@ pub(crate) fn hand_over_fd(
         command.arg("--active");
     }
     command.arg("--index").arg(index.to_string());
+    if leaf != 0 {
+        command.arg("--leaf").arg(leaf.to_string());
+        command.arg("--tree").arg(tree);
+    }
     command
         .stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(keeper_stdin) }))
         .stdout(Stdio::null())
@@ -473,6 +781,29 @@ fn keeper_exe() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+// scratch: does a PUA icon survive serialize -> fresh surface -> inject?
+#[test]
+fn pua_icon_survives_handover_replay() {
+    let shared = delegate::Shared::new();
+    let engine = term_vt::Engine::new(shared.delegate());
+    let a = std::sync::Arc::new(engine.create_surface(&term_vt::SurfaceDesc::default()).unwrap());
+    a.inject_output("lu_zero in \u{e0a0} master is \u{f0805} v0.1.0\r\n".as_bytes());
+    let blob = a.serialize();
+    let b = std::sync::Arc::new(engine.create_surface(&term_vt::SurfaceDesc::default()).unwrap());
+    b.inject_output(blob.as_bytes());
+    let mut ra = term_vt::RenderState::new(&a);
+    let mut rb = term_vt::RenderState::new(&b);
+    ra.update();
+    rb.update();
+    assert_eq!(ra.text_row(0), rb.text_row(0), "text survives");
+    assert!(ra.text_row(0).contains('\u{e0a0}'), "icon char present: {:?}", ra.text_row(0));
+}
+
+    use std::sync::Mutex;
+
+    /// adopt() scans `keepers_dir()`, so a test that points it elsewhere
+    /// holds this; the env is process-wide.
+    static RUNTIME_DIR: Mutex<()> = Mutex::new(());
 
     fn within<T>(secs: u64, mut done: impl FnMut() -> Option<T>) -> Option<T> {
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
@@ -520,6 +851,8 @@ mod tests {
             0,
             false,
             0,
+            1,
+            "1",
             grid.as_bytes(),
             offset,
             &dir,
@@ -580,6 +913,8 @@ mod tests {
             1 << 3 | 1 << 5,
             true,
             0,
+            1,
+            "1",
             grid.as_bytes(),
             offset,
             &dir,
@@ -636,5 +971,196 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_alt_screen_pane_restores_its_screen_and_modes() {
+        let root = std::env::temp_dir().join(format!("rune-term-alt-{}", std::process::id()));
+        let dir = root.join("rune-term").join("keepers");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&dir).expect("the keepers dir");
+        let _guard = RUNTIME_DIR.lock().unwrap();
+        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", &root);
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            args: vec![
+                "-c".to_owned(),
+                "printf '\\033[?1049h\\033[?1006h'; printf 'ALT-UI\\r\\n'; cat".to_owned(),
+            ],
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = crate::link::PtyLink::spawn(
+            std::sync::Arc::clone(&surface),
+            &desc,
+            std::sync::Arc::clone(&shared),
+        )
+        .expect("spawn the shell");
+        let want = 1 << 12 | 1 << 5;
+        within(5, || (surface.full_mode() & want == want).then_some(()));
+        let mode = surface.full_mode();
+        let (grid, offset) = link.snapshot();
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            String::new(),
+            String::new(),
+            mode,
+            true,
+            0,
+            1,
+            "1",
+            grid.as_bytes(),
+            offset,
+            &dir,
+        );
+        within(5, || {
+            fs::read_dir(&dir)
+                .map(|entries| entries.count() >= 1)
+                .unwrap_or(false)
+                .then_some(())
+        });
+        let mut model = crate::model::init();
+        adopt(&mut model);
+        // The adopted surface: the tab's pane.
+        let restored = crate::tabs::surface_of(&model.tabs[0]).expect("the adopted pane");
+        let surface = &model.terminal.get(restored).expect("the host").surface;
+        assert_eq!(
+            surface.full_mode() & (1 << 12 | 1 << 5),
+            1 << 12 | 1 << 5,
+            "alt screen and mouse modes came back"
+        );
+        let mut render = term_vt::RenderState::new(surface);
+        render.update();
+        assert!(
+            (0..render.lines()).any(|line| render.text_row(line).contains("ALT-UI")),
+            "the alt screen's content is on the visible screen"
+        );
+        match previous {
+            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_shape_round_trips_through_its_encoding() {
+        let tree = Node::Split {
+            axis: Axis::Horizontal,
+            left: Box::new(Node::Leaf(Leaf {
+                id: LeafId(1),
+                surface: 0,
+                mark: 0,
+                cols: 40,
+                rows: 24,
+            })),
+            right: Box::new(Node::Split {
+                axis: Axis::Vertical,
+                left: Box::new(Node::Leaf(Leaf {
+                    id: LeafId(2),
+                    surface: 0,
+                    mark: 0,
+                    cols: 40,
+                    rows: 12,
+                })),
+                right: Box::new(Node::Leaf(Leaf {
+                    id: LeafId(3),
+                    surface: 0,
+                    mark: 0,
+                    cols: 40,
+                    rows: 11,
+                })),
+            }),
+        };
+        let text = encode_shape(&tree);
+        assert_eq!(text, "H(1,V(2,3))");
+        let shape = decode_shape(&text).expect("the encoding parses");
+        assert_eq!(shape.leaves(), 3);
+        // A leaf whose keeper died prunes its side away.
+        let kept: std::collections::BTreeSet<u32> = [1, 3].into_iter().collect();
+        let pruned = shape.pruned(&kept).expect("two survive");
+        assert_eq!(
+            pruned,
+            Shape::Split(
+                Axis::Horizontal,
+                Box::new(Shape::Leaf(1)),
+                Box::new(Shape::Leaf(3)),
+            )
+        );
+        assert!(decode_shape("H(1,").is_none(), "truncated");
+        assert!(decode_shape("H(1,x)").is_none(), "not a leaf id");
+    }
+
+    #[test]
+    fn a_split_tab_comes_back_as_one_tab_with_two_leaves() {
+        let root = std::env::temp_dir().join(format!("rune-term-adopt-{}", std::process::id()));
+        let dir = root.join("rune-term").join("keepers");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&dir).expect("the keepers dir");
+        let _guard = RUNTIME_DIR.lock().unwrap();
+        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", &root);
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            ..term_vt::SurfaceDesc::default()
+        };
+        for (leaf, active) in [(1u32, false), (2, true)] {
+            let surface =
+                std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+            let mut link = crate::link::PtyLink::spawn(
+                std::sync::Arc::clone(&surface),
+                &desc,
+                std::sync::Arc::clone(&shared),
+            )
+            .expect("spawn the shell");
+            let (grid, offset) = link.snapshot();
+            let (master, shell) = link.hand_over().expect("hand the master over");
+            hand_over_fd(
+                master,
+                shell,
+                None,
+                String::new(),
+                String::new(),
+                0,
+                active,
+                0,
+                leaf,
+                "H(1,2)",
+                grid.as_bytes(),
+                offset,
+                &dir,
+            );
+        }
+        // The sockets exist once the keepers listen; adoption is one shot.
+        within(5, || {
+            let two = fs::read_dir(&dir)
+                .map(|entries| entries.count() >= 2)
+                .unwrap_or(false);
+            two.then_some(())
+        });
+        let mut model = crate::model::init();
+        adopt(&mut model);
+        assert_eq!(model.tabs.len(), 1, "one tab, not two");
+        assert_eq!(
+            crate::tabs::surfaces_of(&model.tabs[0].root).len(),
+            2,
+            "the split came back in one tab"
+        );
+        // The pane the old instance focused is the tab's focused leaf: the
+        // active pane was saved leaf 2, walked second of the rebuilt tree.
+        assert_eq!(model.tabs[0].focused, LeafId(3));
+        assert_eq!(model.tabs[0].mru, crate::tabs::surface_of(&model.tabs[0]));
+        match previous {
+            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

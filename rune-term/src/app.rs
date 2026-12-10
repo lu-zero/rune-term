@@ -35,6 +35,9 @@ pub fn run_with_rune_args(args: impl IntoIterator<Item = String>) {
 /// terminal's handle so an applied change reaches the running grid.
 fn with_settings_window(mut app: App<Model>) -> App<Model> {
     let terminal = app.handle();
+    // macOS paints the bundle's (or executable's) icon over an earlier
+    // `set_app_icon` when the app finishes launching; re-apply after ready.
+    let _ = rune::set_app_icon(include_bytes!("../assets/rune-term.png"));
     let menu = app.handle();
     let (settings, _window) = app.window(crate::settings_ui::window(terminal));
     app.init(move || {

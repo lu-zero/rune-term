@@ -34,9 +34,44 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
     if crate::mux::open_profile(model, &profile) {
         return true;
     }
+    let inherited = inherited_cwd(model);
+    open_local(model, &profile, None, &[], inherited.as_deref());
+    true
+}
+
+/// A new tab whose pane runs `program` with `args`, with the profile's
+/// settings, selected: a vibe session tab does this. Local backends only.
+pub fn open_program(
+    model: &mut Model,
+    profile: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> SurfaceId {
+    let profile = if model.config.profile(profile).is_some() {
+        profile.to_owned()
+    } else {
+        model.config.default_profile_name().to_owned()
+    };
+    apply_profile_for_new_tab(model, &profile);
+    let cwd = match cwd {
+        Some(cwd) => Some(cwd.to_owned()),
+        None => inherited_cwd(model),
+    };
+    open_local(model, &profile, Some(program), args, cwd.as_deref())
+}
+
+fn open_local(
+    model: &mut Model,
+    profile: &str,
+    program: Option<&str>,
+    args: &[String],
+    inherited: Option<&str>,
+) -> SurfaceId {
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
-    let tab_profile = profile.clone();
+    let group = local_group(model, profile);
+    let tab_profile = profile.to_owned();
     model.tabs.push(Tab {
         title: "rune-term".to_string(),
         profile: tab_profile,
@@ -48,19 +83,24 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
             rows: 24,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status: None,
         mru: None,
     });
     model.active = model.tabs.len() - 1;
-    let surface = delegate::open_host(model, mark, 0, 0, Some(&profile));
+    let surface = match program {
+        None => delegate::open_host(model, mark, 0, 0, Some(profile), inherited),
+        Some(program) => {
+            delegate::open_program(model, mark, 0, 0, profile, program, args, inherited)
+        }
+    };
     if let Some(leaf) = find_leaf_mut(&mut model.tabs[model.active].root, id) {
         leaf.surface = surface;
     }
     model.terminal.show(surface);
-    true
+    surface
 }
 
 /// A tab whose pane is a shell a keeper holds: no shell is spawned.
@@ -80,6 +120,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .get(surface)
         .map(|host| (host.cols, host.rows))
         .unwrap_or((80, 24));
+    let group = local_group(model, &profile);
     let title = if kept_title.is_empty() {
         "rune-term".to_owned()
     } else {
@@ -104,7 +145,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
             rows,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
         fit: None,
         status,
@@ -113,6 +154,31 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
     model.active = model.tabs.len() - 1;
     model.terminal.show(surface);
     true
+}
+
+/// The group a local tab joins when its profile declares one: the group
+/// labeled with that name, never one a mux owns. `None` when the profile
+/// sets no group.
+fn local_group(model: &mut Model, profile: &str) -> Option<TabGroupId> {
+    let name = model.config.profile(profile)?.group.clone()?;
+    if let Some(id) = model
+        .tab_groups
+        .iter()
+        .find(|group| {
+            group.label == name && model.muxes.iter().all(|mux| mux.group != group.id)
+        })
+        .map(|group| group.id)
+    {
+        return Some(id);
+    }
+    let id = crate::mux::next_group_id();
+    model.tab_groups.push(crate::chrome::TabGroup {
+        id,
+        label: name,
+        collapsed: false,
+        lost: false,
+    });
+    Some(id)
 }
 
 fn apply_profile_for_new_tab(model: &mut Model, profile: &str) {
@@ -404,6 +470,19 @@ pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
         })
 }
 
+/// Where a new local surface starts: the active tab's directory, when the
+/// setting says so. A tmux group's panes take their directory from tmux.
+pub(crate) fn inherited_cwd(model: &Model) -> Option<String> {
+    if !model.config.settings.inherit_cwd {
+        return None;
+    }
+    let tab = model.tabs.get(model.active)?;
+    if tab.group.is_some() {
+        return None;
+    }
+    cwd(model, tab)
+}
+
 /// The tab holding a surface, for events that name a shell rather than a tab.
 pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
     model
@@ -483,6 +562,51 @@ pub fn restore_mru(model: &mut Model, index: usize) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Show a local shell's working directory as its tab's subtitle, when the
+/// program has not set one of its own: OSC 7 when the shell reports it,
+/// otherwise the OS's view of the foreground process's cwd.
+pub fn sync_cwd(model: &mut Model) -> bool {
+    let mut changed = false;
+    for tab in &mut model.tabs {
+        if tab.group.is_some() {
+            continue;
+        }
+        if tab.status.as_ref().is_some_and(|s| !s.subtitle.is_empty()) {
+            continue;
+        }
+        let Some(surface) = surface_of(tab) else {
+            continue;
+        };
+        let Some(dir) = model
+            .terminal
+            .get(surface)
+            .and_then(|host| host.surface.working_dir())
+        else {
+            continue;
+        };
+        let status = Some(TabStatus {
+            subtitle: shorten_home(&dir),
+            ..TabStatus::default()
+        });
+        if tab.status != status {
+            tab.status = status;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// `/Users/lu` becomes `~`, so a subtitle stays short.
+fn shorten_home(path: &str) -> String {
+    let Ok(home) = etcetera::home_dir() else {
+        return path.to_owned();
+    };
+    let home = home.to_string_lossy();
+    path.strip_prefix(home.as_ref())
+        .map(|rest| format!("~{rest}"))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// OSC title lands on the tab that owns the shell.
@@ -594,6 +718,65 @@ mod tests {
         model.terminal.shown_id().expect("shown surface")
     }
 
+    #[test]
+    fn a_local_tab_shows_the_shells_cwd_until_a_program_sets_a_subtitle() {
+        let mut model = host();
+        open(&mut model);
+        let surface = surface_of(&model.tabs[model.active]).unwrap();
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/work\x07");
+        assert!(sync_cwd(&mut model));
+        assert_eq!(
+            model.tabs[model.active].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("~/work"),
+            "the home directory shortens to ~"
+        );
+        // A second run with no change reports nothing.
+        assert!(!sync_cwd(&mut model));
+        // A program's own subtitle wins over the cwd.
+        model.tabs[model.active].status = Some(TabStatus {
+            subtitle: "idle · vibe".to_owned(),
+            ..TabStatus::default()
+        });
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/other\x07");
+        assert!(!sync_cwd(&mut model));
+        assert_eq!(
+            model.tabs[model.active].status.as_ref().map(|s| s.subtitle.as_str()),
+            Some("idle · vibe")
+        );
+    }
+
+    #[test]
+    fn a_profile_group_joins_its_tabs_and_only_theirs() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().group = Some("work".to_owned());
+        open(&mut model);
+        open(&mut model);
+        let first = model.tabs[model.tabs.len() - 2].group;
+        let second = model.tabs[model.tabs.len() - 1].group;
+        assert_eq!(first, second, "both tabs join the group");
+        assert!(first.is_some());
+        let id = first.unwrap();
+        assert_eq!(
+            model.tab_groups.iter().find(|g| g.id == id).map(|g| g.label.as_str()),
+            Some("work")
+        );
+        // A profile without a group stays ungrouped.
+        let mut model = host();
+        open(&mut model);
+        assert_eq!(model.tabs.last().unwrap().group, None);
+    }
+
     fn active_surface(model: &Model) -> SurfaceId {
         surface_of(&model.tabs[model.active]).expect("active tab surface")
     }
@@ -621,6 +804,29 @@ mod tests {
             mru: None,
         };
         assert_eq!(cwd(&model, &tab).as_deref(), Some("/srv/app"));
+    }
+
+    #[test]
+    fn a_new_shell_starts_where_the_active_shell_is() {
+        let mut model = host();
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file:///tmp/inherited\x07");
+        assert_eq!(inherited_cwd(&model).as_deref(), Some("/tmp/inherited"));
+
+        model.config.settings.inherit_cwd = false;
+        assert_eq!(inherited_cwd(&model), None, "the setting turns it off");
+        model.config.settings.inherit_cwd = true;
+
+        model.tabs[model.active].group = Some(TabGroupId(3));
+        assert_eq!(
+            inherited_cwd(&model),
+            None,
+            "tmux owns its panes' directory"
+        );
     }
 
     #[test]

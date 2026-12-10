@@ -1711,9 +1711,12 @@ mod tests {
             host.selecting = true;
             host.hover_link = Some(crate::hyperlink::HoverLink {
                 line: 0,
-                start: 0,
-                end: 1,
                 uri: "https://example.com".to_string(),
+                spans: vec![crate::hyperlink::LinkSpan {
+                    line: 0,
+                    start: 0,
+                    end: 1,
+                }],
             });
             host.hover_probe = Some((0, 0, None));
         }

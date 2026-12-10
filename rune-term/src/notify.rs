@@ -38,6 +38,7 @@ pub(crate) fn post(model: &mut Model, surface: SurfaceId, title: String, body: S
             title: notice_title,
             detail: notice_detail,
             source: Some(surface),
+            group: None,
         });
     }
 

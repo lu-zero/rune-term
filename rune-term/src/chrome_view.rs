@@ -89,7 +89,8 @@ pub fn split_focused(model: &mut Model, axis: Axis) -> bool {
         return false;
     };
     let profile = model.tabs.get(active).map(|t| t.profile.clone());
-    let surface = delegate::open_host(model, mark, cols, rows, profile.as_deref());
+    let cwd = crate::tabs::inherited_cwd(model);
+    let surface = delegate::open_host(model, mark, cols, rows, profile.as_deref(), cwd.as_deref());
     if let Some(leaf) = find_leaf_mut(&mut model.tabs[active].root, new_id) {
         leaf.surface = surface;
     }
@@ -163,10 +164,13 @@ fn link_address(link: &HoverLink, cell_px: (u16, u16), scale: f32, p: &Palette) 
     } else {
         link.uri.clone()
     };
+    let Some(span) = link.hovered() else {
+        return rune::el();
+    };
     let rect = rune_term_core::ime::caret_rect(
         (
-            u16::try_from(link.start).unwrap_or(0),
-            u16::try_from(link.line).unwrap_or(0),
+            u16::try_from(span.start).unwrap_or(0),
+            u16::try_from(span.line).unwrap_or(0),
         ),
         cell_px,
         scale,

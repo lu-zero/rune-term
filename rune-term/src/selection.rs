@@ -60,6 +60,7 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
                     IMAGE_LIMIT / 1024
                 ),
                 source: None,
+                group: None,
             });
             tx.live_only();
             return;

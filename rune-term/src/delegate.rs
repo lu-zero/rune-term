@@ -4,6 +4,7 @@
 #[cfg(feature = "pty")]
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -100,6 +101,10 @@ pub struct Shared {
     active_surface: Mutex<Option<SurfaceId>>,
     #[cfg(feature = "pty")]
     tab_index: Mutex<HashMap<SurfaceId, usize>>,
+    /// Where a surface sits in its tab's split tree at handover: the leaf's
+    /// id and the tab's shape, so a restart can rebuild the split.
+    #[cfg(feature = "pty")]
+    tab_shape: Mutex<HashMap<SurfaceId, (u32, String)>>,
     #[cfg(feature = "pty")]
     sessions: Mutex<Vec<crate::session_state::SavedSession>>,
     window_size: Mutex<Option<(f32, f32)>>,
@@ -124,7 +129,7 @@ pub(crate) enum HostEvent {
     Close(SurfaceId),
     Clipboard {
         kind: ClipboardType,
-        len: usize,
+        text: String,
     },
     Mux {
         group: crate::chrome::TabGroupId,
@@ -208,6 +213,8 @@ impl Shared {
             active_surface: Mutex::new(None),
             #[cfg(feature = "pty")]
             tab_index: Mutex::new(HashMap::new()),
+            #[cfg(feature = "pty")]
+            tab_shape: Mutex::new(HashMap::new()),
             #[cfg(feature = "pty")]
             sessions: Mutex::new(Vec::new()),
             window_size: Mutex::new(None),
@@ -345,6 +352,24 @@ impl Shared {
             .get(&surface)
             .copied()
             .unwrap_or(usize::MAX)
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn note_tab_shape(&self, surface: SurfaceId, leaf: u32, tree: String) {
+        self.tab_shape
+            .lock()
+            .expect("tab shape")
+            .insert(surface, (leaf, tree));
+    }
+
+    /// The surface's leaf id and tab shape at the last frame.
+    #[cfg(feature = "pty")]
+    pub(crate) fn tab_shape(&self, surface: SurfaceId) -> Option<(u32, String)> {
+        self.tab_shape
+            .lock()
+            .expect("tab shape")
+            .get(&surface)
+            .cloned()
     }
 
     pub(crate) fn is_mux(&self, surface: SurfaceId) -> bool {
@@ -537,9 +562,7 @@ impl SurfaceDelegate for Delegate {
     }
 
     fn clipboard_write(&self, _surface: SurfaceId, kind: ClipboardType, text: String) {
-        let len = text.len();
-        drop(text);
-        self.shared.push(HostEvent::Clipboard { kind, len });
+        self.shared.push(HostEvent::Clipboard { kind, text });
     }
 
     fn close_surface(&self, surface: SurfaceId) {
@@ -594,7 +617,7 @@ pub fn setup(model: &mut Model, waker: Waker) {
         crate::mux::attach_queued(model);
         return;
     }
-    let id = open_host(model, PANE_MARK, 0, 0, Some(&profile));
+    let id = open_host(model, PANE_MARK, 0, 0, Some(&profile), None);
     crate::chrome_view::attach_initial(model, id);
     crate::mux::attach_queued(model);
 }
@@ -634,6 +657,39 @@ pub(crate) fn surface_desc_for(
     desc
 }
 
+/// The description a new local surface opens with: the profile's settings,
+/// its directory, overridden by an inherited one.
+pub(crate) fn open_desc(
+    model: &Model,
+    profile: &str,
+    cols: u16,
+    rows: u16,
+    cwd: Option<&str>,
+) -> SurfaceDesc {
+    let resolved = model.config.resolve_profile(profile);
+    let mut desc = surface_desc_for(
+        &resolved,
+        cols,
+        rows,
+        model.config.settings.scrollback_lines,
+    );
+    if let Some(cwd) = cwd {
+        desc.working_dir = Some(expand_tilde(cwd));
+    }
+    desc
+}
+
+/// The OSC 7577 token a spawned pane offers: vibe scrubs it from the
+/// program's own environment and tags its resume records with it. Only
+/// ever needs to differ from every other pane's, so it hashes the
+/// process id with a per-pane counter.
+fn resume_token() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 fn expand_tilde(path: &str) -> String {
     let rest = match path.strip_prefix('~') {
         Some("") => None,
@@ -652,45 +708,81 @@ fn expand_tilde(path: &str) -> String {
 }
 
 /// One surface, one damage flag, one effect mark.
+/// The colors the parser reports for color queries, from the profile's
+/// palette, so a query burst is answered on the parse thread.
+pub(crate) fn set_query_palette(model: &Model, surface: &term_vt::Surface, profile: &str) {
+    let palette = model.config.resolve_palette_for(profile);
+    surface.set_query_palette(palette.fg, palette.bg);
+}
+
 pub(crate) fn open_host(
     model: &mut Model,
     mark: u32,
     cols: u16,
     rows: u16,
     profile: Option<&str>,
+    cwd: Option<&str>,
 ) -> SurfaceId {
     let profile = profile
         .map(str::to_owned)
         .unwrap_or_else(|| model.config.default_profile_name().to_owned());
-    let resolved = model.config.resolve_profile(&profile);
-    let desc = surface_desc_for(
-        &resolved,
-        cols,
-        rows,
-        model.config.settings.scrollback_lines,
-    );
+    let desc = open_desc(model, &profile, cols, rows, cwd);
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    set_query_palette(model, &surface, &profile);
     #[cfg(feature = "pty")]
-    {
-        let mut extra = Vec::new();
-        if model
-            .config
-            .profile(&profile)
-            .is_some_and(|profile| profile.browse)
-        {
-            extra.push((
-                "BROWSER".to_owned(),
-                crate::settings::BROWSER_HELPER.to_owned(),
-            ));
-        }
-        let link =
-            crate::link::PtyLink::spawn_with_env(surface, &desc, Arc::clone(&model.shared), extra)
-                .expect("spawn shell");
-        model.shared.insert_link(id, link);
-        model.shared.note_profile(id, profile);
-    }
+    spawn_link(model, surface, id, &desc, &profile);
     id
+}
+
+/// A local tab whose pane runs `program` directly, with the profile's
+/// settings and directory: a vibe session tab does this.
+pub(crate) fn open_program(
+    model: &mut Model,
+    mark: u32,
+    cols: u16,
+    rows: u16,
+    profile: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> SurfaceId {
+    let mut desc = open_desc(model, profile, cols, rows, cwd);
+    desc.shell = Some(program.to_owned());
+    desc.args = args.to_vec();
+    let surface = open_bare(model, mark, cols, rows, &desc);
+    let id = surface.id();
+    set_query_palette(model, &surface, profile);
+    #[cfg(feature = "pty")]
+    spawn_link(model, surface, id, &desc, profile);
+    id
+}
+
+#[cfg(feature = "pty")]
+fn spawn_link(
+    model: &mut Model,
+    surface: Arc<term_vt::Surface>,
+    id: SurfaceId,
+    desc: &SurfaceDesc,
+    profile: &str,
+) {
+    let mut extra = Vec::new();
+    extra.push(("OSC7577_TOKEN".to_owned(), resume_token()));
+    if model
+        .config
+        .profile(profile)
+        .is_some_and(|profile| profile.browse)
+    {
+        extra.push((
+            "BROWSER".to_owned(),
+            crate::settings::BROWSER_HELPER.to_owned(),
+        ));
+    }
+    let link =
+        crate::link::PtyLink::spawn_with_env(surface, desc, Arc::clone(&model.shared), extra)
+            .expect("spawn shell");
+    model.shared.insert_link(id, link);
+    model.shared.note_profile(id, profile.to_owned());
 }
 
 /// One surface that belongs to a keeper-held shell: no spawn; the link takes
@@ -720,14 +812,24 @@ pub(crate) fn open_adopted(
     .expect("adopted link");
     model.shared.insert_link(id, link);
     if let Some(profile) = &ad.profile {
+        set_query_palette(model, &surface, profile);
         model.shared.note_profile(id, profile.clone());
     }
-    surface.inject_output(&ad.scrollback);
+    // Modes before the grid: a program on the alternate screen hands its
+    // cells over on that screen, so the switch must happen before the
+    // replay, or ?1049h clears what was just written.
     crate::handover::restore_mode(&surface, ad.mode);
+    surface.inject_output(&ad.scrollback);
     surface.inject_output(&ad.blob);
     surface.scroll(ad.offset as i32);
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
+    }
+    // A program that reports focus re-sends its title on a focus cycle;
+    // the adopted pane missed the original one, so nudge it once. Only
+    // when focus events are on: otherwise the bytes would be keystrokes.
+    if ad.mode & crate::handover::FOCUS_IN_OUT != 0 {
+        surface.write(b"\x1b[I\x1b[O");
     }
     id
 }
@@ -755,6 +857,7 @@ pub(crate) fn handover_all() {
             continue;
         };
         let (title, subtitle) = shared.tab_text(id);
+        let (leaf, tree) = shared.tab_shape(id).unwrap_or_default();
         crate::handover::hand_over_fd(
             master,
             shell,
@@ -764,6 +867,8 @@ pub(crate) fn handover_all() {
             shared.mode_of(id),
             active == Some(id),
             shared.tab_index(id),
+            leaf,
+            &tree,
             grid.as_bytes(),
             offset,
             &dir,
@@ -844,7 +949,11 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(feature = "pty")]
     model.shared.resize_links(&mut model.terminal);
+    crate::mux::report_restored(model);
     crate::mux::report(model);
+    if crate::tabs::sync_cwd(model) {
+        chrome = true;
+    }
     if crate::scrollback::refresh(model, now, tx) {
         chrome = true;
     }
@@ -867,6 +976,15 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             if let Some(surface) = crate::tabs::surface_of(tab) {
                 model.shared.note_tab_index(surface, index);
             }
+            crate::tabs::walk(&tab.root, &mut |leaf| {
+                if leaf.surface != 0 {
+                    model.shared.note_tab_shape(
+                        leaf.surface,
+                        leaf.id.0,
+                        crate::handover::encode_shape(&tab.root),
+                    );
+                }
+            });
         }
         model.shared.note_sessions(crate::mux::snapshot(model));
         for surface in surfaces {
@@ -923,11 +1041,10 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::ZERO);
             true
         }
-        HostEvent::Clipboard { kind, len, .. } => {
-            eprintln!("clipboard write dropped ({kind:?}, {len} bytes)");
-            #[cfg(all(test, not(feature = "pty")))]
-            record_clipboard_drop(kind, len);
-            false
+        HostEvent::Clipboard { kind, text } => {
+            record_clipboard_write(kind, &text);
+            tx.copy(text);
+            true
         }
     }
 }
@@ -1072,6 +1189,28 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
             changed
         }
         Action::CommandFinished { .. } => false,
+        Action::ProgramResume(record) => {
+            let replaced = model
+                .pane_resume
+                .get(&id)
+                .is_some_and(|old| !old.clear && old.pid != record.pid);
+            if record.clear || replaced {
+                // The program that owned the status record is gone: a
+                // user-initiated exit clears it, and a record from another
+                // pid means that program replaced it.
+                model.pane_resume.remove(&id);
+                model.pane_status.remove(&id);
+                crate::tabs::set_status(model, id, None);
+                #[cfg(feature = "pty")]
+                model.shared.note_tab_text(id, model);
+                return true;
+            }
+            let changed = model.pane_resume.get(&id) != Some(&record);
+            if changed {
+                model.pane_resume.insert(id, record);
+            }
+            changed
+        }
     }
 }
 
@@ -1105,12 +1244,15 @@ fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
 }
 
 #[cfg(all(test, not(feature = "pty")))]
-static CLIPBOARD_DROP: Mutex<Option<(ClipboardType, usize)>> = Mutex::new(None);
+static CLIPBOARD_WRITE: Mutex<Option<(ClipboardType, String)>> = Mutex::new(None);
 
 #[cfg(all(test, not(feature = "pty")))]
-fn record_clipboard_drop(kind: ClipboardType, len: usize) {
-    *CLIPBOARD_DROP.lock().expect("clipboard drop") = Some((kind, len));
+fn record_clipboard_write(kind: ClipboardType, text: &str) {
+    *CLIPBOARD_WRITE.lock().expect("clipboard write") = Some((kind, text.to_owned()));
 }
+
+#[cfg(any(not(test), feature = "pty"))]
+fn record_clipboard_write(_kind: ClipboardType, _text: &str) {}
 
 #[cfg(all(test, not(feature = "pty")))]
 mod tests {
@@ -1140,8 +1282,8 @@ mod tests {
     }
 
     #[test]
-    fn osc52_drops_the_payload_and_keeps_the_length() {
-        *CLIPBOARD_DROP.lock().expect("clipboard drop") = None;
+    fn osc52_stores_the_payload_on_the_clipboard() {
+        *CLIPBOARD_WRITE.lock().expect("clipboard write") = None;
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         {
@@ -1149,12 +1291,72 @@ mod tests {
             // "hello" in base64. The child asks the host to store it.
             host.surface.inject_output(b"\x1b]52;c;aGVsbG8=\x07");
         }
-        poll(&mut model, 0.0, &mut Tx::default());
-        assert!(model.shared.take_output().is_empty());
+        let mut tx = Tx::default();
+        poll(&mut model, 0.0, &mut tx);
         assert_eq!(
-            *CLIPBOARD_DROP.lock().expect("clipboard drop"),
-            Some((ClipboardType::Clipboard, 5))
+            *CLIPBOARD_WRITE.lock().expect("clipboard write"),
+            Some((ClipboardType::Clipboard, "hello".to_owned()))
         );
+    }
+
+    #[test]
+    fn osc7577_keeps_and_clears_the_pane_resume_record() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.primary().unwrap().surface.id();
+
+        // argv `vibe --resume s1` and cwd `/tmp`, both base64.
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(
+                b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
+            );
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        let record = model.pane_resume.get(&surface).expect("the record");
+        assert_eq!(
+            record.argv,
+            vec!["vibe".to_owned(), "--resume".to_owned(), "s1".to_owned()]
+        );
+        assert_eq!(record.cwd.as_deref(), Some("/tmp"));
+
+        // A status report from the same program, then its exit: the
+        // `clear=1` record drops both the resume record and the status.
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7501;state=idle:app=vibe\x07");
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        assert!(model.pane_status.contains_key(&surface));
+
+        model
+            .terminal
+            .primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7577;clear=1\x07");
+        assert!(poll(&mut model, 0.0, &mut Tx::default()));
+        assert!(model.pane_resume.get(&surface).is_none());
+        assert!(
+            model.pane_status.get(&surface).is_none(),
+            "the exiting program's status is dropped too"
+        );
+    }
+
+    #[test]
+    fn an_inherited_cwd_wins_over_the_profile_directory() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().cwd = Some("/srv/app".into());
+        let desc = open_desc(&model, &profile, 0, 0, Some("/tmp/inherited"));
+        assert_eq!(desc.working_dir.as_deref(), Some("/tmp/inherited"));
+        let desc = open_desc(&model, &profile, 0, 0, None);
+        assert_eq!(desc.working_dir.as_deref(), Some("/srv/app"));
     }
 
     #[test]
