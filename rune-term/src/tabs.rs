@@ -198,7 +198,20 @@ pub fn select(model: &mut Model, index: usize) -> bool {
     model.active = index;
     apply_active_profile(model);
     show_active(model);
+    clear_bell(model, index);
     true
+}
+
+/// A tab's bell is answered by looking at it: clear the dot when selected.
+pub fn clear_bell(model: &mut Model, index: usize) {
+    let Some(tab) = model.tabs.get(index) else {
+        return;
+    };
+    for surface in surfaces_of(&tab.root) {
+        if let Some(host) = model.terminal.get_mut(surface) {
+            host.bell = false;
+        }
+    }
 }
 
 /// `1` is the first tab.
@@ -479,6 +492,26 @@ pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
         .filter(|cwd| !cwd.trim().is_empty())
 }
 
+/// Flag a chrome redraw when any tab's caption cwd changed (a `cd` in a
+/// pane). The strip re-renders only when told, so without this the caption
+/// goes stale until something else touches the strip.
+pub fn sync_cwd_chrome(model: &mut Model) -> bool {
+    let mut changed = false;
+    for tab in &model.tabs {
+        let Some(surface) = surface_of(tab).or(tab.mru) else {
+            continue;
+        };
+        let Some(cwd) = cwd(model, tab) else {
+            continue;
+        };
+        if model.cwd_seen.get(&surface).map(String::as_str) != Some(&cwd) {
+            model.cwd_seen.insert(surface, cwd);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Where a new local surface starts: the active tab's directory, when the
 /// setting says so. A tmux group's panes take their directory from tmux.
 pub(crate) fn inherited_cwd(model: &Model) -> Option<String> {
@@ -680,6 +713,45 @@ mod tests {
 
     fn shown(model: &Model) -> SurfaceId {
         model.terminal.shown_id().expect("shown surface")
+    }
+
+    /// A cd in a pane changes the caption cwd and flags a strip redraw;
+    /// without the flag the strip would show the stale path until something
+    /// else repaints it.
+    /// The bell dot is answered by looking at the tab: selecting it clears.
+    #[test]
+    fn selecting_a_tab_clears_its_bell_dot() {
+        let mut model = host();
+        open(&mut model);
+        let s0 = surface_of(&model.tabs[0]).unwrap();
+        model.terminal.get_mut(s0).unwrap().bell = true;
+        // open() left the new tab active; selecting tab 0 answers the bell.
+        assert!(select(&mut model, 0));
+        assert!(!model.terminal.get(s0).unwrap().bell, "the dot stayed");
+    }
+
+    #[test]
+    fn a_cwd_change_flags_a_chrome_redraw() {
+        let mut model = host();
+        open(&mut model);
+        let surface = surface_of(&model.tabs[model.active]).unwrap();
+        assert!(sync_cwd_chrome(&mut model) == false || model.cwd_seen.is_empty());
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/usr\x07");
+        assert!(sync_cwd_chrome(&mut model), "first cwd flags a redraw");
+        assert!(!sync_cwd_chrome(&mut model), "unchanged cwd does not");
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/var\x07");
+        assert!(sync_cwd_chrome(&mut model), "a cd flags a redraw");
+        assert_eq!(model.cwd_seen.get(&surface).map(String::as_str), Some("/var"));
     }
 
     #[test]

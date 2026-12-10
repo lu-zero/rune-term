@@ -47,7 +47,9 @@ The public-item documentation sweep is recorded in
       shortened to `~`); for a local pane the cwd is the foreground
       process's cwd on its pty (`PtyLink::cwd`, no integration needed),
       with OSC 7 taking precedence when the shell sends it; a mux pane has
-      no local pty, so there only OSC 7 counts. The fork's OSC 7 host
+      no local pty, so there only OSC 7 counts; a change flags a chrome
+      redraw (`sync_cwd_chrome`), since the strip repaints only when poll
+      reports a change. The fork's OSC 7 host
       check accepts the short or FQDN form either way (macOS bash reports
       \$HOSTNAME short, gethostname returns the FQDN). Search, hover, preedit,
       and images stay on the focused pane.
