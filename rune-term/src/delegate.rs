@@ -270,6 +270,17 @@ impl Shared {
     }
 
     #[cfg(feature = "pty")]
+    /// The pane's foreground process cwd, when its link is a local pty.
+    #[cfg(feature = "pty")]
+    pub(crate) fn cwd_of(&self, id: SurfaceId) -> Option<String> {
+        self.links
+            .lock()
+            .expect("links")
+            .get(&id)
+            .and_then(|link| link.cwd())
+    }
+
+    #[cfg(feature = "pty")]
     pub(crate) fn insert_link(&self, id: SurfaceId, link: crate::link::PtyLink) {
         self.links.lock().expect("links").insert(id, link);
     }
@@ -1709,6 +1720,26 @@ mod pty_tests {
     use super::*;
     use crate::model;
     use std::time::{Duration, Instant};
+
+    /// The local cwd source: the foreground process's cwd on the pane's
+    /// pty, no OSC 7 needed — what the grouped caption shows.
+    #[test]
+    fn a_links_cwd_is_the_foreground_process_cwd() {
+        let (shared, _engine, surface) = shell("sleep 5");
+        let mut dir = None;
+        for _ in 0..20 {
+            dir = shared.cwd_of(surface.id());
+            if dir.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let dir = dir.expect("foreground-process cwd");
+        assert_eq!(
+            std::fs::canonicalize(&dir).ok().as_deref(),
+            std::env::current_dir().ok().as_deref()
+        );
+    }
 
     fn shell(script: &str) -> (Arc<Shared>, term_vt::Engine, Arc<term_vt::Surface>) {
         let shared = Shared::new();

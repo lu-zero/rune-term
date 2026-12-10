@@ -1408,10 +1408,9 @@ impl Surface {
         self.terminal.lock().selection_to_string()
     }
 
-    /// The shell's current working directory: OSC 7 when the shell reports
-    /// it, otherwise the OS's view of the foreground process's cwd (so it
-    /// works without any shell integration). Used by session persistence to
-    /// restore each surface in the directory it was left in.
+    /// The shell's current working directory, from OSC 7 when the shell
+    /// integration reports it. Used by session persistence to restore each
+    /// surface in the directory it was left in.
     pub fn working_dir(&self) -> Option<String> {
         let reported = self
             .terminal

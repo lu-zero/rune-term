@@ -1517,12 +1517,16 @@ mod tests {
         let tab = model.tabs[model.active].clone();
         assert_eq!(thin_caption(&model, &tab), local_host(), "no cwd yet");
         let surface = crate::tabs::surface_of(&model.tabs[model.active]).unwrap();
+        // What the bash integration emits: the short $HOSTNAME, while
+        // gethostname may return the FQDN — both must be accepted.
+        let host = local_host();
+        let short = host.split('.').next().unwrap_or(&host);
         model
             .terminal
             .get(surface)
             .unwrap()
             .surface
-            .inject_output(b"\x1b]7;file://localhost/Users/lu_zero/work\x07");
+            .inject_output(format!("\x1b]7;file://{short}/Users/lu_zero/work\x07").as_bytes());
         let tab = model.tabs[model.active].clone();
         let home = etcetera::home_dir().expect("home");
         let expected_cwd = if home.to_string_lossy().as_ref() == "/Users/lu_zero" {
