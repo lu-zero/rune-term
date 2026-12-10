@@ -1059,6 +1059,13 @@ impl Surface {
         }
     }
 
+    /// Whether the cursor blinks now (DECSCUSR or `?12`), as the last
+    /// [`Action::CursorBlinkingChange`] saw it. The host reads it on that
+    /// event rather than toggling its own copy.
+    pub fn cursor_blinks(&self) -> bool {
+        self.terminal.lock().blinking_cursor
+    }
+
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
     /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2

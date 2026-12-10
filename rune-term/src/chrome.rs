@@ -158,8 +158,11 @@ pub struct TabGroup {
 }
 
 /// What a program reported for a tab's status line, ready for the strip to draw.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TabStatus {
+    /// The program's own name for the session, from OSC 7501's `title`.
+    /// Shown in place of the tab's title while it is set.
+    pub title: String,
     /// Short text under the tab's title.
     pub subtitle: String,
     /// Icon or label for the activity indicator.
@@ -744,6 +747,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                     .child(
                         text(caption)
                             .key(format!("tab-group-collapsed-caption-{}", group.label))
+                            .font(crate::settings_ui::kit(p).ty.caption())
                             .grow(1.0)
                             .min_w(0.0)
                             .color(caption_color)
@@ -899,6 +903,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             let subtitle = status.subtitle.clone();
             let line = text(subtitle.clone())
                 .key(format!("tab-subtitle-{index}"))
+                .font(crate::settings_ui::kit(p).ty.caption())
                 .min_w(0.0)
                 .color(theme::linear(p.muted))
                 .truncate();
@@ -1438,14 +1443,23 @@ fn thin_caption(model: &Model, tab: &Tab) -> String {
     }
 }
 
-fn tab_caption(model: &Model, index: usize) -> String {
+/// The text a tab's title line draws: the program's OSC 7501 title, else the
+/// terminal title, else what this window knows of the tab.
+pub(crate) fn tab_caption(model: &Model, index: usize) -> String {
     let Some(tab) = model.tabs.get(index) else {
         return "rune-term".to_string();
     };
-    let title = if tab.title.trim().is_empty() {
-        fallback_caption(model, tab)
-    } else {
-        tab.title.clone()
+    // A program that names its session in OSC 7501 owns the tab's name; the
+    // OSC title and the fallback are for when it sends none.
+    let reported = tab
+        .status
+        .as_ref()
+        .map(|status| status.title.trim())
+        .filter(|title| !title.is_empty());
+    let title = match reported {
+        Some(title) => title.to_owned(),
+        None if tab.title.trim().is_empty() => fallback_caption(model, tab),
+        None => tab.title.clone(),
     };
     let bell = crate::tabs::surface_of(tab)
         .and_then(|id| model.terminal.get(id))
@@ -1994,6 +2008,40 @@ mod tests {
         );
     }
 
+    /// The active tab's box, title and subtitle draw at the same sizes as
+    /// an inactive neighbor's: only color and border differ.
+    #[test]
+    fn the_active_tab_matches_the_others_in_size() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        while model.tabs.len() < 3 {
+            crate::tabs::open(&mut model);
+        }
+        for (index, subtitle) in [(0usize, "idle · opencode"), (1, "done · maki")] {
+            model.tabs[index].status = Some(TabStatus {
+                subtitle: subtitle.to_owned(),
+                ..TabStatus::default()
+            });
+        }
+        let mut rt = Runtime::new(model, view, (1400.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Widths follow the flex share; heights must not.
+        let height = |key: &str| rt.find(key).expect(key).1;
+        let active_box = height("tab-0");
+        let idle_box = height("tab-1");
+        assert_eq!(active_box, idle_box, "tab box heights differ");
+        assert_eq!(
+            height("tab-label-0"),
+            height("tab-label-1"),
+            "title heights differ"
+        );
+        assert_eq!(
+            height("tab-subtitle-0"),
+            height("tab-subtitle-1"),
+            "subtitle heights differ"
+        );
+    }
+
     #[test]
     fn a_thin_collapsed_group_of_three_dots_into_two_columns() {
         let mut model = host();
@@ -2205,6 +2253,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: Some(0x00_FF_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
         model
             .pane_status
@@ -2306,6 +2355,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: None,
             detail: "reading files".to_owned(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2400,6 +2450,7 @@ mod tests {
             indicator: "working".to_owned(),
             color: Some(0xFF_95_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);

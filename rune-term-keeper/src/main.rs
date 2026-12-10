@@ -33,6 +33,7 @@ fn main() {
         .expect("--shell PID");
     let profile = arg("--profile");
     let title = arg("--title").unwrap_or_default();
+    // The tab status as JSON (older rune-term sent plain text).
     let subtitle = arg("--subtitle").unwrap_or_default();
     let mode = arg("--mode")
         .and_then(|value| value.parse().ok())

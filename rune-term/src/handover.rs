@@ -30,9 +30,9 @@ pub(crate) struct Adopted {
     pub(crate) fd: File,
     pub(crate) shell: u32,
     pub(crate) profile: Option<String>,
-    /// The tab title and subtitle the shell last showed.
+    /// The tab title and status the shell last showed.
     pub(crate) title: String,
-    pub(crate) subtitle: String,
+    pub(crate) status: Option<TabStatus>,
     /// Terminal mode bits, so mouse and scroll control survive the restart.
     pub(crate) mode: u32,
     /// Whether this pane's tab was active when the app handed over.
@@ -274,7 +274,7 @@ pub(crate) fn adopt(model: &mut Model) {
                 if initial_pane {
                     let profile = ad.profile.clone();
                     let title = ad.title.clone();
-                    let subtitle = ad.subtitle.clone();
+                    let status = ad.status.clone();
                     let id = delegate::open_adopted(model, PANE_MARK, ad);
                     order.push((id, index, focused_shell));
                     crate::chrome_view::attach_initial(model, id);
@@ -285,11 +285,8 @@ pub(crate) fn adopt(model: &mut Model) {
                         if !title.is_empty() {
                             tab.title = title;
                         }
-                        if !subtitle.is_empty() {
-                            tab.status = Some(TabStatus {
-                                subtitle,
-                                ..TabStatus::default()
-                            });
+                        if status.is_some() {
+                            tab.status = status;
                         }
                         tab.mru = Some(id);
                     }
@@ -312,10 +309,10 @@ pub(crate) fn adopt(model: &mut Model) {
         let Some((root, focused_surface)) = open_split(model, &shape, &mut kept, initial) else {
             continue;
         };
-        let (title, subtitle, profile) = kept
+        let (title, status, profile) = kept
             .values()
             .next()
-            .map(|ad| (ad.title.clone(), ad.subtitle.clone(), ad.profile.clone()))
+            .map(|ad| (ad.title.clone(), ad.status.clone(), ad.profile.clone()))
             .unwrap_or_default();
         let focused_leaf = leaf_at(&root, focused_surface).map(|leaf| leaf.id);
         if initial {
@@ -331,11 +328,8 @@ pub(crate) fn adopt(model: &mut Model) {
             if !title.is_empty() {
                 tab.title = title;
             }
-            if !subtitle.is_empty() {
-                tab.status = Some(TabStatus {
-                    subtitle,
-                    ..TabStatus::default()
-                });
+            if status.is_some() {
+                tab.status = status;
             }
         } else {
             model.tabs.push(Tab {
@@ -346,14 +340,7 @@ pub(crate) fn adopt(model: &mut Model) {
                 group: None,
                 window: None,
                 fit: None,
-                status: if subtitle.is_empty() {
-                    None
-                } else {
-                    Some(TabStatus {
-                        subtitle,
-                        ..TabStatus::default()
-                    })
-                },
+                status,
                 mru: Some(focused_surface),
             });
             model.active = model.tabs.len() - 1;
@@ -531,11 +518,19 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         .unwrap_or_default();
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
-    let subtitle = line
+    // The status is JSON now; a keeper from before it wrote plain text, which
+    // stays the subtitle alone.
+    let status = line
         .strip_prefix("subtitle=")
         .map(str::trim_end)
         .map(unescape)
-        .unwrap_or_default();
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            serde_json::from_str(&text).unwrap_or_else(|_| TabStatus {
+                subtitle: text,
+                ..TabStatus::default()
+            })
+        });
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mode = line
@@ -581,7 +576,7 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         shell,
         profile,
         title,
-        subtitle,
+        status,
         mode,
         active,
         index,
@@ -924,7 +919,10 @@ fn pua_icon_survives_handover_replay() {
         };
         assert_eq!(adopted.shell, shell);
         assert_eq!(adopted.title, "OC | Salvage\ncodebase");
-        assert_eq!(adopted.subtitle, "working · opencode");
+        assert_eq!(
+            adopted.status.as_ref().map(|status| status.subtitle.as_str()),
+            Some("working · opencode")
+        );
         assert_eq!(adopted.mode, 1 << 3 | 1 << 5);
         assert!(adopted.active);
         assert_eq!(adopted.index, 0);

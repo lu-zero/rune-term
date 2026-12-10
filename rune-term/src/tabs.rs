@@ -111,7 +111,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .clone()
         .unwrap_or_else(|| model.config.default_profile_name().to_string());
     let kept_title = ad.title.clone();
-    let kept_subtitle = ad.subtitle.clone();
+    let kept_status = ad.status.clone();
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
     let surface = delegate::open_adopted(model, mark, ad);
@@ -126,14 +126,7 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
     } else {
         kept_title
     };
-    let status = if kept_subtitle.is_empty() {
-        None
-    } else {
-        Some(TabStatus {
-            subtitle: kept_subtitle,
-            ..TabStatus::default()
-        })
-    };
+    let status = kept_status.filter(|status| *status != TabStatus::default());
     model.tabs.push(Tab {
         title,
         profile,
@@ -564,6 +557,52 @@ pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
         .get(&surface)
         .or_else(|| model.pane_nested.get(&surface).map(|(_, status)| status))
         .cloned()
+}
+
+/// Drop every 7501 record of `surface` and the OSC title its program set,
+/// then show what is left. A prompt, a RIS and a 7577 clear all land here:
+/// each means the program that reported is gone, so the root goes with its
+/// nested records and the title falls back to the shell's.
+pub fn reset_program_text(model: &mut Model, surface: SurfaceId) -> bool {
+    let records =
+        model.pane_status.remove(&surface).is_some() | model.pane_nested.remove(&surface).is_some();
+    let title = match model.terminal.get_mut(surface) {
+        Some(host) if !host.title.is_empty() => {
+            host.title.clear();
+            true
+        }
+        _ => false,
+    };
+    let followed = follow_pane(model, surface);
+    records || title || followed
+}
+
+/// Show `surface` and make the tab's title and status those of that pane.
+/// Every pane switch goes through here: assigning them one at a time left the
+/// tab on the old pane's title whenever the new one had none.
+pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
+    let Some(index) = tab_of_surface(model, surface) else {
+        return false;
+    };
+    let mut changed = model.tabs[index].mru != Some(surface);
+    model.tabs[index].mru = Some(surface);
+    let title = model
+        .terminal
+        .get(surface)
+        .map(|host| host.title.clone())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_default();
+    let status = shown_status(model, surface);
+    let tab = &mut model.tabs[index];
+    if tab.title != title {
+        tab.title = title;
+        changed = true;
+    }
+    if tab.status != status {
+        tab.status = status;
+        changed = true;
+    }
+    changed
 }
 
 /// Set or clear the status shown by the tab that owns `surface`.

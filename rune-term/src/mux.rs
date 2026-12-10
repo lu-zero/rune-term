@@ -810,9 +810,7 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
     };
     if model.muxes[index].retries > 0 {
         model.muxes[index].retries = 0;
-        if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-            entry.lost = false;
-        }
+        set_lost(model, group, false);
         model.notices.retain(|notice| notice.group != Some(group));
     }
     match update {
@@ -881,6 +879,14 @@ fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>
     // No group on the notice: a group would offer a Reconnect action, and
     // reconnecting does not fix a server option.
     notify(model, format!("{program} option `{name}`"), detail);
+}
+
+/// Mark a group's link up or down in the one place that owns the flag, so the
+/// strip's greyed state and the retry count cannot disagree.
+fn set_lost(model: &mut Model, group: TabGroupId, lost: bool) {
+    if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
+        entry.lost = lost;
+    }
 }
 
 /// A window's layout is the basis scaled to its size, the multiplexer's even
@@ -1242,9 +1248,7 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
         end(model, index, tx);
         return true;
     }
-    if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-        entry.lost = true;
-    }
+    set_lost(model, group, true);
     if roams {
         model.muxes[index].retries += 1;
         relink(model, index, Duration::from_secs(1 << retries.min(5)));
@@ -1260,9 +1264,7 @@ pub(crate) fn reconnect(model: &mut Model, index: usize) {
     };
     if relink(model, at, Duration::ZERO) {
         let group = model.muxes[at].group;
-        if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-            entry.lost = false;
-        }
+        set_lost(model, group, false);
     }
 }
 
@@ -2498,6 +2500,31 @@ mod tests {
         );
         assert_eq!(model.tabs[model.active].window, Some(1));
         assert!(!model.muxes[0].new_window_pending, "the listing answered");
+    }
+
+    /// A listing after a loss clears the greyed flag and the retry count
+    /// together: one link state, not two that can drift.
+    #[test]
+    fn a_listing_after_a_loss_clears_the_grey_and_the_retries() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Session("work".to_owned()));
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        model
+            .shared
+            .push_mux_lost(group, "connection lost".to_owned());
+        delegate::poll(&mut model, 0.0, &mut Tx::default());
+        assert!(model
+            .tab_groups
+            .iter()
+            .any(|entry| entry.id == group && entry.lost));
+        model.muxes[0].retries = 1;
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        assert!(!model
+            .tab_groups
+            .iter()
+            .any(|entry| entry.id == group && entry.lost));
+        assert_eq!(model.muxes[0].retries, 0);
     }
 
     /// A session reattached at startup must not take focus on its first
