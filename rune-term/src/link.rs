@@ -359,6 +359,14 @@ fn env() -> Vec<(String, String)> {
     vec![
         ("TERM".to_owned(), crate::term_name().to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
+        // How programs like maki, opencode or Vibe name the terminal they
+        // run in; WezTerm, iTerm2, Ghostty and kitty set the same kind of
+        // variable. A multiplexer overwrites it for its own panes.
+        ("TERM_PROGRAM".to_owned(), "rune-term".to_owned()),
+        (
+            "TERM_PROGRAM_VERSION".to_owned(),
+            env!("CARGO_PKG_VERSION").to_owned(),
+        ),
     ]
 }
 
