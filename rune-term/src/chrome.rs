@@ -1579,7 +1579,40 @@ fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El
             crate::tabs::open(model, window);
             crate::tabs::reveal(model, window, tx);
         })
+        // A right-click offers the profiles instead of opening the default.
+        .on_secondary_press_local(move |model: &mut Model, point, tx| {
+            new_tab_menu(model, window, point.window(), tx);
+        })
         .child(text("+").color(theme::linear(p.muted)))
+}
+
+/// The `+` button's right-click: a new tab in any registered profile, the
+/// default first and marked as such.
+fn new_tab_menu(
+    model: &Model,
+    window: crate::model::WindowId,
+    at: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    let default = model.config.default_profile_name().to_owned();
+    let mut names: Vec<String> = model.config.profile_names().map(str::to_owned).collect();
+    names.sort_by_key(|name| (name != &default, name.clone()));
+    let mut menu = PopupMenu::new();
+    for name in names {
+        let label = if name == default {
+            format!("New Tab: {name} (default)")
+        } else {
+            format!("New Tab: {name}")
+        };
+        menu = menu.item(PopupItem::new(format!("new-tab-profile:{name}"), label));
+    }
+    tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
+        let Some(name) = picked.and_then(|id| id.strip_prefix("new-tab-profile:")) else {
+            return;
+        };
+        crate::tabs::open_with_profile(model, window, name);
+        crate::tabs::reveal(model, window, tx);
+    });
 }
 
 /// The caret beside `+` that opens the vertical tab list. Its press toggles
@@ -2040,6 +2073,33 @@ mod tests {
         rt.presented(key)
             .unwrap_or_else(|| panic!("missing {key}"))
             .0
+    }
+
+    /// A right-click on `+` offers every profile, the default first, and a
+    /// pick opens a tab in it; a left click still opens the default tab.
+    #[test]
+    fn a_right_click_on_plus_offers_the_profiles() {
+        let mut model = host();
+        model.config.ensure_profile("Work");
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-new").expect("the + button");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        let default = rt.state.config.default_profile_name().to_owned();
+        // The popup opens after layout: resolving it is how a test reads it.
+        rt.resolve_popup(Some("new-tab-profile:Work"))
+            .expect("the Work item");
+        let active = rt.state.active(0);
+        assert_eq!(rt.state.window(0).unwrap().tabs[active].profile, "Work");
+        // A left click opens the default profile.
+        let (x, y) = rt.find("tab-new").expect("the + button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let active = rt.state.active(0);
+        assert_eq!(rt.state.window(0).unwrap().tabs[active].profile, default);
     }
 
     #[test]
