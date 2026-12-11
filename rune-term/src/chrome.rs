@@ -95,12 +95,12 @@ pub(crate) fn titlebar_height(model: &Model, id: crate::model::WindowId) -> f32 
     }
 }
 
-/// The narrowest tab still fits its dots, five characters and a close button.
-const TAB_MIN: f32 = TAB_OVERHEAD + 5.0 * TAB_CHAR_W;
-/// How far the tabs may extend past the holder before they narrow again: 2x.
-const TAB_SCROLL_LIMIT: f32 = 2.0;
-/// Room a tab needs for its close button, padding and gaps, plus one text column.
-const TAB_OVERHEAD: f32 = 44.0;
+/// The fewest characters of text a tab always fits.
+const TAB_MIN_CHARS: f32 = 9.0;
+/// The narrowest tab: nine characters of text, a close button and padding.
+const TAB_MIN: f32 = TAB_OVERHEAD + TAB_MIN_CHARS * TAB_CHAR_W;
+/// Room a tab needs around its text: padding, the close button, a status dot.
+const TAB_OVERHEAD: f32 = 58.0;
 const TAB_CHAR_W: f32 = 7.4;
 /// The width a collapsed group takes: enough for a few short titles.
 const COLLAPSED_TAB_W: f32 = TAB_MIN * 1.5;
@@ -652,7 +652,8 @@ fn tab_strip(
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
     let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
-    let mut strip = row();
+    // One gap between every strip child, the same the width budget counts.
+    let mut strip = row().gap(STRIP_GAP);
     let held = model.window(window).expect("a window");
     let active = held.active;
     let tabs = &held.tabs;
@@ -1194,15 +1195,17 @@ fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
     } else {
         0
     };
-    (title.max(subtitle) as f32 * TAB_CHAR_W + TAB_OVERHEAD).max(TAB_MIN)
+    (title.max(subtitle) as f32).max(TAB_MIN_CHARS) * TAB_CHAR_W + TAB_OVERHEAD
 }
 
-/// The cap depends on how many tabs share the bar: an equal share, never less
-/// than twice the minimum. A strip too dense for half its tabs at twice the
-/// minimum gets a doubled allowance and scrolls instead of squeezing further.
-/// The widths the tabs take: their desired widths clamped to an equal share
-/// of what the strip holds, grown to fill the bar. `reserved` is what
-/// collapsed groups take beside the tabs, freed when they expand again.
+/// The widths the tabs take. When the bar can give every tab at least the
+/// nine-character minimum, they all take the equal share: uniform, and the
+/// bar is filled exactly, never overflowing. When it cannot, the widths are
+/// the desired ones clamped between the minimum and the median desired
+/// width — uniform enough that one long title does not crowd out the rest —
+/// and the scroll row carries the overflow.
+/// `reserved` is what collapsed groups take beside the tabs, freed when they
+/// expand again.
 fn tab_widths(
     model: &Model,
     window: &Window,
@@ -1210,65 +1213,57 @@ fn tab_widths(
     indices: &[usize],
     reserved: f32,
 ) -> Vec<f32> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
     // The strip row is what the tabs share: the bar has already taken the
     // chrome padding and the caret and `+` pinned after it.
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
     // The group labels sit beside their tabs and take their own width, as
     // their last layout measured. The grouped style rows them above the tabs
-    // and needs none of it here.
-    let labels = if wants_grouped(model) {
-        0.0
-    } else {
-        crate::tabs::blocks(&window.tabs)
-            .iter()
-            .filter_map(|block| {
-                let group = window.tabs[block.start]
-                    .group
-                    .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))?;
-                Some(
-                    cx.layout_size(&format!("tab-group-{}", group.label))
-                        .map_or(0.0, |size| size[0])
-                        + STRIP_GAP,
-                )
-            })
-            .sum::<f32>()
-    };
-    let n = indices.len().max(1) as f32;
-    let mut available = (holder - gaps - labels - reserved).max(0.0);
-    if available < n * TAB_MIN {
-        available *= TAB_SCROLL_LIMIT;
+    // and needs none of it here. Every strip child — tab or label — is
+    // separated by the row's one gap, so budget gaps for all of them.
+    let mut label_w = 0.0;
+    let mut labels = 0usize;
+    if !wants_grouped(model) {
+        for block in crate::tabs::blocks(&window.tabs) {
+            if let Some(group) = window.tabs[block.start]
+                .group
+                .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))
+            {
+                label_w += cx
+                    .layout_size(&format!("tab-group-{}", group.label))
+                    .map_or(0.0, |s| s[0]);
+                labels += 1;
+            }
+        }
     }
-    let max_tab = (available / n).max(TAB_MIN * 2.0);
+    let items = indices.len() + labels;
+    let gaps = STRIP_GAP * items.saturating_sub(1) as f32;
+    let n = indices.len() as f32;
+    let available = (holder - gaps - label_w - reserved).max(0.0);
+    let share = available / n;
+    if share >= TAB_MIN {
+        // Room for the minimum each: uniform tabs that fill the bar exactly.
+        return vec![share; indices.len()];
+    }
     let desired: Vec<f32> = indices
         .iter()
         .map(|&index| tab_desired(model, window, index))
         .collect();
-    let mut widths: Vec<f32> = desired
+    // The cap is the median desired width, so one long title cannot make its
+    // tab wider than the rest; the minimum floors it.
+    let mut sorted = desired.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = match sorted.len() {
+        odd if odd % 2 == 1 => sorted[odd / 2],
+        even => (sorted[even / 2 - 1] + sorted[even / 2]) / 2.0,
+    };
+    let cap = median.max(TAB_MIN);
+    desired
         .iter()
-        .map(|width| width.clamp(TAB_MIN, max_tab))
-        .collect();
-    let mut spare = available - widths.iter().sum::<f32>();
-    while spare > 0.5 {
-        let eligible: Vec<usize> = (0..widths.len())
-            .filter(|&index| widths[index] < max_tab)
-            .collect();
-        if eligible.is_empty() {
-            break;
-        }
-        let share = spare / eligible.len() as f32;
-        let mut grown = 0.0;
-        for index in eligible {
-            let take = share.min(max_tab - widths[index]);
-            widths[index] += take;
-            grown += take;
-        }
-        if grown <= 0.0 {
-            break;
-        }
-        spare -= grown;
-    }
-    widths
+        .map(|width| width.clamp(TAB_MIN, cap))
+        .collect()
 }
 
 /// The width a collapsed block takes: its label with the count, above the
@@ -2094,6 +2089,87 @@ mod tests {
         assert!(
             widths.iter().sum::<f32>() <= holder + 1.0,
             "the strip does not overflow: {widths:?} in {holder}"
+        );
+    }
+
+    /// One gap between every pair of tabs, and the tabs fill the bar: no dead
+    /// space after the last one.
+    #[test]
+    fn tabs_have_one_uniform_gap_and_fill_the_bar() {
+        let mut model = host();
+        model.window_mut(0).unwrap().tabs[0].title = "vibe-rs".into();
+        for title in ["opencode", "shell"] {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = title.into();
+        }
+        let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tabs = rt.presented("tabs").expect("the tab row").0;
+        let rects: Vec<[f32; 4]> = (0..3).map(|i| rect(&rt, &format!("tab-{i}"))).collect();
+        for pair in rects.windows(2) {
+            let gap = pair[1][0] - (pair[0][0] + pair[0][2]);
+            assert!(
+                (gap - STRIP_GAP).abs() < 0.5,
+                "gap between tabs is {gap}, not {STRIP_GAP}"
+            );
+        }
+        let last_end = rects[2][0] + rects[2][2];
+        assert!(
+            (tabs[0] + tabs[2] - last_end).abs() < 1.5,
+            "the tabs do not fill the bar: last tab ends {last_end:.1} of {:.1}",
+            tabs[0] + tabs[2]
+        );
+    }
+
+    /// In a dense strip the cap is the median desired width, so every tab is
+    /// the same width and still fits the nine-character minimum; the overflow
+    /// scrolls.
+    #[test]
+    fn a_dense_strip_caps_every_tab_at_the_median() {
+        let titles = [
+            "rune-term",
+            "rune-term",
+            "claude",
+            "let's review this PR",
+            "mneme",
+            "OC | Evaluating",
+            "mneme",
+            "claude",
+            "mneme",
+            "claude",
+            "OC | PHOTON impl",
+        ];
+        let mut model = host();
+        model.window_mut(0).unwrap().tabs[0].title = titles[0].into();
+        for title in &titles[1..] {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = (*title).to_owned();
+        }
+        let mut rt = Runtime::new(model, view, (1100.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let widths: Vec<f32> = (0..titles.len())
+            .map(|i| rect(&rt, &format!("tab-{i}"))[2])
+            .collect();
+        let min = widths.iter().copied().fold(f32::MAX, f32::min);
+        let max = widths.iter().copied().fold(0.0, f32::max);
+        assert!(
+            min >= TAB_MIN - 0.5,
+            "a tab fits less than nine characters: {widths:?}"
+        );
+        assert!(
+            max - min < 1.5,
+            "the cap is not the median, tabs differ: {widths:?}"
+        );
+        // The minimum tab really shows nine characters.
+        let label = rect(&rt, "tab-label-3");
+        assert!(
+            label[2] >= TAB_MIN_CHARS * TAB_CHAR_W - 1.0,
+            "the minimum tab shows less than nine characters: {:.1}",
+            label[2]
         );
     }
 
@@ -3212,4 +3288,7 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.active(0), 0);
     }
+
+
+
 }
