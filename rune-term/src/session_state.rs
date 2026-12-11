@@ -37,6 +37,9 @@ pub(crate) struct SavedSession {
     /// Each live pane's input modes when the app closed.
     #[serde(default)]
     pub modes: Vec<SavedPaneModes>,
+    /// Each pane's title and status records when the app closed.
+    #[serde(default)]
+    pub texts: Vec<crate::mux::PaneText>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -76,5 +79,35 @@ mod tests {
         let old = r#"{"program":"tmux","host":"thalia","socket":null,"session":"s","transport":"ssh","index":0}"#;
         let saved: SavedSession = serde_json::from_str(old).expect("the old format reads");
         assert!(saved.modes.is_empty());
+        assert!(saved.texts.is_empty());
+    }
+
+    #[test]
+    fn a_saved_pane_text_round_trips() {
+        let status = crate::chrome::TabStatus {
+            title: "rerun".into(),
+            subtitle: "working · maki".into(),
+            indicator: "working".into(),
+            color: Some(0xFF_95_00),
+            detail: "busy".into(),
+        };
+        let session = SavedSession {
+            program: "tmux".into(),
+            host: Some("thalia".into()),
+            socket: None,
+            session: Some("s".into()),
+            transport: "ssh".into(),
+            index: 0,
+            modes: Vec::new(),
+            texts: vec![crate::mux::PaneText {
+                pane: 3,
+                title: "rerun".into(),
+                status: Some(status.clone()),
+                nested: Some(("3".into(), status)),
+            }],
+        };
+        let text = serde_json::to_string(&session).expect("serializes");
+        let back: SavedSession = serde_json::from_str(&text).expect("reads back");
+        assert_eq!(back, session);
     }
 }
