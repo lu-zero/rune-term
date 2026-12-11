@@ -47,8 +47,8 @@ pub(crate) fn post(model: &mut Model, window: crate::model::WindowId, surface: S
     if shown {
         if let Some(w) = model.window_mut(window) {
             w.notices.push(crate::chrome::Notice {
-            title: notice_title,
-            detail: notice_detail,
+                title: notice_title,
+                detail: notice_detail,
                 source: Some(surface),
                 group: None,
             });
@@ -58,8 +58,15 @@ pub(crate) fn post(model: &mut Model, window: crate::model::WindowId, surface: S
     if !model.config.settings.system_notifications {
         return shown;
     }
-    let notification = Notification::new(format!("rune-term/{surface}"), &title)
-        .body(&body)
+    // The same pair the toast shows: a bare OSC 9 has no title, so the
+    // body is the notification's title, as WezTerm sends it.
+    let (system_title, system_body) = if title.is_empty() {
+        (body.clone(), String::new())
+    } else {
+        (title.clone(), body.clone())
+    };
+    let notification = Notification::new(format!("rune-term/{surface}"), system_title)
+        .body(system_body)
         .info("surface", surface.to_string())
         .info("tab", tab_title.clone());
 

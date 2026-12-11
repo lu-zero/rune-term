@@ -327,17 +327,22 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         let k = crate::settings_ui::kit(p);
         let mut region = ToastRegion::new().pin(None, None, Some(32.0), Some(NOTICE_BOTTOM));
         for (i, notice) in notices.iter().enumerate() {
+            // The title truncates to one line, so a long notice (a shell
+            // command, an error) loses its text there. Wrapped, and with the
+            // body only when there is one, it reads whole.
             let base = Toast::new(format!("notice-{i}"), notice.title.as_str())
-                .description(notice.detail.as_str())
-                // The region is pinned to the window's bottom edge, but the
-                // pane takes everything below the strip: pin the stack a
-                // titlebar's height higher so the toast is not cut in half.
+                .wrap_title(true)
                 .width(NOTICE_WIDTH)
                 .on_close(move |model: &mut Model| {
                     if let Some(w) = model.window_mut(window) {
                         w.notices.remove(i);
                     }
                 });
+            let base = if notice.detail.trim().is_empty() {
+                base
+            } else {
+                base.description(notice.detail.as_str())
+            };
             let toast = match notice.group {
                 Some(group) => base.action(
                     &k,
