@@ -74,26 +74,38 @@ fn open_local(
     let id = LeafId(leaf_n);
     let group = local_group(model, window, profile);
     let tab_profile = profile.to_owned();
-    model.window_mut(window).expect("a window").tabs.push(Tab {
-        title: "rune-term".to_string(),
-        profile: tab_profile,
-        root: Node::Leaf(Leaf {
-            id,
-            surface: 0,
-            mark,
-            cols: 80,
-            rows: 24,
-        }),
-        focused: id,
-        group,
-        window: None,
-        window_name: None,
-        fit: None,
-        status: None,
-        mru: None,
-    });
-    let last = model.window(window).map_or(0, |w| w.tabs.len()) - 1;
-    model.set_active(window, last);
+    // Beside the tab you are on, not at the end of a long strip. Read before
+    // the insert, which shifts the active index.
+    let at = model.active(window)
+        + usize::from(!model.window(window).is_some_and(|w| w.tabs.is_empty()));
+    model.window_mut(window).expect("a window").tabs.insert(
+        at,
+        Tab {
+            title: "rune-term".to_string(),
+            profile: tab_profile,
+            root: Node::Leaf(Leaf {
+                id,
+                surface: 0,
+                mark,
+                cols: 80,
+                rows: 24,
+            }),
+            focused: id,
+            group,
+            window: None,
+            window_name: None,
+            fit: None,
+            status: None,
+            mru: None,
+        },
+    );
+    let at = at.min(
+        model
+            .window(window)
+            .map_or(0, |w| w.tabs.len())
+            .saturating_sub(1),
+    );
+    model.set_active(window, at);
     let surface = match program {
         None => delegate::open_host(model, mark, 0, 0, Some(profile), inherited),
         Some(program) => {
