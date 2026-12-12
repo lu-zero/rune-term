@@ -60,7 +60,7 @@ pub(crate) fn link(kit: &Kit, url: String) -> El {
         .hover(kit.c.hover)
         .child(text("↗").font(kit.ty.small).color(kit.c.text_muted));
     if !url.is_empty() {
-        button = button.on_press_tx(move |_m: &mut SettingsModel, tx| {
+        button = button.on_press(move |_m: &mut SettingsModel, tx: &mut Tx| {
             if let Err(err) = tx.open_url(&url) {
                 eprintln!("not opening {url}: {err}");
             }
@@ -151,10 +151,7 @@ pub fn window(terminal: AppHandle<Model>) -> WindowSpec<SettingsModel> {
     WindowSpec::from_app("settings", app)
         .state(SettingsModel::new(terminal))
         .titlebar(Titlebar::new(crate::chrome::TITLEBAR_H))
-        .options(WindowOptions {
-            visible: false,
-            ..WindowOptions::default()
-        })
+        .options(WindowOptions::default().visible(false))
 }
 
 /// The window closed: what the editor was showing is written, so the user
