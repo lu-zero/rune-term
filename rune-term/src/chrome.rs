@@ -1708,11 +1708,13 @@ fn vertical_tab_row(
     let mut row = ListRow::new(caption_in(window, model, index))
         .key(format!("vertical-tab-{index}"))
         .selected(index == active)
-        .on_press(move |model: &mut Model| {
-            if crate::tabs::select(model, at, index) {
-                if let Some(w) = model.window_mut(at) {
-                    w.vertical_tabs_open = false;
-                }
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+            crate::tabs::select(model, at, index);
+            // The strip may have scrolled past this tab; bring it back before
+            // the panel closes over it.
+            crate::tabs::reveal(model, at, tx);
+            if let Some(w) = model.window_mut(at) {
+                w.vertical_tabs_open = false;
             }
         });
     // The status subtitle when the program sent one; the caption only when
@@ -3003,6 +3005,44 @@ mod tests {
         assert!(
             rt.state.window(0).unwrap().vertical_tabs_open,
             "the panel stays"
+        );
+    }
+
+    /// Picking a tab from the vertical list also brings its tab back into
+    /// the strip's view, however far the strip had scrolled.
+    #[test]
+    fn a_vertical_pick_reveals_its_tab_in_the_strip() {
+        let mut model = host();
+        for n in 0..14 {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = format!("tab with a long title {n}");
+        }
+        // The last tab is active; select the first so the strip scrolls to it.
+        assert!(crate::tabs::select(&mut model, 0, 0));
+        let mut rt = Runtime::new(model, view, (700.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt.find("vertical-tab-0").expect("the first row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active(0), 0, "the row of tab 0 selected it");
+        // The reveal animates the strip's scroll; let it settle.
+        for _ in 0..240 {
+            rt.frame(1.0 / 60.0);
+        }
+        let strip = rt.presented("tabs").expect("the tab row").0;
+        let tab = rect(&rt, "tab-0");
+        assert!(
+            tab[0] >= strip[0] - 0.5 && tab[0] + tab[2] <= strip[0] + strip[2] + 0.5,
+            "the picked tab is in the strip's view: tab {tab:?}, viewport {strip:?}"
         );
     }
 
