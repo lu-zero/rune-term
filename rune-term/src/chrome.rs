@@ -32,6 +32,12 @@ pub const TITLEBAR_GROUPED_H: f32 = 66.0;
 pub const TITLEBAR_GROUPED_COMPACT_H: f32 = 52.0;
 /// The label row above each group in the grouped style.
 const GROUP_LABEL_H: f32 = 18.0;
+/// A notice's width: wide enough for a shell command or a path, narrower
+/// than the smallest useful window.
+const NOTICE_WIDTH: f32 = 420.0;
+/// Where the notice stack ends: clear of the window's bottom edge and of
+/// the pane below the strip.
+const NOTICE_BOTTOM: f32 = 48.0 + TITLEBAR_H;
 /// A tab in the grouped style: two text rows inside a slightly taller band.
 const GROUP_TAB_H: f32 = 42.0;
 
@@ -168,7 +174,12 @@ fn strip_actions(
 /// and `reveal` scrolls). The caller puts the caret and `+` after it, so a
 /// long strip scrolls under them rather than past them.
 fn tab_row(strip: El) -> El {
-    row().key("tabs").grow(1.0).min_w(0.0).scroll_x().child(strip)
+    row()
+        .key("tabs")
+        .grow(1.0)
+        .min_w(0.0)
+        .scroll_x()
+        .child(strip)
 }
 
 /// Tab strip. Dark chrome above the black pane.
@@ -314,15 +325,24 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
     let notices = win.map(|w| w.notices.clone()).unwrap_or_default();
     if !notices.is_empty() {
         let k = crate::settings_ui::kit(p);
-        let mut region = ToastRegion::new();
+        let mut region = ToastRegion::new().pin(None, None, Some(32.0), Some(NOTICE_BOTTOM));
         for (i, notice) in notices.iter().enumerate() {
+            // The title truncates to one line, so a long notice (a shell
+            // command, an error) loses its text there. Wrapped, and with the
+            // body only when there is one, it reads whole.
             let base = Toast::new(format!("notice-{i}"), notice.title.as_str())
-                .description(notice.detail.as_str())
+                .wrap_title(true)
+                .width(NOTICE_WIDTH)
                 .on_close(move |model: &mut Model| {
                     if let Some(w) = model.window_mut(window) {
                         w.notices.remove(i);
                     }
                 });
+            let base = if notice.detail.trim().is_empty() {
+                base
+            } else {
+                base.description(notice.detail.as_str())
+            };
             let toast = match notice.group {
                 Some(group) => base.action(
                     &k,

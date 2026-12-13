@@ -283,8 +283,12 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       failed, ssh's last line when it was ssh, shows in a notice in the
       window, whose own Reconnect acts as the tab menu's does. An attach
       sets `allow-passthrough`, `BROWSER` and `COLORTERM=truecolor` in the
-      server's environment (ssh lines also carry `COLORTERM=truecolor` for a
-      server they start). Each mux pane gets its profile's query palette as
+      server's environment (ssh lines also carry `TERM=xterm-256color
+      COLORTERM=truecolor` for a server they start, and a client started here
+      gets the same pair in its environment: with no TERM the client cannot
+      name the terminal and the multiplexer stops answering DA1 and color
+      queries itself, forwarding them to rune-term whose answers then land in
+      the pane's input). Each mux pane gets its profile's query palette as
       its default foreground and background, but answers nothing itself:
       the multiplexer is the pane's terminal and already answers its
       program's DA, color and other queries, so a second answer from
@@ -378,9 +382,17 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       exists: Windows gets an AppUserModelID at startup, and on macOS Rune
       posts only from a bundled app (`just bundle`). Rune has no Linux backend,
       so there the window toast is the only surface. Clicking a window toast
-      selects its originating tab and pane and dismisses it. A
-      `notification_handling` policy and system-notification clicks are not
-      built.
+      selects its originating tab and pane and dismisses it. The macOS bundle
+      is signed ad hoc (the linker's own signature kept the app out of the
+      notification system entirely), the app identifier is
+      `org.luminem.rune-term`, and the notification delegate is installed at
+      startup, so a notification shows while the app is in front; a click on
+      a system notification brings the window forward and focuses the surface
+      that posted it. The toast wraps its title and gets the body only when
+      there is one, and a bare OSC 9 sends its body as the title, as WezTerm
+      does. A `notification_handling` policy is not built. A restored
+      full-screen pane replays only its screen, not its history, so it comes
+      back with nothing to scroll behind the program's own screen.
 - [x] **27. Program resume, OSC 7577.** When a spawned pane's environment
       carries `OSC7577_TOKEN` (random, per pane), Vibe reports the command
       that reopens its session and updates it on session, flag or

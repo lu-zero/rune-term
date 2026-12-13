@@ -1484,7 +1484,14 @@ impl Surface {
         let term = self.terminal.lock();
         let grid = &term.grid;
         let cols = grid.columns();
-        let history = term.history_size() as i32;
+        // A full-screen program's history is not the console's to scroll:
+        // only the visible screen comes back, so a restored pane has nothing
+        // to scroll behind the program's screen.
+        let history = if term.mode().contains(Mode::ALT_SCREEN) {
+            0
+        } else {
+            term.history_size() as i32
+        };
         let rows = term.screen_lines() as i32;
 
         // Trim trailing all-empty screen rows, like dump().
