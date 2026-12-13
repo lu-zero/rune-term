@@ -5,11 +5,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{col, el, row, text, Color, Cx, Drag, El, Phase, PopupItem, PopupMenu, Tx};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput, Toast, ToastRegion};
+use rune::{col, el, icon, row, text, Color, Cx, Drag, El, Phase, PopupItem, PopupMenu, Tx};
+use rune_kit::{
+    popover, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, ListRow, Menu,
+    Popover, TextInput, Toast, ToastRegion,
+};
 
 use crate::chrome_view;
-use crate::model::Model;
+use crate::model::{Model, Window};
 use crate::tabs::StripDrag;
 use crate::theme::{self, Palette};
 
@@ -33,11 +36,16 @@ const GROUP_LABEL_H: f32 = 18.0;
 const GROUP_TAB_H: f32 = 42.0;
 
 /// Whether the detailed tab band is in use: the setting allows it and a tab has a subtitle.
-pub(crate) fn wants_detailed(model: &Model) -> bool {
+pub(crate) fn wants_detailed(model: &Model, id: crate::model::WindowId) -> bool {
+    wants_detailed_in(model, model.window(id).expect("a window"))
+}
+
+/// [`wants_detailed`] against a window the caller already holds.
+fn wants_detailed_in(model: &Model, window: &Window) -> bool {
     matches!(
         model.config.settings.tab_style,
         crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
-    ) && model.tabs.iter().any(|tab| {
+    ) && window.tabs.iter().any(|tab| {
         tab.status
             .as_ref()
             .is_some_and(|status| !status.subtitle.is_empty())
@@ -50,9 +58,15 @@ pub(crate) fn wants_grouped(model: &Model) -> bool {
 }
 
 /// A tab row's height in the grouped strip: the tall two-line row when a
-/// subtitle or a collapsed group's card needs it, the compact one otherwise.
-fn group_tab_h(model: &Model) -> f32 {
-    if wants_detailed(model) || model.tab_groups.iter().any(|group| group.collapsed) {
+/// tab has a subtitle, the compact one otherwise. A collapsed group shows
+/// its label and the selected tab, so it needs no extra height.
+fn group_tab_h(model: &Model, id: crate::model::WindowId) -> f32 {
+    group_tab_h_in(model, model.window(id).expect("a window"))
+}
+
+/// [`group_tab_h`] against a window the caller already holds.
+fn group_tab_h_in(model: &Model, window: &Window) -> f32 {
+    if wants_detailed_in(model, window) {
         GROUP_TAB_H
     } else {
         tab_box_height(TITLEBAR_H)
@@ -61,14 +75,14 @@ fn group_tab_h(model: &Model) -> f32 {
 
 /// The titleband height for the terminal window. The grouped style keeps its
 /// label row always; its tab row grows when a tab needs the taller one.
-pub(crate) fn titlebar_height(model: &Model) -> f32 {
+pub(crate) fn titlebar_height(model: &Model, id: crate::model::WindowId) -> f32 {
     if wants_grouped(model) {
-        if group_tab_h(model) == GROUP_TAB_H {
+        if group_tab_h(model, id) == GROUP_TAB_H {
             TITLEBAR_GROUPED_H
         } else {
             TITLEBAR_GROUPED_COMPACT_H
         }
-    } else if wants_detailed(model) {
+    } else if wants_detailed(model, id) {
         TITLEBAR_DETAILED_H
     } else {
         TITLEBAR_H
@@ -119,6 +133,44 @@ pub(crate) fn title_strip(band: f32, leading: f32, trailing: f32, fill: Color) -
         .window_drag()
 }
 
+/// A strip's trailing caret and `+` buttons, with the caret's vertical tab
+/// panel when it is open. The popover owns the caret, so the anchor is the
+/// button itself; its floating layer goes to `layer`, which the caller mounts.
+fn strip_actions(
+    model: &Model,
+    window: crate::model::WindowId,
+    tab_h: f32,
+    p: &Palette,
+    layer: &mut Vec<El>,
+) -> El {
+    let caret = vertical_tabs_button(model, tab_h, window, p);
+    let plus = new_tab_button(tab_h, window, p);
+    if !model.window(window).is_some_and(|w| w.vertical_tabs_open) {
+        return row().gap(STRIP_GAP).child(caret).child(plus);
+    }
+    let panel = col()
+        .w_full()
+        .min_h(0.0)
+        .child(popover::fit_scroll(vertical_tabs(model, window, p)));
+    let anchor = Popover::new("vertical-tabs")
+        .trigger(caret)
+        .width(320.0)
+        .padding(12.0)
+        .placement(rune_kit::Placement::BottomEnd)
+        .open(true)
+        .on_close(move |model: &mut Model| model.set_vertical_tabs(window, false))
+        .child(panel)
+        .build(&crate::settings_ui::kit(p), layer);
+    row().gap(STRIP_GAP).child(anchor).child(plus)
+}
+
+/// The strip's scrolling tab row, keyed `tabs` (what `tab_widths` measures
+/// and `reveal` scrolls). The caller puts the caret and `+` after it, so a
+/// long strip scrolls under them rather than past them.
+fn tab_row(strip: El) -> El {
+    row().key("tabs").grow(1.0).min_w(0.0).scroll_x().child(strip)
+}
+
 /// Tab strip. Dark chrome above the black pane.
 pub fn tab(p: &Palette) -> rune::Color {
     theme::linear(p.tab_bg)
@@ -157,8 +209,11 @@ pub struct TabGroup {
 }
 
 /// What a program reported for a tab's status line, ready for the strip to draw.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TabStatus {
+    /// The program's own name for the session, from OSC 7501's `title`.
+    /// Shown in place of the tab's title while it is set.
+    pub title: String,
     /// Short text under the tab's title.
     pub subtitle: String,
     /// Icon or label for the activity indicator.
@@ -167,6 +222,20 @@ pub struct TabStatus {
     pub color: Option<u32>,
     /// Longer text kept for a tooltip or a status list.
     pub detail: String,
+}
+
+impl TabStatus {
+    /// How pressing the status is, for the summary a tab shows across its
+    /// panes: blocked first, then error, done, working and idle.
+    pub(crate) fn rank(&self) -> u8 {
+        match self.indicator.as_str() {
+            "blocked" => 4,
+            "error" => 3,
+            "done" => 2,
+            "working" => 1,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +248,9 @@ pub struct Tab {
     pub group: Option<TabGroupId>,
     /// The multiplexer window this tab shows. Its group's backend owns the layout.
     pub window: Option<u32>,
+    /// The multiplexer window's name, when `window` is set: what tmux calls it.
+    /// A caption falls back to it; the program's own titles come first.
+    pub window_name: Option<String>,
     /// The tree a window resize scales, and the tree it made last. A root that
     /// is not the one it made was split or dragged since, and is the new basis.
     pub fit: Option<(Node, Node)>,
@@ -194,13 +266,17 @@ pub struct Notice {
     pub detail: String,
     /// The pane this came from, so clicking the toast can reveal it.
     pub source: Option<term_vt::SurfaceId>,
+    /// The multiplexer group a reconnect act would bring back.
+    pub group: Option<TabGroupId>,
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    cx.titlebar_height(titlebar_height(model));
+    let window = model.view_window(cx);
+    cx.titlebar_height(titlebar_height(model, window));
     let p = model.palette.as_ref();
-    let tab = tab_strip(model, cx);
-    let pane = chrome_view::area(model, cx);
+    let mut overlay = Vec::new();
+    let tab = tab_strip(model, window, cx, &mut overlay);
+    let pane = chrome_view::area(model, window, cx);
     // Rune delivers Cmd+V to the root handler, not to the focused pane.
     let mut root = col()
         .key("rune-term-root")
@@ -210,38 +286,61 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         .on_paste_content(crate::selection::on_paste_content)
         .child(tab)
         .child(pane);
-    if let Some(uri) = &model.pending_link_open {
-        root = root.child(confirm_open_link(uri, p));
+    let win = model.window(window);
+    if let Some(uri) = win.and_then(|w| w.pending_link_open.as_ref()) {
+        root = root.child(confirm_open_link(uri, window, p));
     }
-    if let Some(prompt) = &model.name_prompt {
+    if let Some(prompt) = win.and_then(|w| w.name_prompt.as_ref()) {
         let mut layer = Vec::new();
-        name_prompt(prompt, &crate::settings_ui::kit(p), &mut layer);
+        name_prompt(prompt, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some(closing) = &model.closing {
+    if let Some(popup) = win.and_then(|w| w.popup.as_ref()) {
         let mut layer = Vec::new();
-        confirm_close(closing, &crate::settings_ui::kit(p), &mut layer);
+        popup_menu(popup, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some((_, text)) = &model.pending_paste {
+    if let Some(closing) = win.and_then(|w| w.closing.as_ref()) {
         let mut layer = Vec::new();
-        confirm_paste(text, &crate::settings_ui::kit(p), &mut layer);
+        confirm_close(closing, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if !model.notices.is_empty() {
+    if let Some((_, text)) = win.and_then(|w| w.pending_paste.as_ref()) {
+        let mut layer = Vec::new();
+        confirm_paste(text, window, &crate::settings_ui::kit(p), &mut layer);
+        root = root.children(layer);
+    }
+    root = root.children(overlay);
+    let notices = win.map(|w| w.notices.clone()).unwrap_or_default();
+    if !notices.is_empty() {
         let k = crate::settings_ui::kit(p);
         let mut region = ToastRegion::new();
-        for (i, notice) in model.notices.iter().enumerate() {
-            let toast = Toast::new(format!("notice-{i}"), notice.title.as_str())
+        for (i, notice) in notices.iter().enumerate() {
+            let base = Toast::new(format!("notice-{i}"), notice.title.as_str())
                 .description(notice.detail.as_str())
                 .on_close(move |model: &mut Model| {
-                    model.notices.remove(i);
-                })
-                .build(&k);
+                    if let Some(w) = model.window_mut(window) {
+                        w.notices.remove(i);
+                    }
+                });
+            let toast = match notice.group {
+                Some(group) => base.action(
+                    &k,
+                    "Reconnect",
+                    true,
+                    move |model: &mut Model, _: &mut rune::Tx| {
+                        crate::mux::reconnect_group(model, group);
+                    },
+                ),
+                None => base,
+            }
+            .build(&k);
             let toast = if let Some(surface) = notice.source {
                 toast.on_press_tx(move |model: &mut Model, tx: &mut rune::Tx| {
                     if crate::tabs::focus_surface(model, surface, tx) {
-                        model.notices.remove(i);
+                        if let Some(w) = model.window_mut(window) {
+                            w.notices.remove(i);
+                        }
                     }
                 })
             } else {
@@ -251,14 +350,28 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         }
         root = root.child(region.build(&k));
     }
+    // Each window's view records its own size; the id is the view's key,
+    // which is the window's id by construction (`window-N`).
     if let Some(size) = cx.layout_size("rune-term-root") {
-        model.shared.note_window_size(size);
+        let id = crate::model::window_id(cx.window_key()).unwrap_or(0);
+        model.shared.note_window_size(id, size);
     }
     root
 }
 
+/// A platform with no native pop-up menus hands the request here: draw it in the window.
+fn popup_menu(request: &rune::PopupMenuRequest, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
+    Menu::from_popup_menu("popup-menu", request, move |model: &mut Model, picked, tx| {
+        if let Some(w) = model.window_mut(window) {
+            w.popup = None;
+        }
+        tx.resolve_popup_menu(picked);
+    })
+    .build_overlay(k, layer);
+}
+
 /// Return or the submit button takes the name; Escape, Cancel or a click outside drops it.
-fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
+fn name_prompt(prompt: &crate::mux::NamePrompt, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     use crate::mux::Naming;
     let (title, field_label, submit, description) = match &prompt.naming {
         Naming::Session(target) => (
@@ -285,10 +398,14 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .placeholder(field_label)
         .label(field_label)
         .width(None)
-        .on_edit(|model: &mut Model| {
-            &mut model.name_prompt.as_mut().expect("the prompt is open").edit
+        .on_edit(move |model: &mut Model| {
+            &mut model
+                .window_mut(window)
+                .and_then(|w| w.name_prompt.as_mut())
+                .expect("the prompt is open")
+                .edit
         })
-        .on_submit(|model: &mut Model, _tx| crate::mux::submit_name(model))
+        .on_submit(move |model: &mut Model, _tx| crate::mux::submit_name(model, window))
         .build(k)
         .key("session-name");
     let buttons = row()
@@ -297,14 +414,18 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.name_prompt = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.name_prompt = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-name-session"),
         )
         .child(
             Button::new(submit)
                 .variant(ButtonVariant::Submit)
-                .on_press(crate::mux::submit_name)
+                .on_press(move |model: &mut Model| crate::mux::submit_name(model, window))
                 .build(k)
                 .key("create-session"),
         );
@@ -313,7 +434,11 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.name_prompt = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.name_prompt = None;
+            }
+        })
         .child(
             col()
                 .w_full()
@@ -328,7 +453,7 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, k: &Kit, layer: &mut Vec<El>) {
 }
 
 /// Close ends what runs; Cancel, Escape or a click outside keeps it.
-fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>) {
+fn confirm_close(closing: &crate::closing::Closing, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     use crate::closing::Close;
     let title = match closing.close {
         Close::Pane(_) | Close::SessionPane { .. } => "Close this pane?",
@@ -347,7 +472,11 @@ fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.closing = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.closing = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-close"),
         )
@@ -363,13 +492,17 @@ fn confirm_close(closing: &crate::closing::Closing, k: &Kit, layer: &mut Vec<El>
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.closing = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.closing = None;
+            }
+        })
         .child(col().w_full().pl(16.0).pr(16.0).pb(16.0).child(buttons))
         .build(k, layer);
 }
 
 /// Paste asks before text that could run as Enter or close a bracket.
-fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
+fn confirm_paste(text: &str, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
     let reason = if text.contains(['\r', '\n']) {
         "It contains line breaks. The program may read them as Enter."
     } else {
@@ -382,7 +515,11 @@ fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(
             Button::new("Cancel")
-                .on_press(|model: &mut Model| model.pending_paste = None)
+                .on_press(move |model: &mut Model| {
+                    if let Some(w) = model.window_mut(window) {
+                        w.pending_paste = None;
+                    }
+                })
                 .build(k)
                 .key("cancel-paste"),
         )
@@ -398,12 +535,16 @@ fn confirm_paste(text: &str, k: &Kit, layer: &mut Vec<El>) {
         .width(360.0)
         .fit()
         .open(true)
-        .on_close(|model: &mut Model| model.pending_paste = None)
+        .on_close(move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.pending_paste = None;
+            }
+        })
         .child(col().w_full().pl(16.0).pr(16.0).pb(16.0).child(buttons))
         .build(k, layer);
 }
 
-fn confirm_open_link(uri: &str, p: &Palette) -> El {
+fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> El {
     let shown = if uri.len() > 80 {
         format!("{}…", &uri[..uri.floor_char_boundary(79)])
     } else {
@@ -421,8 +562,10 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
         .pr(16.0)
         .pt(14.0)
         .pb(14.0)
-        .modal(true, |model: &mut Model| {
-            model.pending_link_open = None;
+        .modal(true, move |model: &mut Model| {
+            if let Some(w) = model.window_mut(window) {
+                w.pending_link_open = None;
+            }
         })
         .child(text("Open external link?").color(text_color(p)))
         .child(text(shown).color(theme::linear(p.muted)))
@@ -440,8 +583,10 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
                         .radius(6.0)
                         .border(1.0, theme::linear(p.active_border))
                         .focusable(true)
-                        .on_press_tx(|model: &mut Model, _tx| {
-                            model.pending_link_open = None;
+                        .on_press_tx(move |model: &mut Model, _tx| {
+                            if let Some(w) = model.window_mut(window) {
+                                w.pending_link_open = None;
+                            }
                         })
                         .child(text("Cancel").color(theme::linear(p.muted))),
                 )
@@ -456,7 +601,9 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
                         .focusable(true)
                         .on_press_tx(move |model: &mut Model, _tx| {
                             crate::hyperlink::open_confirmed(&to_open);
-                            model.pending_link_open = None;
+                            if let Some(w) = model.window_mut(window) {
+                                w.pending_link_open = None;
+                            }
                         })
                         .child(text("Open").color(text_color(p))),
                 ),
@@ -470,69 +617,103 @@ fn confirm_open_link(uri: &str, p: &Palette) -> El {
         .child(card)
 }
 
-fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
+fn tab_strip(
+    model: &Model,
+    window: crate::model::WindowId,
+    cx: &mut Cx<Model>,
+    overlay: &mut Vec<El>,
+) -> El {
     if wants_grouped(model) {
-        return grouped_tab_strip(model, cx);
+        return grouped_tab_strip(model, window, cx, overlay);
     }
     let p = model.palette.as_ref();
     let insets = cx.chrome_insets();
     let h = band_height(insets.height);
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
-    if model.tabs.is_empty() {
-        return strip.child(new_tab_button(tab_h, p));
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row();
+    let held = model.window(window).expect("a window");
+    let active = held.active;
+    let tabs = &held.tabs;
+    let groups = &held.tab_groups;
+    if tabs.is_empty() {
+        return bar.child(strip_actions(model, window, tab_h, p, overlay));
     }
-    let blocks = crate::tabs::blocks(&model.tabs);
-    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
-    let widths_in_order = tab_widths(model, cx, &order);
-    let mut by_index = vec![TAB_MIN; model.tabs.len()];
+    let blocks = crate::tabs::blocks(tabs);
+    // A collapsed group's hidden tabs take no share of the bar; only the
+    // active tab of the group shows.
+    let is_hidden = |index: usize| {
+        tabs[index]
+            .group
+            .and_then(|id| groups.iter().find(|group| group.id == id))
+            .is_some_and(|group| group.collapsed)
+            && index != active
+    };
+    let order: Vec<usize> = blocks
+        .iter()
+        .flat_map(|block| block.clone())
+        .filter(|&index| !is_hidden(index))
+        .collect();
+    let widths_in_order = tab_widths(model, held, cx, &order, 0.0);
+    let mut by_index = vec![TAB_MIN; tabs.len()];
     for (slot, &index) in order.iter().enumerate() {
         by_index[index] = widths_in_order[slot];
     }
     let pitches: Vec<f32> = by_index.into_iter().map(|w| w + STRIP_GAP).collect();
     let widths: Rc<[f32]> = blocks
         .iter()
-        .map(|block| block_width(model, block, &pitches[block.clone()], cx))
+        .map(|block| block_width(held, block, &pitches[block.clone()], cx))
         .collect();
-    let drag = model.strip_drag.as_ref();
+    let known: Vec<(Option<crate::chrome::TabGroupId>, Tab)> =
+        tabs.iter().map(|tab| (tab.group, tab.clone())).collect();
+    let group_ids: Vec<(crate::chrome::TabGroupId, TabGroup)> = groups
+        .iter()
+        .map(|group| (group.id, group.clone()))
+        .collect();
+    let group_at = |id: crate::chrome::TabGroupId| {
+        group_ids
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, group)| group)
+    };
+    let drag = model.window(window).and_then(|w| w.strip_drag.as_ref());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| widths.get(drag.from))
         .copied()
         .unwrap_or(0.0);
-    for (at, block) in blocks.iter().enumerate() {
+    for (block_at, block) in blocks.iter().enumerate() {
         let index = block.start;
-        let tab_group = model.tabs[index].group;
-        let group = tab_group.and_then(|id| group_of(model, id));
-        let block_dx = slide(drag, None, at, moved);
-        let block_dragged = dragged(drag, None, at);
+        let tab_group = known[index].0;
+        let group = tab_group.and_then(group_at);
+        let group_ref = group.as_ref();
+        let block_dx = slide(drag, None, block_at, moved);
+        let block_dragged = dragged(drag, None, block_at);
         let lane = Rc::clone(&widths);
         let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-            drag_strip(model, None, at, &lane, drag, tx);
+            drag_strip(model, window, None, block_at, &lane, drag, tx);
         };
-        if let Some(group) = group {
-            let label = group_label(group, block.len(), tab_h, false, true, true, p)
+        if let Some(group) = group_ref {
+            let label = group_label(model, window, group, block.len(), tab_h, false, true, true, p)
                 .on_drag(on_block.clone());
             strip = strip.child(follow(label, block_dx, block_dragged));
         }
         let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
         for index in block.clone() {
-            let active = index == model.active;
-            if group.is_some_and(|group| group.collapsed) && !active {
+            let is_active = index == active;
+            if group_ref.is_some_and(|group| group.collapsed) && !is_active {
                 continue;
             }
             let at_in = index - block.start;
             let pitch = pitches[index];
-            let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
+            let tab = tab_in(model, window, index, tab_h, p, pitch - STRIP_GAP);
             let tab = match tab_group {
                 // A collapsed group shows one tab, which has nowhere to go.
-                Some(id) if group.is_some_and(|group| group.collapsed) => {
+                Some(id) if group_ref.is_some_and(|group| group.collapsed) => {
                     let tab =
                         tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                            drag_strip(model, Some(id), 0, &[pitch], drag, tx);
+                            drag_strip(model, window, Some(id), 0, &[pitch], drag, tx);
                         });
                     follow(tab, block_dx, block_dragged)
                 }
@@ -542,7 +723,7 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                     let held = block_dragged || dragged(drag, Some(id), at_in);
                     let tab =
                         tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                            drag_strip(model, Some(id), at_in, &lane, drag, tx);
+                            drag_strip(model, window, Some(id), at_in, &lane, drag, tx);
                         });
                     follow(tab, dx, held)
                 }
@@ -551,26 +732,54 @@ fn tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             strip = strip.child(tab);
         }
     }
-    strip.child(new_tab_button(tab_h, p))
+    bar.child(tab_row(strip))
+        .child(strip_actions(model, window, tab_h, p, overlay))
 }
 
 /// Group names on their own row above a full-width row of tabs.
-fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
+fn grouped_tab_strip(
+    model: &Model,
+    at: crate::model::WindowId,
+    cx: &mut Cx<Model>,
+    overlay: &mut Vec<El>,
+) -> El {
     let p = model.palette.as_ref();
     let insets = cx.chrome_insets();
     let leading = insets.leading.max(cx.titlebar_inset());
     let h = band_height(insets.height);
-    let mut strip = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg))
-        .key("tabs")
-        .scroll_x();
-    let tab_h = group_tab_h(model);
-    if model.tabs.is_empty() {
-        return strip.child(new_tab_button(tab_h, p));
+    let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
+    let mut strip = row();
+    let window = model.window(at).expect("a window");
+    let tab_h = group_tab_h_in(model, window);
+    let active = window.active;
+    let tabs = &window.tabs;
+    let groups = &window.tab_groups;
+    let count = tabs.len();
+    if count == 0 {
+        return bar.child(strip_actions(model, at, tab_h, p, overlay));
     }
-    let blocks = crate::tabs::blocks(&model.tabs);
-    let order: Vec<usize> = blocks.iter().flat_map(|block| block.clone()).collect();
-    let tab_widths = tab_widths(model, cx, &order);
-    let mut by_index = vec![TAB_MIN; model.tabs.len()];
+    let group_of = |id: crate::chrome::TabGroupId| groups.iter().find(|group| group.id == id);
+    let blocks = crate::tabs::blocks(tabs);
+    // A collapsed group's tabs fold into its card, so they take no share of
+    // the bar; what remains is theirs to take when the group expands.
+    let is_folded = |index: usize| {
+        tabs[index]
+            .group
+            .and_then(group_of)
+            .is_some_and(|group| group.collapsed)
+    };
+    let reserved: f32 = blocks
+        .iter()
+        .filter(|block| is_folded(block.start))
+        .map(|block| collapsed_block_w(cx, tabs[block.start].group.and_then(group_of)) + STRIP_GAP)
+        .sum();
+    let order: Vec<usize> = blocks
+        .iter()
+        .flat_map(|block| block.clone())
+        .filter(|&index| !is_folded(index))
+        .collect();
+    let tab_widths = tab_widths(model, window, cx, &order, reserved);
+    let mut by_index = vec![TAB_MIN; count];
     for (slot, &index) in order.iter().enumerate() {
         by_index[index] = tab_widths[slot];
     }
@@ -578,43 +787,53 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
     let block_widths: Rc<[f32]> = blocks
         .iter()
         .map(|block| {
-            let collapsed = model.tabs[block.start]
+            let collapsed = tabs[block.start]
                 .group
-                .and_then(|id| group_of(model, id))
+                .and_then(group_of)
                 .is_some_and(|group| group.collapsed);
             if collapsed {
-                COLLAPSED_TAB_W + STRIP_GAP
+                collapsed_block_w(cx, tabs[block.start].group.and_then(group_of))
             } else {
                 pitches[block.clone()].iter().sum()
             }
         })
         .collect();
-    let drag = model.strip_drag.as_ref();
+    let drag = model.window(at).and_then(|w| w.strip_drag.as_ref());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| block_widths.get(drag.from))
         .copied()
         .unwrap_or(0.0);
-    for (at, block) in blocks.iter().enumerate() {
+    for (block_at, block) in blocks.iter().enumerate() {
         let index = block.start;
-        let tab_group = model.tabs[index].group;
-        let group = tab_group.and_then(|id| group_of(model, id));
-        let dx = slide(drag, None, at, moved);
-        let held = dragged(drag, None, at);
+        let tab_group = tabs[index].group;
+        let group_ref = tab_group.and_then(group_of);
+        let dx = slide(drag, None, block_at, moved);
+        let held = dragged(drag, None, block_at);
         let lane = Rc::clone(&block_widths);
         let on_block = move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-            drag_strip(model, None, at, &lane, drag, tx);
+            drag_strip(model, at, None, block_at, &lane, drag, tx);
         };
-        let collapsed = group.is_some_and(|group| group.collapsed);
+        let collapsed = group_ref.is_some_and(|group| group.collapsed);
         let group_w: f32 = if collapsed {
-            COLLAPSED_TAB_W
+            collapsed_block_w(cx, group_ref)
         } else {
             pitches[block.clone()].iter().sum::<f32>() - STRIP_GAP
         };
 
-        let top = row().h(GROUP_LABEL_H).w(group_w).child(match group {
-            Some(group) => group_label(group, block.len(), GROUP_LABEL_H, true, false, false, p)
-                .on_drag(on_block.clone()),
+        let top = row().h(GROUP_LABEL_H).w(group_w).child(match group_ref {
+            Some(group) => group_label(
+                model,
+                at,
+                group,
+                block.len(),
+                GROUP_LABEL_H,
+                true,
+                false,
+                collapsed,
+                p,
+            )
+            .on_drag(on_block.clone()),
             None => row().h(GROUP_LABEL_H).grow(1.0).center_y().child(
                 row()
                     .pl(10.0)
@@ -622,7 +841,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                     .max_w(group_w)
                     .on_drag(on_block.clone())
                     .child(
-                        text(thin_caption(model, &model.tabs[index]))
+                        text(thin_caption(model, tabs[index].clone()))
                             .key(format!("thin-caption-{index}"))
                             .font(crate::settings_ui::kit(p).ty.caption())
                             .color(theme::linear(p.muted))
@@ -632,71 +851,97 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
         });
         let mut row_el = row().h(tab_h).w(group_w).gap(STRIP_GAP);
         if collapsed {
-            let group = group.expect("a collapsed block belongs to a group");
-            let hue = group_color(group, p);
+            let group = group_ref
+                .cloned()
+                .expect("a collapsed block belongs to a group");
+            let hue = group_color(&group, p);
             let id = group.id;
-            let count = block.len();
-            let font = crate::settings_ui::kit(p).ty.caption().lh(10.0);
-            let mut shown: Vec<usize> = block.clone().filter(|&i| i == model.active).collect();
-            shown.extend(block.clone().filter(|&i| i != model.active));
-            shown.truncate(3);
-            let mut lines = col().gap(0.0).grow(1.0).min_w(0.0);
-            for (row, &i) in shown.iter().enumerate() {
-                lines = lines.child(
-                    text(tab_caption(model, i))
-                        .key(format!("tab-group-line-{}-{row}", group.label))
-                        .font(font)
-                        .color(if i == model.active {
-                            text_color(p)
-                        } else {
-                            theme::linear(p.muted)
-                        })
-                        .truncate()
-                        .grow(1.0),
-                );
-            }
-            if count > 3 {
-                lines = lines.child(
-                    text("...")
-                        .key(format!("tab-group-more-{}", group.label))
-                        .font(font)
-                        .color(theme::linear(p.muted))
-                        .grow(1.0),
-                );
-            }
+            let mut border = hue;
+            border.a = 0.5;
+            let tabs: Vec<usize> = block.clone().collect();
+            // The card speaks for the tab a press on it would reveal.
+            let speaks = tabs
+                .iter()
+                .find(|&&i| i == active)
+                .or_else(|| tabs.first())
+                .copied();
+            let caption = speaks
+                .map(|i| caption_in(window, model, i))
+                .unwrap_or_default();
+            let caption_color = if tabs.contains(&active) {
+                text_color(p)
+            } else {
+                theme::linear(p.muted)
+            };
+            let dots = group_dots(at, active, &group, &tabs, p);
             row_el = row_el.child(
                 row()
                     .key(format!("tab-group-collapsed-{}", group.label))
                     .h(tab_h)
-                    .w(group_w)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .pl(TAB_PAD_X)
                     .pr(4.0)
                     .gap(6.0)
                     .center_y()
                     .radius(TAB_RADIUS)
                     .fill(wash(hue))
-                    .border(1.0, hue)
+                    .border(1.0, border)
                     .preserve_focus_on_press(true)
                     .on_drag(on_block.clone())
                     .on_press_tx(move |model: &mut Model, tx| {
-                        if std::mem::take(&mut model.strip_dropped) {
+                        if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                             return;
                         }
-                        if let Some(group) =
-                            model.tab_groups.iter_mut().find(|group| group.id == id)
-                        {
+                        if let Some(group) = model.window_mut(at).and_then(|window| {
+                            window.tab_groups.iter_mut().find(|group| group.id == id)
+                        }) {
                             group.collapsed = false;
                         }
-                        crate::tabs::focus_active(model, tx);
+                        crate::tabs::focus_active(model, at, tx);
                     })
-                    .child(lines),
+                    .child(
+                        dots.key(format!("tab-dots-collapsed-{}", group.label))
+                            .center_y(),
+                    )
+                    .child(
+                        text(caption)
+                            .key(format!("tab-group-collapsed-caption-{}", group.label))
+                            .font(crate::settings_ui::kit(p).ty.caption())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .color(caption_color)
+                            .truncate(),
+                    )
+                    .child(
+                        row()
+                            .key(format!("tab-group-detach-{}", group.label))
+                            .w(20.0)
+                            .h(20.0)
+                            .center()
+                            .radius(TAB_RADIUS)
+                            .hover(hover_overlay(p))
+                            .preserve_focus_on_press(true)
+                            .on_press_tx(move |model: &mut Model, tx| {
+                                if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
+                                    return;
+                                }
+                                let index = model.window(at).and_then(|window| {
+                                    window.tabs.iter().position(|tab| tab.group == Some(id))
+                                });
+                                if let Some(index) = index {
+                                    crate::mux::detach(model, index, tx);
+                                }
+                            })
+                            .child(text("×").color(theme::linear(p.muted))),
+                    ),
             );
         } else {
             let inside: Rc<[f32]> = pitches[block.clone()].to_vec().into();
             for index in block.clone() {
                 let at_in = index - block.start;
                 let pitch = pitches[index];
-                let tab = tab_el(model, index, tab_h, p, pitch - STRIP_GAP);
+                let tab = tab_el(model, window, at, index, tab_h, p, pitch - STRIP_GAP);
                 let tab = match tab_group {
                     Some(id) => {
                         let lane = Rc::clone(&inside);
@@ -704,7 +949,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
                         let inner_held = dragged(drag, Some(id), at_in);
                         follow(
                             tab.on_drag(move |model: &mut Model, drag: &mut Drag, tx: &mut Tx| {
-                                drag_strip(model, Some(id), at_in, &lane, drag, tx);
+                                drag_strip(model, at, Some(id), at_in, &lane, drag, tx);
                             }),
                             inner_dx,
                             inner_held,
@@ -716,7 +961,7 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             }
         }
         let frame = col()
-            .key(match group {
+            .key(match group_ref {
                 Some(group) => format!("tab-group-frame-{}", group.label),
                 None => format!("tab-group-frame-{index}"),
             })
@@ -725,19 +970,39 @@ fn grouped_tab_strip(model: &Model, cx: &mut Cx<Model>) -> El {
             .child(row_el);
         strip = strip.child(follow(frame, dx, held));
     }
-    strip.child(
+    bar.child(tab_row(strip)).child(
         col()
-            .w(tab_h)
             .child(el().h(GROUP_LABEL_H))
-            .child(new_tab_button(tab_h + 8.0, p)),
+            .child(strip_actions(model, at, tab_h + 8.0, p, overlay)),
     )
 }
 
-fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> El {
-    let tab_group = model.tabs[index].group;
-    let active = index == model.active;
+/// [`tab_el`] for a caller that does not hold the window.
+fn tab_in(
+    model: &Model,
+    id: crate::model::WindowId,
+    index: usize,
+    tab_h: f32,
+    p: &Palette,
+    tab_w: f32,
+) -> El {
+    let window = model.window(id).expect("a window");
+    tab_el(model, window, id, index, tab_h, p, tab_w)
+}
+
+fn tab_el(
+    model: &Model,
+    window: &Window,
+    at: crate::model::WindowId,
+    index: usize,
+    tab_h: f32,
+    p: &Palette,
+    tab_w: f32,
+) -> El {
+    let active = index == window.active;
+    let tab_group = window.tabs[index].group;
     let hue = tab_group
-        .and_then(|id| group_of(model, id))
+        .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))
         .map(|group| group_color(group, p));
     let color = if active {
         text_color(p)
@@ -755,17 +1020,17 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .radius(TAB_RADIUS)
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            if std::mem::take(&mut model.strip_dropped) {
+            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
-            if crate::tabs::select(model, index) {
-                crate::tabs::focus_active(model, tx);
+            if crate::tabs::select(model, at, index) {
+                crate::tabs::focus_active(model, at, tx);
             } else {
                 tx.live_only();
             }
         })
         .on_secondary_press_local(move |model: &mut Model, point, tx| {
-            tab_menu(model, index, point.window(), tx);
+            tab_menu(model, at, index, point.window(), tx);
         });
     if active {
         tab = tab.fill(theme::linear(p.bg)).border(
@@ -777,16 +1042,23 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             },
         );
     } else if let Some(hue) = hue {
-        tab = tab.fill(wash(hue)).border(1.0, hue);
+        let mut border = hue;
+        border.a = 0.5;
+        tab = tab.border(1.0, border);
+    } else {
+        // Quieter than the frame on the focused tab, in every theme.
+        let mut border = theme::linear(p.active_border);
+        border.a = 0.5;
+        tab = tab.border(1.0, border);
     }
-    let caption = tab_caption(model, index);
+    let caption = caption_in(window, model, index);
     let mut title = text(caption.clone())
         .key(format!("tab-label-{index}"))
         .min_w(0.0)
         .color(color)
         .truncate()
         .help(caption);
-    if let Some(status) = model.tabs[index].status.as_ref() {
+    if let Some(status) = window.tabs[index].status.as_ref() {
         if !status.subtitle.is_empty() {
             title = title.help_row(status.subtitle.clone());
         }
@@ -804,7 +1076,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         model.config.settings.tab_style,
         crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
     ) {
-        if let Some(status) = model.tabs[index]
+        if let Some(status) = window.tabs[index]
             .status
             .as_ref()
             .filter(|status| !status.subtitle.is_empty())
@@ -812,6 +1084,7 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
             let subtitle = status.subtitle.clone();
             let line = text(subtitle.clone())
                 .key(format!("tab-subtitle-{index}"))
+                .font(crate::settings_ui::kit(p).ty.caption())
                 .min_w(0.0)
                 .color(theme::linear(p.muted))
                 .truncate();
@@ -831,64 +1104,70 @@ fn tab_el(model: &Model, index: usize, tab_h: f32, p: &Palette, tab_w: f32) -> E
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            crate::tabs::close_tab(model, index, tx);
-            crate::tabs::focus_active(model, tx);
+            crate::tabs::close_tab(model, at, index, tx);
+            crate::tabs::focus_active(model, at, tx);
         })
         .child(text("×").color(theme::linear(p.muted)));
-    let panes = crate::tabs::surfaces_of(&model.tabs[index].root);
+    let panes = crate::tabs::surfaces_of(&window.tabs[index].root);
     if !panes.is_empty() {
-        let dot = |slot: usize| {
-            let surface = panes[slot];
-            let label = char::from(b'a' + slot as u8).to_string();
-            let color = model
-                .pane_status
-                .get(&surface)
-                .and_then(|status| status.color)
-                .map(theme::linear)
-                .unwrap_or_else(|| theme::linear(p.accent));
-            let current = model.tabs[index].mru == Some(surface);
-            let size = if current { 8.0 } else { 6.0 };
-            el().key(format!("tab-pane-{index}-{label}"))
-                .size(size, size)
-                .radius(size / 2.0)
-                .fill(color)
-                .help(label)
-        };
-        let mut dots = row().gap(4.0);
-        match panes.len().min(4) {
-            1 => dots = dots.child(dot(0)),
-            2 => {
-                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)));
-            }
-            3 => {
-                dots = dots.child(col().gap(2.0).child(dot(0)).child(dot(1)).child(dot(2)));
-            }
-            _ => {
-                dots = dots
-                    .child(col().gap(2.0).child(dot(0)).child(dot(1)))
-                    .child(col().gap(2.0).child(dot(2)).child(dot(3)));
-            }
-        }
-        if panes.len() > 4 {
-            dots = dots.child(
-                text(format!("+{}", panes.len() - 4))
-                    .key(format!("tab-more-{index}"))
-                    .color(theme::linear(p.muted)),
-            );
-        }
-        tab = tab.child(dots.key(format!("tab-dots-{index}")).center_y());
+        let dots = panes
+            .iter()
+            .enumerate()
+            .map(|(slot, &surface)| {
+                let label = char::from(b'a' + slot as u8).to_string();
+                let color = crate::tabs::shown_status(model, surface)
+                    .and_then(|status| status.color)
+                    .map(theme::linear)
+                    .unwrap_or_else(|| theme::linear(p.accent));
+                let current = window.tabs[index].mru == Some(surface);
+                let size = if current { 8.0 } else { 6.0 };
+                el().key(format!("tab-pane-{index}-{label}"))
+                    .size(size, size)
+                    .radius(size / 2.0)
+                    .fill(color)
+                    .help(label)
+            })
+            .collect();
+        let key = format!("tab-dots-{index}");
+        tab = tab.child(dot_stack(dots, panes.len(), key, p));
     }
     tab.child(lines).child(close)
 }
 
+/// Dots arranged as a multi-pane tab arranges its panes: a single dot
+/// inline, then columns of two; the cap is five dots, and `+N` takes the
+/// sixth slot past them, in the caption's small face. Every slot is the
+/// focused dot's size, so a larger dot grows in place instead of lifting
+/// its column.
+fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
+    let shown = dots.len().min(5);
+    let mut columns: Vec<Vec<El>> = (0..shown.div_ceil(2)).map(|_| Vec::new()).collect();
+    for (slot, dot) in dots.drain(..shown).enumerate() {
+        columns[slot / 2].push(el().size(8.0, 8.0).center().child(dot));
+    }
+    if count > shown {
+        let more = text(format!("+{}", count - shown))
+            .font(crate::settings_ui::kit(p).ty.caption().lh(7.0))
+            .color(theme::linear(p.muted));
+        if let Some(last) = columns.last_mut() {
+            last.push(el().size(8.0, 8.0).center().child(more));
+        }
+    }
+    let mut stack = row().gap(3.0).key(key);
+    for column in columns {
+        stack = stack.child(col().gap(2.0).children(column));
+    }
+    stack
+}
+
 /// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
-fn tab_desired(model: &Model, index: usize) -> f32 {
-    let title = tab_caption(model, index).chars().count();
+fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
+    let title = caption_in(window, model, index).chars().count();
     let subtitle = if matches!(
         model.config.settings.tab_style,
         crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
     ) {
-        model.tabs[index]
+        window.tabs[index]
             .status
             .as_ref()
             .map_or(0, |status| status.subtitle.chars().count())
@@ -901,34 +1180,32 @@ fn tab_desired(model: &Model, index: usize) -> f32 {
 /// The cap depends on how many tabs share the bar: an equal share, never less
 /// than twice the minimum. A strip too dense for half its tabs at twice the
 /// minimum gets a doubled allowance and scrolls instead of squeezing further.
-/// The width the new-tab button takes at the strip's end, as each style
-/// renders it: the tabs leave room for exactly this.
-fn new_tab_width(model: &Model, cx: &Cx<Model>) -> f32 {
-    if wants_grouped(model) {
-        group_tab_h(model)
-    } else {
-        tab_box_height(band_height(cx.chrome_insets().height)) - 8.0
-    }
-}
-
-fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
+/// The widths the tabs take: their desired widths clamped to an equal share
+/// of what the strip holds, grown to fill the bar. `reserved` is what
+/// collapsed groups take beside the tabs, freed when they expand again.
+fn tab_widths(
+    model: &Model,
+    window: &Window,
+    cx: &Cx<Model>,
+    indices: &[usize],
+    reserved: f32,
+) -> Vec<f32> {
+    // The strip row is what the tabs share: the bar has already taken the
+    // chrome padding and the caret and `+` pinned after it.
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let insets = cx.chrome_insets();
-    let edges = insets.leading.max(cx.titlebar_inset()) + insets.trailing + 20.0;
     let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
-    let trailer = new_tab_width(model, cx) + STRIP_GAP;
     // The group labels sit beside their tabs and take their own width, as
     // their last layout measured. The grouped style rows them above the tabs
     // and needs none of it here.
     let labels = if wants_grouped(model) {
         0.0
     } else {
-        crate::tabs::blocks(&model.tabs)
+        crate::tabs::blocks(&window.tabs)
             .iter()
             .filter_map(|block| {
-                let group = model.tabs[block.start]
+                let group = window.tabs[block.start]
                     .group
-                    .and_then(|id| group_of(model, id))?;
+                    .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))?;
                 Some(
                     cx.layout_size(&format!("tab-group-{}", group.label))
                         .map_or(0.0, |size| size[0])
@@ -938,14 +1215,14 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
             .sum::<f32>()
     };
     let n = indices.len().max(1) as f32;
-    let mut available = (holder - edges - gaps - trailer - labels).max(0.0);
+    let mut available = (holder - gaps - labels - reserved).max(0.0);
     if available < n * TAB_MIN {
         available *= TAB_SCROLL_LIMIT;
     }
     let max_tab = (available / n).max(TAB_MIN * 2.0);
     let desired: Vec<f32> = indices
         .iter()
-        .map(|&index| tab_desired(model, index))
+        .map(|&index| tab_desired(model, window, index))
         .collect();
     let mut widths: Vec<f32> = desired
         .iter()
@@ -974,11 +1251,57 @@ fn tab_widths(model: &Model, cx: &Cx<Model>, indices: &[usize]) -> Vec<f32> {
     widths
 }
 
+/// The width a collapsed block takes: its label with the count, above the
+/// dot card. The label's measured width stands in until the first layout
+/// pass has sized it.
+fn collapsed_block_w(cx: &mut Cx<Model>, group: Option<&TabGroup>) -> f32 {
+    let label_w = group.map_or(0.0, |group| {
+        cx.layout_size(&format!("tab-group-{}", group.label))
+            .map_or(COLLAPSED_TAB_W, |size| size[0])
+    });
+    label_w.max(COLLAPSED_TAB_W)
+}
+
+/// One dot per tab in a collapsed group — the pane dots' layout: the
+/// selected tab's dot larger, `+N` in the sixth slot past five dots. A dot
+/// selects its tab; the card around it presses open again.
+fn group_dots(
+    window: crate::model::WindowId,
+    active: usize,
+    group: &TabGroup,
+    indices: &[usize],
+    p: &Palette,
+) -> El {
+    let hue = group_color(group, p);
+    let dots = indices
+        .iter()
+        .map(|&index| {
+            let size = if index == active { 8.0 } else { 6.0 };
+            el().key(format!("tab-dot-{index}"))
+                .size(size, size)
+                .radius(size / 2.0)
+                .fill(hue)
+                .preserve_focus_on_press(true)
+                .on_press_tx(move |model: &mut Model, tx| {
+                    if crate::tabs::select(model, window, index) {
+                        crate::tabs::focus_active(model, window, tx);
+                    }
+                })
+        })
+        .collect();
+    dot_stack(
+        dots,
+        indices.len(),
+        format!("tab-dots-collapsed-{}", group.label),
+        p,
+    )
+}
+
 /// Points a block takes in the strip, its trailing gap included.
-fn block_width(model: &Model, block: &Range<usize>, pitches: &[f32], cx: &mut Cx<Model>) -> f32 {
-    let Some(group) = model.tabs[block.start]
+fn block_width(window: &Window, block: &Range<usize>, pitches: &[f32], cx: &mut Cx<Model>) -> f32 {
+    let Some(group) = window.tabs[block.start]
         .group
-        .and_then(|id| group_of(model, id))
+        .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))
     else {
         return pitches.iter().sum();
     };
@@ -986,7 +1309,7 @@ fn block_width(model: &Model, block: &Range<usize>, pitches: &[f32], cx: &mut Cx
         .layout_size(&format!("tab-group-{}", group.label))
         .map_or(0.0, |size| size[0] + STRIP_GAP);
     let shown = if group.collapsed {
-        usize::from(block.contains(&model.active))
+        usize::from(block.contains(&window.active))
     } else {
         block.len()
     };
@@ -1027,6 +1350,7 @@ fn follow(el: El, dx: f32, dragged: bool) -> El {
 /// A press and release with little travel stays a click: only a move past [`DRAG_START`] starts the drag.
 fn drag_strip(
     model: &mut Model,
+    window: crate::model::WindowId,
     group: Option<TabGroupId>,
     from: usize,
     widths: &[f32],
@@ -1035,43 +1359,51 @@ fn drag_strip(
 ) {
     match drag.phase {
         Phase::Down => {
-            model.strip_dropped = false;
+            if let Some(w) = model.window_mut(window) {
+                w.strip_dropped = false;
+            }
             tx.live_only();
         }
         Phase::Move => {
-            if model.strip_drag.is_none() && drag.dx.abs() < DRAG_START {
+            if model.window(window).and_then(|w| w.strip_drag.as_ref()).is_none() && drag.dx.abs() < DRAG_START {
                 return;
             }
             // Held inside its lane, as a group's tab cannot leave the group.
             let before: f32 = widths[..from].iter().sum();
             let after: f32 = widths[from + 1..].iter().sum();
             let dx = drag.dx.clamp(-before, after);
-            model.strip_drag = Some(StripDrag {
+            if let Some(w) = model.window_mut(window) {
+                w.strip_drag = Some(StripDrag {
                 group,
                 from,
                 to: crate::tabs::landing(widths, from, dx),
                 dx,
             });
+            }
         }
         Phase::Up => {
-            let Some(done) = model.strip_drag.take() else {
+            let Some(done) = model.window_mut(window).and_then(|w| w.strip_drag.take()) else {
                 return;
             };
-            model.strip_dropped = true;
+            if let Some(w) = model.window_mut(window) {
+                w.strip_dropped = true;
+            }
             if drag.cancelled() {
                 return;
             }
             match done.group {
-                None => crate::tabs::move_block(model, done.from, done.to),
-                Some(group) => crate::tabs::move_in_group(model, group, done.from, done.to),
+                None => crate::tabs::move_block(model, window, done.from, done.to),
+                Some(group) => crate::tabs::move_in_group(model, window, group, done.from, done.to),
             }
-            crate::tabs::focus_active(model, tx);
+            crate::tabs::focus_active(model, window, tx);
         }
     }
 }
 
 /// A press collapses the group to this label, or opens it again.
 fn group_label(
+    _model: &Model,
+    window: crate::model::WindowId,
     group: &TabGroup,
     count: usize,
     tab_h: f32,
@@ -1088,20 +1420,24 @@ fn group_label(
     } else {
         label.to_owned()
     };
+    let at = window;
     let mut label_el = row()
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            if std::mem::take(&mut model.strip_dropped) {
+            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
-            if let Some(group) = model.tab_groups.iter_mut().find(|group| group.id == id) {
+            if let Some(group) = model
+                .window_mut(at)
+                .and_then(|window| window.tab_groups.iter_mut().find(|group| group.id == id))
+            {
                 group.collapsed = !group.collapsed;
             }
-            crate::tabs::focus_active(model, tx);
+            crate::tabs::focus_active(model, at, tx);
         })
         .on_secondary_press_local(move |model: &mut Model, point, tx| {
-            group_menu(model, id, point.window(), tx);
+            group_menu(model, at, id, point.window(), tx);
         })
         .h(tab_h)
         .pl(10.0)
@@ -1109,10 +1445,15 @@ fn group_label(
         .center_y()
         .radius(TAB_RADIUS);
     if framed {
-        label_el = label_el.fill(wash(hue)).border(1.0, hue);
+        let mut border = hue;
+        border.a = 0.5;
+        label_el = label_el.border(1.0, border);
     }
+    // Deselected chrome sits a step quieter than the focused tab's frame.
+    let mut dim = hue;
+    dim.a = 0.5;
     label_el.child({
-        let label = text(caption).color(hue).truncate();
+        let label = text(caption).color(dim).truncate();
         if small {
             label.font(crate::settings_ui::kit(p).ty.caption())
         } else {
@@ -1121,7 +1462,7 @@ fn group_label(
     })
 }
 
-/// The group's color behind its label and tabs, faint enough for the text on it.
+/// The group's color behind its collapsed card, faint enough for the text on it.
 fn wash(mut hue: Color) -> Color {
     hue.a = 0.12;
     hue
@@ -1149,7 +1490,7 @@ fn label_color(label: &str, p: &Palette) -> Color {
     theme::linear(u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b))
 }
 
-fn new_tab_button(tab_h: f32, p: &Palette) -> El {
+fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El {
     let size = tab_h - 8.0;
     row()
         .key("tab-new")
@@ -1160,17 +1501,156 @@ fn new_tab_button(tab_h: f32, p: &Palette) -> El {
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
         .on_press_tx(move |model: &mut Model, tx| {
-            crate::tabs::open(model);
-            crate::tabs::reveal(model, tx);
+            crate::tabs::open(model, window);
+            crate::tabs::reveal(model, window, tx);
         })
         .child(text("+").color(theme::linear(p.muted)))
 }
 
+/// The caret beside `+` that opens the vertical tab list. Its press toggles
+/// the panel; the popover itself is built in [`view`].
+fn vertical_tabs_button(
+    model: &Model,
+    tab_h: f32,
+    window: crate::model::WindowId,
+    p: &Palette,
+) -> El {
+    let size = tab_h - 8.0;
+    let open = model.window(window).is_some_and(|w| w.vertical_tabs_open);
+    let glyph = crate::settings_ui::kit(p).glyph;
+    row()
+        .key("tab-vertical-toggle")
+        .w(size)
+        .h(size)
+        .center()
+        .radius(TAB_RADIUS)
+        .hover(hover_overlay(p))
+        .preserve_focus_on_press(true)
+        .on_press(move |model: &mut Model| {
+            let open = model.window(window).is_some_and(|w| w.vertical_tabs_open);
+            model.set_vertical_tabs(window, !open);
+        })
+        .child(
+            icon(
+                if open {
+                    glyph.chevron_up
+                } else {
+                    glyph.chevron_down
+                },
+                12.0,
+            )
+            .color(theme::linear(p.muted)),
+        )
+}
+
+/// The vertical list of the window's tabs, strip order, every tab shown even
+/// when its group is collapsed: the panel is how a hidden tab is reached.
+fn vertical_tabs(model: &Model, window: crate::model::WindowId, p: &Palette) -> El {
+    let held = model.window(window).expect("a window");
+    let k = crate::settings_ui::kit(p);
+    let mut rows = col().key("vertical-tabs").w_full().gap(2.0);
+    let mut group_shown: Option<TabGroupId> = None;
+    for (index, tab) in held.tabs.iter().enumerate() {
+        let group = tab
+            .group
+            .and_then(|id| held.tab_groups.iter().find(|g| g.id == id));
+        let header = (wants_grouped(model))
+            .then_some(group)
+            .flatten()
+            .filter(|group| group_shown != Some(group.id));
+        if let Some(group) = header {
+            group_shown = Some(group.id);
+            rows = rows.child(
+                text(group.label.clone())
+                    .key(format!("vertical-tab-group-{}", group.label))
+                    .font(k.ty.caption())
+                    .color(theme::linear(p.muted))
+                    .truncate()
+                    .px(10.0)
+                    .pt(6.0),
+            );
+        }
+        rows = rows.child(vertical_tab_row(model, held, window, index, p, &k));
+    }
+    rows
+}
+
+/// One tab in [`vertical_tabs`]: a leading status dot (or the bell), the
+/// title, the caption as description, and a close button outside the press
+/// target so pressing it does not also select the tab.
+fn vertical_tab_row(
+    model: &Model,
+    window: &Window,
+    at: crate::model::WindowId,
+    index: usize,
+    p: &Palette,
+    k: &Kit,
+) -> El {
+    let tab = &window.tabs[index];
+    let active = window.active;
+    let surface = crate::tabs::surface_of(tab);
+    let bell = surface
+        .and_then(|id| model.terminal.get(id))
+        .is_some_and(|host| host.bell);
+    let dot_color = surface
+        .and_then(|id| crate::tabs::shown_status(model, id))
+        .and_then(|status| status.color)
+        .map(theme::linear)
+        .unwrap_or_else(|| theme::linear(p.accent));
+    let mut row = ListRow::new(caption_in(window, model, index))
+        .key(format!("vertical-tab-{index}"))
+        .selected(index == active)
+        .on_press(move |model: &mut Model| {
+            if crate::tabs::select(model, at, index) {
+                if let Some(w) = model.window_mut(at) {
+                    w.vertical_tabs_open = false;
+                }
+            }
+        });
+    // The status subtitle when the program sent one; the caption only when
+    // the tab has a known cwd to place, since a group's label already says
+    // where a session lives.
+    let subtitle = tab
+        .status
+        .as_ref()
+        .map(|status| status.subtitle.trim())
+        .filter(|subtitle| !subtitle.is_empty());
+    if let Some(subtitle) = subtitle {
+        row = row.description(subtitle.to_owned());
+    } else if crate::tabs::cwd(model, tab).is_some() {
+        row = row.description(thin_caption(model, tab.clone()));
+    }
+    if bell {
+        row = row.leading(icon(&crate::icons::BELL, 14.0).color(dot_color));
+    } else {
+        row = row.leading(el().size(8.0, 8.0).radius(4.0).fill(dot_color));
+    }
+    row.trailing(
+        IconButton::new(k.glyph.close)
+            .variant(IconButtonVariant::Ghost)
+            .control_size(rune_kit::ControlSize::Mini)
+            .label("Close tab")
+            .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+                crate::tabs::close_tab(model, at, index, tx);
+            })
+            .build(k)
+            .key(format!("vertical-tab-close-{index}")),
+    )
+    .build(k)
+}
+
 /// A tmux tab tells hiding its window, killing it, and leaving the session apart.
-fn tab_menu(model: &Model, index: usize, at: rune::PointerPress, tx: &mut Tx) {
-    let lost = model.tabs[index]
-        .group
-        .and_then(|id| group_of(model, id))
+fn tab_menu(
+    model: &Model,
+    window: crate::model::WindowId,
+    index: usize,
+    at: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    let lost = model
+        .tab(window, index)
+        .and_then(|tab| tab.group)
+        .and_then(|id| group_of(model, window, id))
         .is_some_and(|group| group.lost);
     let menu = if lost {
         PopupMenu::new()
@@ -1191,25 +1671,37 @@ fn tab_menu(model: &Model, index: usize, at: rune::PointerPress, tx: &mut Tx) {
     // The strip can change while the menu is open, so the pick resolves a
     // stable leaf id back to an index instead of trusting menu time's
     // (closing.rs takes the same care).
-    let leaf = model.tabs[index].focused;
+    let leaf = model
+        .tab(window, index)
+        .map_or(LeafId(0), |tab| tab.focused);
     tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
-        let Some(index) = model
-            .tabs
-            .iter()
-            .position(|tab| crate::split::contains_leaf(&tab.root, leaf))
-        else {
+        let index = model.window(window).and_then(|w| {
+            w.tabs
+                .iter()
+                .position(|tab| crate::split::contains_leaf(&tab.root, leaf))
+        });
+        let Some(index) = index else {
             return;
         };
-        tab_action(model, index, picked, tx)
+        tab_action(model, window, index, picked, tx)
     });
 }
 
 /// The session as a whole: leaving it, and saving it.
-fn group_menu(model: &Model, group: TabGroupId, at: rune::PointerPress, tx: &mut Tx) {
-    if !model.tabs.iter().any(|tab| tab.group == Some(group)) {
+fn group_menu(
+    model: &Model,
+    window: crate::model::WindowId,
+    group: TabGroupId,
+    at: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    if !model
+        .window(window)
+        .is_some_and(|window| window.tabs.iter().any(|tab| tab.group == Some(group)))
+    {
         return;
     }
-    let lost = group_of(model, group).is_some_and(|group| group.lost);
+    let lost = group_of(model, window, group).is_some_and(|group| group.lost);
     let mut menu = PopupMenu::new();
     if lost {
         menu = menu
@@ -1220,20 +1712,29 @@ fn group_menu(model: &Model, group: TabGroupId, at: rune::PointerPress, tx: &mut
         .item(PopupItem::new("detach", "Detach Session"))
         .item(PopupItem::new("save-profile", "Save as Profile…"));
     tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
-        let Some(index) = model.tabs.iter().position(|tab| tab.group == Some(group)) else {
+        let index = model
+            .window(window)
+            .and_then(|window| window.tabs.iter().position(|tab| tab.group == Some(group)));
+        let Some(index) = index else {
             return;
         };
-        tab_action(model, index, picked, tx)
+        tab_action(model, window, index, picked, tx)
     });
 }
 
-fn tab_action(model: &mut Model, index: usize, picked: Option<&str>, tx: &mut Tx) {
+fn tab_action(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    index: usize,
+    picked: Option<&str>,
+    tx: &mut Tx,
+) {
     match picked {
-        Some("hide" | "close") => crate::tabs::close(model, index, tx),
-        Some("kill") => crate::tabs::kill_window(model, index, tx),
+        Some("hide" | "close") => crate::tabs::close(model, window, index, tx),
+        Some("kill") => crate::tabs::kill_window(model, window, index, tx),
         Some("reconnect") => crate::mux::reconnect(model, index),
         Some("detach") => crate::mux::detach(model, index, tx),
-        Some("save-profile") => crate::mux::ask_profile_name(model, index),
+        Some("save-profile") => crate::mux::ask_profile_name(model, window, index),
         _ => {}
     }
 }
@@ -1244,8 +1745,8 @@ pub(crate) fn hover_overlay(p: &Palette) -> Color {
     c
 }
 
-fn group_of(model: &Model, id: TabGroupId) -> Option<&TabGroup> {
-    model.tab_groups.iter().find(|g| g.id == id)
+fn group_of(model: &Model, window: crate::model::WindowId, id: TabGroupId) -> Option<TabGroup> {
+    model.tab_group(window, id)
 }
 
 /// The machine's own name, for the label above a local tab.
@@ -1264,8 +1765,19 @@ fn local_host() -> String {
         .to_owned()
 }
 
+/// `~/…` for a path under the home directory, so the caption stays short.
+fn shorten_home(path: &str) -> String {
+    let Ok(home) = etcetera::home_dir() else {
+        return path.to_owned();
+    };
+    let home = home.to_string_lossy();
+    path.strip_prefix(home.as_ref())
+        .map(|rest| format!("~{rest}"))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// The plain text above an ungrouped tab: where its shell lives.
-fn thin_caption(model: &Model, tab: &Tab) -> String {
+fn thin_caption(model: &Model, tab: Tab) -> String {
     let profile = model.config.profile(&tab.profile);
     let remote = tab
         .group
@@ -1275,23 +1787,34 @@ fn thin_caption(model: &Model, tab: &Tab) -> String {
         .filter(|host| !host.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(local_host);
-    let cwd = crate::tabs::cwd(model, tab);
+    let cwd = crate::tabs::cwd(model, &tab).map(|cwd| shorten_home(&cwd));
     match cwd {
-        Some(cwd) => format!("{host} @ {cwd}"),
-        None if remote.is_some() => format!("{host} @"),
+        Some(cwd) => format!("{host}: {cwd}"),
+        None if remote.is_some() => format!("{host}:"),
         None => host,
     }
 }
 
-fn tab_caption(model: &Model, index: usize) -> String {
-    let Some(tab) = model.tabs.get(index) else {
+/// The text a tab's title line draws: the program's OSC 7501 title, else the
+/// terminal title, else the multiplexer's window name, else what this window
+/// knows of the tab. `window` is the caller's held window, when it has one.
+fn caption_in(window: &Window, model: &Model, index: usize) -> String {
+    let Some(tab) = window.tabs.get(index) else {
         return "rune-term".to_string();
     };
-    let title = if tab.title.trim().is_empty() {
-        fallback_caption(model, tab)
-    } else {
-        tab.title.clone()
+    // A program that names its session in OSC 7501 owns the tab's name; the
+    // OSC title, the window name and the fallback are for when it sends none.
+    let non_empty = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     };
+    let title = tab
+        .status
+        .as_ref()
+        .and_then(|status| non_empty(&status.title))
+        .or_else(|| non_empty(&tab.title))
+        .or_else(|| tab.window_name.as_deref().and_then(non_empty))
+        .unwrap_or_else(|| fallback_caption(model, window, tab));
     let bell = crate::tabs::surface_of(tab)
         .and_then(|id| model.terminal.get(id))
         .is_some_and(|host| host.bell);
@@ -1302,14 +1825,24 @@ fn tab_caption(model: &Model, index: usize) -> String {
     }
 }
 
+/// The caption with a window of its own, for code that holds none.
+#[cfg(all(test, not(feature = "pty")))]
+pub(crate) fn caption_for_test(model: &Model, index: usize) -> String {
+    let window = model.window(0).expect("a window");
+    caption_in(&window, model, index)
+}
+
 /// A name for a tab whose shell cleared its title, from what this window knows.
-fn fallback_caption(model: &Model, tab: &Tab) -> String {
+fn fallback_caption(model: &Model, window: &Window, tab: &Tab) -> String {
     if let Some(program) =
         crate::tabs::surface_of(tab).and_then(|surface| model.shared.running(surface))
     {
         return program;
     }
-    if let Some(group) = tab.group.and_then(|id| group_of(model, id)) {
+    if let Some(group) = tab
+        .group
+        .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))
+    {
         return group.label.clone();
     }
     let profile = model.config.profile(&tab.profile);
@@ -1333,6 +1866,7 @@ fn fallback_caption(model: &Model, tab: &Tab) -> String {
 #[cfg(all(test, not(feature = "pty")))]
 mod tests {
     use super::*;
+
     use rune::{Env, Runtime};
 
     #[test]
@@ -1367,6 +1901,66 @@ mod tests {
         model
     }
 
+    /// The title line's sources, in order: the 7501 record title, the OSC
+    /// title, the multiplexer's window name, then the window's own guess.
+    #[test]
+    fn a_tab_caption_prefers_the_record_then_osc_then_window_name() {
+        let mut model = host();
+        {
+            let tab = &mut model.window_mut(0).unwrap().tabs[0];
+            tab.title.clear();
+            tab.window_name = Some("tmux name".to_owned());
+        }
+        assert_eq!(caption_for_test(&model, 0), "tmux name");
+        model.window_mut(0).unwrap().tabs[0].title = "OSC name".to_owned();
+        assert_eq!(caption_for_test(&model, 0), "OSC name");
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
+            title: "record name".to_owned(),
+            ..TabStatus::default()
+        });
+        assert_eq!(caption_for_test(&model, 0), "record name");
+        // A blank field is no name, so the next source shows.
+        model.window_mut(0).unwrap().tabs[0]
+            .status
+            .as_mut()
+            .unwrap()
+            .title = "  ".to_owned();
+        assert_eq!(caption_for_test(&model, 0), "OSC name");
+    }
+
+    #[test]
+    fn the_grouped_label_row_names_host_and_cwd() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        let active = model.active(0);
+        let tab = model.window(0).unwrap().tabs[active].clone();
+        assert_eq!(thin_caption(&model, tab), local_host(), "no cwd yet");
+        let active = model.active(0);
+        let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[active]).unwrap();
+        // What the bash integration emits: the short $HOSTNAME, while
+        // gethostname may return the FQDN — both must be accepted.
+        let host = local_host();
+        let short = host.split('.').next().unwrap_or(&host);
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(format!("\x1b]7;file://{short}/Users/lu_zero/work\x07").as_bytes());
+        let active = model.active(0);
+        let tab = model.window(0).unwrap().tabs[active].clone();
+        let home = etcetera::home_dir().expect("home");
+        let expected_cwd = if home.to_string_lossy().as_ref() == "/Users/lu_zero" {
+            "~/work".to_owned()
+        } else {
+            "/Users/lu_zero/work".to_owned()
+        };
+        assert_eq!(
+            thin_caption(&model, tab),
+            format!("{}: {expected_cwd}", local_host())
+        );
+    }
+
     fn rect(rt: &Runtime<Model>, key: &str) -> [f32; 4] {
         rt.presented(key)
             .unwrap_or_else(|| panic!("missing {key}"))
@@ -1376,11 +1970,12 @@ mod tests {
     #[test]
     fn a_tab_stays_wide_enough_to_hit() {
         let mut model = host();
-        model.tabs[0].title = "x".into();
-        crate::tabs::open(&mut model);
-        model.tabs[1].title = "a-very-long-shell-title-that-would-otherwise-eat-the-strip".into();
+        model.window_mut(0).unwrap().tabs[0].title = "x".into();
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].title =
+            "a-very-long-shell-title-that-would-otherwise-eat-the-strip".into();
         for _ in 0..8 {
-            crate::tabs::open(&mut model);
+            crate::tabs::open(&mut model, 0);
         }
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -1399,12 +1994,12 @@ mod tests {
         }
     }
 
-    /// Every style fills the strip: the new-tab button ends where the
-    /// padding begins, with no dead gap after it. A session group's label
-    /// sits beside its tabs and takes its own width, which the tabs leave
-    /// room for once it has been measured.
+    /// Every style keeps the caret and `+` pinned at the strip's end, outside
+    /// the scrolling row: `+` ends where the padding begins, with no dead gap
+    /// after it. A session group's label sits beside its tabs and takes its
+    /// own width, which the tabs leave room for once it has been measured.
     #[test]
-    fn every_tab_style_fills_the_strip_to_its_button() {
+    fn every_tab_style_pins_the_buttons_at_the_strip_end() {
         for style in [
             crate::settings::TabStyle::Compact,
             crate::settings::TabStyle::Detailed,
@@ -1412,31 +2007,39 @@ mod tests {
         ] {
             let mut model = host();
             model.config.settings.tab_style = style;
-            model.tabs[0].title = "rune-term".into();
+            model.window_mut(0).unwrap().tabs[0].title = "rune-term".into();
             let group = crate::chrome::TabGroupId(7);
-            model.tab_groups.push(crate::chrome::TabGroup {
-                id: group,
-                label: "testing-rune-term@thalia".to_owned(),
-                collapsed: false,
-                lost: false,
-            });
+            model
+                .window_mut(0)
+                .unwrap()
+                .tab_groups
+                .push(crate::chrome::TabGroup {
+                    id: group,
+                    label: "testing-rune-term@thalia".to_owned(),
+                    collapsed: false,
+                    lost: false,
+                });
             for title in ["vibe-rs", "opencode", "vibe-rs"] {
-                crate::tabs::open(&mut model);
-                let index = model.tabs.len() - 1;
-                model.tabs[index].title = title.into();
-                model.tabs[index].group = Some(group);
+                crate::tabs::open(&mut model, 0);
+                let index = model.window(0).unwrap().tabs.len() - 1;
+                model.window_mut(0).unwrap().tabs[index].title = title.into();
+                model.window_mut(0).unwrap().tabs[index].group = Some(group);
             }
             let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(0.0);
-            let strip = rect(&rt, "tabs");
+            let strip = rect(&rt, "rune-term-root");
             let label = rect(&rt, "tab-group-testing-rune-term@thalia");
             assert!(label[2] > 40.0, "the label was measured: {label:?}");
+            let tabs = rt.presented("tabs").expect("the tab row").0;
+            let caret = rect(&rt, "tab-vertical-toggle");
             let button = rect(&rt, "tab-new");
+            assert!(tabs[0] + tabs[2] <= caret[0], "{style:?}: the tabs clip at the caret");
+            assert!(caret[0] + caret[2] <= button[0], "the caret sits before +");
             let end = button[0] + button[2];
             assert!(
                 end <= strip[0] + strip[2] - 9.0,
-                "{style:?}: the strip overruns its end by {}",
+                "{style:?}: the buttons overrun the strip by {}",
                 end - (strip[0] + strip[2] - 10.0)
             );
             let gap_after = strip[0] + strip[2] - 10.0 - end;
@@ -1450,9 +2053,10 @@ mod tests {
     #[test]
     fn tabs_share_the_bar_up_to_the_count_cap() {
         let mut model = host();
-        model.tabs[0].title = "x".into();
-        crate::tabs::open(&mut model);
-        model.tabs[1].title = "a-title-long-enough-to-need-more-room-here".into();
+        model.window_mut(0).unwrap().tabs[0].title = "x".into();
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].title =
+            "a-title-long-enough-to-need-more-room-here".into();
         let mut rt = Runtime::new(model, view, (1200.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let widths: Vec<f32> = (0..2)
@@ -1477,7 +2081,7 @@ mod tests {
     fn a_truncated_tab_title_offers_its_whole_text_as_a_tooltip() {
         let title = "a-very-long-shell-title-that-would-otherwise-eat-the-strip";
         let mut model = host();
-        model.tabs[0].title = title.into();
+        model.window_mut(0).unwrap().tabs[0].title = title.into();
         let mut rt = Runtime::new(model, view, (500.0, 500.0), Env::new(true, 1.0));
         let help = |rt: &Runtime<Model>| {
             rt.elements()
@@ -1491,7 +2095,7 @@ mod tests {
             Some(title),
             "the cut title is offered whole"
         );
-        rt.update(|model, _| model.tabs[0].title = "zsh".into());
+        rt.update(|model, _| model.window_mut(0).unwrap().tabs[0].title = "zsh".into());
         rt.frame(0.0);
         assert_eq!(
             help(&rt).as_deref(),
@@ -1510,40 +2114,44 @@ mod tests {
             program: Some("/bin/zsh".into()),
             args: Vec::new(),
         });
-        model.tabs[0].title.clear();
-        assert_eq!(tab_caption(&model, 0), "zsh", "the configured shell");
+        model.window_mut(0).unwrap().tabs[0].title.clear();
+        assert_eq!(caption_for_test(&model, 0), "zsh", "the configured shell");
 
         let group = TabGroupId(7);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev@box".to_owned(),
             collapsed: false,
             lost: false,
         });
-        model.tabs[0].group = Some(group);
-        assert_eq!(tab_caption(&model, 0), "dev@box", "a session's host");
+        model.window_mut(0).unwrap().tabs[0].group = Some(group);
+        assert_eq!(caption_for_test(&model, 0), "dev@box", "a session's host");
 
-        model.tabs[0].group = None;
+        model.window_mut(0).unwrap().tabs[0].group = None;
         model.config.profile_mut(&profile).unwrap().shell = None;
         model.config.profile_mut(&profile).unwrap().cwd = Some("/srv/app".into());
-        assert_eq!(tab_caption(&model, 0), "/srv/app", "the profile's path");
+        assert_eq!(
+            caption_for_test(&model, 0),
+            "/srv/app",
+            "the profile's path"
+        );
 
         model.config.profile_mut(&profile).unwrap().cwd = None;
-        assert_eq!(tab_caption(&model, 0), "rune-term");
+        assert_eq!(caption_for_test(&model, 0), "rune-term");
     }
 
     #[test]
     fn a_group_labels_its_tabs() {
         let mut model = host();
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let label = rect(&rt, "tab-group-dev");
@@ -1557,15 +2165,15 @@ mod tests {
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         model.config.profile_mut("Default").unwrap().cwd = Some("/srv/app".into());
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[1].status = Some(crate::chrome::TabStatus {
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[1].status = Some(crate::chrome::TabStatus {
             subtitle: "working · opencode".to_owned(),
             ..crate::chrome::TabStatus::default()
         });
@@ -1603,9 +2211,9 @@ mod tests {
     fn the_grouped_label_row_stays_and_the_tab_row_grows_with_a_subtitle() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
-        model.tabs[0].title = "rune-term".into();
-        crate::tabs::open(&mut model);
-        model.tabs[1].title = "opencode".into();
+        model.window_mut(0).unwrap().tabs[0].title = "rune-term".into();
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].title = "opencode".into();
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(0.0);
@@ -1617,7 +2225,7 @@ mod tests {
         assert!((tab[3] - tab_h()).abs() < 0.5, "compact height: {}", tab[3]);
 
         rt.update(|model, _| {
-            model.tabs[1].status = Some(crate::chrome::TabStatus {
+            model.window_mut(0).unwrap().tabs[1].status = Some(crate::chrome::TabStatus {
                 subtitle: "working · opencode".to_owned(),
                 ..crate::chrome::TabStatus::default()
             });
@@ -1638,17 +2246,17 @@ mod tests {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
-        model.tabs[1].status = Some(crate::chrome::TabStatus {
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
+        model.window_mut(0).unwrap().tabs[1].status = Some(crate::chrome::TabStatus {
             subtitle: "working · opencode".to_owned(),
             ..crate::chrome::TabStatus::default()
         });
@@ -1683,8 +2291,8 @@ mod tests {
             [b, c, a],
             "dragging the label moves its tabs as one block"
         );
-        assert_eq!(rt.state.tabs[0].group, Some(group));
-        assert_eq!(rt.state.tabs[1].group, Some(group));
+        assert_eq!(rt.state.tab(0, 0).expect("tab").group, Some(group));
+        assert_eq!(rt.state.tab(0, 1).expect("tab").group, Some(group));
     }
 
     #[test]
@@ -1692,16 +2300,16 @@ mod tests {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(0.0);
@@ -1716,24 +2324,21 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_group_shows_one_placeholder_and_takes_less_room() {
+    fn a_collapsed_group_shows_the_selected_tab_only_and_takes_less_room() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
-        model.tabs[1].status = Some(crate::chrome::TabStatus {
-            subtitle: "working · opencode".to_owned(),
-            ..crate::chrome::TabStatus::default()
-        });
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
+        assert!(crate::tabs::select(&mut model, 0, 1));
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let frame_w = |rt: &Runtime<Model>| {
@@ -1753,50 +2358,161 @@ mod tests {
         for _ in 0..100 {
             rt.frame(1.0 / 60.0);
         }
-        assert!(rt.state.tab_groups[0].collapsed);
-        assert!(rt.find("tab-2").is_none(), "tabs fold into the placeholder");
+        assert!(
+            rt.state
+                .tab_group(0, TabGroupId(1))
+                .expect("group")
+                .collapsed
+        );
+        assert!(rt.find("tab-2").is_none(), "the unselected tab folds away");
+        assert!(rt.find("tab-1").is_none(), "the selected tab folds too");
+        assert!(rt.find("tab-dot-1").is_some(), "the dot card replaces it");
+        assert!(rt.find("tab-group-collapsed-dev").is_some());
         let narrow = frame_w(&rt);
         assert!(
-            narrow < wide && (narrow - COLLAPSED_TAB_W).abs() < 1.0,
-            "the group takes a compact placeholder's room: {narrow} vs {wide}"
+            narrow < wide,
+            "the group takes less room: {narrow} vs {wide}"
         );
-        assert!(rt.find("tab-group-collapsed-dev").is_some());
-        assert!(rt.find("tab-group-line-dev-0").is_some());
-        let (x, y) = rt.find("tab-group-collapsed-dev").expect("the placeholder");
+        let (x, y) = rt.find("tab-group-dev").expect("the label");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(!rt.state.tab_groups[0].collapsed, "the placeholder expands");
+        assert!(
+            !rt.state
+                .tab_group(0, TabGroupId(1))
+                .expect("group")
+                .collapsed,
+            "the label expands"
+        );
+        assert!(rt.find("tab-2").is_some(), "the fold returns");
     }
 
     #[test]
-    fn a_collapsed_group_lists_three_titles_and_an_ellipsis() {
+    fn a_collapsed_group_shows_the_count_and_hides_the_other_titles() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: true,
             lost: false,
         });
         for _ in 0..4 {
-            crate::tabs::open(&mut model);
+            crate::tabs::open(&mut model, 0);
         }
-        for tab in model.tabs.iter_mut().skip(1).take(4) {
+        for tab in model.window_mut(0).unwrap().tabs.iter_mut().skip(1).take(4) {
             tab.status = Some(crate::chrome::TabStatus {
                 subtitle: "working · opencode".to_owned(),
                 ..crate::chrome::TabStatus::default()
             });
             tab.group = Some(group);
         }
+        assert!(crate::tabs::select(&mut model, 0, 3));
         let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        for row in 0..3 {
-            assert!(rt.find(&format!("tab-group-line-dev-{row}")).is_some());
+        for index in 1..=4 {
+            assert!(
+                rt.find(&format!("tab-{index}")).is_none(),
+                "tab {index} folds away"
+            );
+            assert!(
+                rt.find(&format!("tab-dot-{index}")).is_some(),
+                "tab {index} shows as a dot"
+            );
         }
-        assert!(rt.find("tab-group-more-dev").is_some());
-        assert!(rt.find("tab-group-count-dev").is_none());
+        assert!(rt.find("tab-group-dev").is_some(), "the label stays");
+        assert!(
+            rt.find("tab-group-collapsed-caption-dev").is_some(),
+            "the card names the tab it speaks for"
+        );
+    }
+
+    /// The active tab's box, title and subtitle draw at the same sizes as
+    /// an inactive neighbor's: only color and border differ.
+    #[test]
+    fn the_active_tab_matches_the_others_in_size() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        while model.window(0).unwrap().tabs.len() < 3 {
+            crate::tabs::open(&mut model, 0);
+        }
+        for (index, subtitle) in [(0usize, "idle · opencode"), (1, "done · maki")] {
+            model.window_mut(0).unwrap().tabs[index].status = Some(TabStatus {
+                subtitle: subtitle.to_owned(),
+                ..TabStatus::default()
+            });
+        }
+        let mut rt = Runtime::new(model, view, (1400.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Widths follow the flex share; heights must not.
+        let height = |key: &str| rt.find(key).expect(key).1;
+        let active_box = height("tab-0");
+        let idle_box = height("tab-1");
+        assert_eq!(active_box, idle_box, "tab box heights differ");
+        assert_eq!(
+            height("tab-label-0"),
+            height("tab-label-1"),
+            "title heights differ"
+        );
+        assert_eq!(
+            height("tab-subtitle-0"),
+            height("tab-subtitle-1"),
+            "subtitle heights differ"
+        );
+    }
+
+    #[test]
+    fn a_thin_collapsed_group_of_three_dots_into_two_columns() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: true,
+            lost: false,
+        });
+        for _ in 0..3 {
+            crate::tabs::open(&mut model, 0);
+        }
+        for tab in model.window_mut(0).unwrap().tabs.iter_mut().skip(1).take(3) {
+            tab.group = Some(group);
+        }
+        let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for index in 1..=3 {
+            assert!(rt.find(&format!("tab-dot-{index}")).is_some());
+        }
+        assert!(rt.find("tab-group-collapsed-dev").is_some());
+    }
+
+    #[test]
+    fn a_collapsed_group_caps_its_dots_at_five_with_a_counter() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let group = TabGroupId(1);
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
+            id: group,
+            label: "dev".to_owned(),
+            collapsed: true,
+            lost: false,
+        });
+        for _ in 0..6 {
+            crate::tabs::open(&mut model, 0);
+        }
+        for tab in model.window_mut(0).unwrap().tabs.iter_mut().skip(1).take(6) {
+            tab.group = Some(group);
+        }
+        let mut rt = Runtime::new(model, view, (1000.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for index in 1..=5 {
+            assert!(rt.find(&format!("tab-dot-{index}")).is_some());
+        }
+        assert!(
+            rt.find("tab-dot-6").is_none(),
+            "the sixth tab is the counter, not a dot"
+        );
     }
 
     #[test]
@@ -1804,21 +2520,21 @@ mod tests {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
         for _ in 0..3 {
-            crate::tabs::open(&mut model);
+            crate::tabs::open(&mut model, 0);
         }
-        model.tabs[1].status = Some(crate::chrome::TabStatus {
+        model.window_mut(0).unwrap().tabs[1].status = Some(crate::chrome::TabStatus {
             subtitle: "working · opencode".to_owned(),
             ..crate::chrome::TabStatus::default()
         });
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
         let mut rt = Runtime::new(model, view, (1100.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let [a, b, c, d] = order(&rt)[..] else {
@@ -1844,6 +2560,8 @@ mod tests {
 
     fn order(rt: &Runtime<Model>) -> Vec<term_vt::SurfaceId> {
         rt.state
+            .window(0)
+            .unwrap()
             .tabs
             .iter()
             .map(|tab| crate::tabs::surface_of(tab).unwrap())
@@ -1872,8 +2590,8 @@ mod tests {
     #[test]
     fn dragging_a_tab_reorders_the_strip_and_a_click_still_selects() {
         let mut model = host();
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let [a, b, c] = order(&rt)[..] else {
@@ -1882,12 +2600,12 @@ mod tests {
         let travel = (rect(&rt, "tab-0")[2] + STRIP_GAP) * 1.2;
         drag(&mut rt, "tab-0", travel);
         assert_eq!(order(&rt), [b, a, c]);
-        assert_eq!(rt.state.active, 2, "the selected tab stays selected");
+        assert_eq!(rt.state.active(0), 2, "the selected tab stays selected");
         let (x, y) = rt.find("tab-0").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 0);
+        assert_eq!(rt.state.active(0), 0);
         assert_eq!(order(&rt), [b, a, c]);
     }
 
@@ -1895,16 +2613,16 @@ mod tests {
     fn a_group_moves_as_one_and_its_tabs_stay_inside_it() {
         let mut model = host();
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.frame(0.0);
@@ -1920,8 +2638,58 @@ mod tests {
         );
         drag(&mut rt, "tab-group-dev", -pitch);
         assert_eq!(order(&rt), [c, b, a], "the label takes its tabs along");
-        assert_eq!(rt.state.tabs[0].group, Some(group));
-        assert_eq!(rt.state.tabs[1].group, Some(group));
+        assert_eq!(rt.state.tab(0, 0).expect("tab").group, Some(group));
+        assert_eq!(rt.state.tab(0, 1).expect("tab").group, Some(group));
+    }
+
+    #[test]
+    fn the_vertical_tab_panel_toggles_selects_and_closes() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        assert_eq!(model.active(0), 2);
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("vertical-tabs-content").is_none(),
+            "closed at first"
+        );
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(
+            rt.find("vertical-tabs-content").is_some(),
+            "the caret opens it"
+        );
+        // A press on a row selects that tab and closes the panel.
+        let (x, y) = rt.find("vertical-tab-0").expect("the first row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active(0), 0, "the row selected its tab");
+        assert!(
+            !rt.state.window(0).unwrap().vertical_tabs_open,
+            "selecting closes the panel"
+        );
+        // The row's close button closes the tab, not the panel.
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tabs = rt.state.window(0).unwrap().tabs.len();
+        let (x, y) = rt.find("vertical-tab-close-1").expect("the second row's x");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), tabs - 1);
+        assert!(
+            rt.state.window(0).unwrap().vertical_tabs_open,
+            "the panel stays"
+        );
     }
 
     #[test]
@@ -1929,6 +2697,7 @@ mod tests {
         let mut model = host();
         crate::mux::ask_name(
             &mut model,
+            0,
             crate::mux::Target::local(crate::mux::Program::Tmux),
         );
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
@@ -1939,29 +2708,32 @@ mod tests {
             mods: rune::Mods::default(),
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.name_prompt.as_ref().unwrap().edit.text, "work");
+        assert_eq!(rt.state.window(0).unwrap().name_prompt.as_ref().unwrap().edit.text, "work");
         let (x, y) = rt.find("cancel-name-session").expect("the cancel button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.name_prompt.is_none());
+        assert!(rt.state.window(0).unwrap().name_prompt.is_none());
         assert!(rt.state.muxes.is_empty(), "cancel starts nothing");
     }
 
     #[test]
     fn a_tab_with_a_status_draws_its_activity_dot() {
         let mut model = host();
-        let surface = crate::tabs::surface_of(&model.tabs[0]).expect("surface");
-        model.tabs[0].status = Some(TabStatus {
+        let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).expect("surface");
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
             subtitle: "working".to_owned(),
             indicator: "working".to_owned(),
             color: Some(0x00_FF_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
-        model
-            .pane_status
-            .insert(surface, model.tabs[0].status.clone().expect("status"));
-        model.tabs[0].mru = Some(surface);
+        let status = model.window(0).unwrap().tabs[0]
+            .status
+            .clone()
+            .expect("status");
+        model.pane_status.insert(surface, status);
+        model.window_mut(0).unwrap().tabs[0].mru = Some(surface);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("tab-pane-0-a").is_some(), "the pane dot is drawn");
@@ -1977,11 +2749,12 @@ mod tests {
         let mut model = host();
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
-        let surfaces = crate::tabs::surfaces_of(&model.tabs[0].root);
+        let surfaces = crate::tabs::surfaces_of(&model.window(0).unwrap().tabs[0].root);
         assert_eq!(surfaces.len(), 2);
-        model.tabs[0].mru = Some(surfaces[0]);
+        model.window_mut(0).unwrap().tabs[0].mru = Some(surfaces[0]);
         model.pane_status.insert(
             surfaces[0],
             TabStatus {
@@ -2005,7 +2778,8 @@ mod tests {
             "the followed pane's dot stands out: {a:?} vs {b:?}"
         );
         assert!(a[1] < b[1], "two dots stack vertically: {a:?} vs {b:?}");
-        assert!((a[0] - b[0]).abs() < 0.5, "one column: {a:?} vs {b:?}");
+        // A small dot centers in its 8pt slot; the followed one fills it.
+        assert!((a[0] - b[0]).abs() < 2.0, "one column: {a:?} vs {b:?}");
     }
 
     #[test]
@@ -2014,14 +2788,17 @@ mod tests {
         let mut model = host();
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Vertical
         ));
         assert!(crate::chrome_view::split_focused(
             &mut model,
+            0,
             Axis::Horizontal
         ));
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
@@ -2051,12 +2828,13 @@ mod tests {
     #[test]
     fn a_status_tab_offers_its_title_subtitle_and_detail_in_the_tooltip() {
         let mut model = host();
-        model.tabs[0].title = "A long session title".to_owned();
-        model.tabs[0].status = Some(TabStatus {
+        model.window_mut(0).unwrap().tabs[0].title = "A long session title".to_owned();
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
             subtitle: "working · opencode".to_owned(),
             indicator: "working".to_owned(),
             color: None,
             detail: "reading files".to_owned(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2076,18 +2854,22 @@ mod tests {
     #[test]
     fn a_status_line_asks_for_more_width() {
         let mut model = host();
-        model.tabs[0].status = Some(TabStatus {
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
             subtitle: "working on a long task".to_owned(),
             ..TabStatus::default()
         });
-        crate::tabs::open(&mut model);
-        assert!(
-            tab_desired(&model, 0) > tab_desired(&model, 1),
-            "the detailed style counts the subtitle"
-        );
+        crate::tabs::open(&mut model, 0);
+        {
+            let window = model.window(0).unwrap();
+            assert!(
+                tab_desired(&model, &window, 0) > tab_desired(&model, &window, 1),
+                "the detailed style counts the subtitle"
+            );
+        }
         model.config.settings.tab_style = crate::settings::TabStyle::Compact;
+        let window = model.window(0).unwrap();
         assert!(
-            tab_desired(&model, 0) <= tab_desired(&model, 1),
+            tab_desired(&model, &window, 0) <= tab_desired(&model, &window, 1),
             "compact ignores the subtitle"
         );
     }
@@ -2096,7 +2878,7 @@ mod tests {
     fn many_tabs_scroll_instead_of_shrinking_past_the_minimum() {
         let mut model = host();
         for _ in 0..12 {
-            crate::tabs::open(&mut model);
+            crate::tabs::open(&mut model, 0);
         }
         let mut rt = Runtime::new(model, view, (600.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2126,18 +2908,23 @@ mod tests {
     fn the_detailed_band_is_wanted_only_while_a_tab_has_a_subtitle() {
         use crate::settings::TabStyle;
         let mut model = host();
-        assert!(!wants_detailed(&model), "a quiet window starts thin");
-        model.tabs[0].status = Some(TabStatus {
+        assert!(!wants_detailed(&model, 0), "a quiet window starts thin");
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
             subtitle: "working".to_owned(),
             ..TabStatus::default()
         });
-        assert!(wants_detailed(&model));
+        assert!(wants_detailed(&model, 0));
         model.config.settings.tab_style = TabStyle::Compact;
-        assert!(!wants_detailed(&model), "compact never grows");
+        assert!(!wants_detailed(&model, 0), "compact never grows");
         model.config.settings.tab_style = TabStyle::Detailed;
-        model.tabs[0].status.as_mut().unwrap().subtitle.clear();
+        model.window_mut(0).unwrap().tabs[0]
+            .status
+            .as_mut()
+            .unwrap()
+            .subtitle
+            .clear();
         assert!(
-            !wants_detailed(&model),
+            !wants_detailed(&model, 0),
             "a status with no subtitle is one line"
         );
     }
@@ -2146,11 +2933,12 @@ mod tests {
     fn a_compact_tab_keeps_the_thin_band_and_hides_the_subtitle() {
         let mut model = host();
         model.config.settings.tab_style = crate::settings::TabStyle::Compact;
-        model.tabs[0].status = Some(TabStatus {
+        model.window_mut(0).unwrap().tabs[0].status = Some(TabStatus {
             subtitle: "working".to_owned(),
             indicator: "working".to_owned(),
             color: Some(0xFF_95_00),
             detail: String::new(),
+            ..TabStatus::default()
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2170,10 +2958,11 @@ mod tests {
     #[test]
     fn a_notice_shows_until_its_close_button() {
         let mut model = host();
-        model.notices.push(Notice {
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "Lost tmux on thalia".to_owned(),
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
             source: None,
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2182,16 +2971,54 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.notices.is_empty());
+        assert!(rt.state.window(0).unwrap().notices.is_empty());
+    }
+
+    #[test]
+    fn a_lost_session_notice_offers_reconnect_and_dismisses_on_it() {
+        let mut model = host();
+        model.window_mut(0).unwrap().notices.push(Notice {
+            title: "Lost testing-rune-term@thalia".to_owned(),
+            detail: "client_loop: send disconnect: Broken pipe".to_owned(),
+            source: None,
+            group: Some(TabGroupId(7)),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let [x, y, _, h] = rect(&rt, "actions");
+        rt.pointer_down(x + 43.0, y + h * 0.5);
+        rt.pointer_up(x + 43.0, y + h * 0.5);
+        rt.frame(0.0);
+        assert!(rt.state.window(0).unwrap().notices.is_empty(), "the act dismisses the toast");
+    }
+
+    #[test]
+    fn an_ordinary_notice_offers_no_reconnect() {
+        let mut model = host();
+        model.window_mut(0).unwrap().notices.push(Notice {
+            title: "Image too large to paste".to_owned(),
+            detail: "detail".to_owned(),
+            source: None,
+            group: None,
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("actions").is_none(), "no act row without a group");
+        let (x, y) = rt.find("notice-0").expect("the toast");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.window(0).unwrap().notices.len(), 1, "the toast itself does nothing");
     }
 
     #[test]
     fn several_notices_show_together_and_close_by_their_own_button() {
         let mut model = host();
         for title in ["First", "Second"] {
-            model.notices.push(Notice {
+            model.window_mut(0).unwrap().notices.push(Notice {
                 title: title.to_owned(),
                 detail: "detail".to_owned(),
+                group: None,
                 source: None,
             });
         }
@@ -2203,42 +3030,50 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.notices.len(), 1);
-        assert_eq!(rt.state.notices[0].title, "Second");
+        assert_eq!(rt.state.window(0).unwrap().notices.len(), 1);
+        assert_eq!(rt.state.window(0).unwrap().notices[0].title, "Second");
     }
 
     #[test]
     fn clicking_a_notice_reveals_its_pane() {
         let mut model = host();
-        crate::tabs::open(&mut model);
-        let surface = crate::tabs::surface_of(&model.tabs[1]).expect("second tab's surface");
-        crate::tabs::select(&mut model, 0);
-        model.notices.push(Notice {
+        crate::tabs::open(&mut model, 0);
+        let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[1])
+            .expect("second tab's surface");
+        crate::tabs::select(&mut model, 0, 0);
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 0);
+        assert_eq!(rt.state.active(0), 0);
         let (x, y) = rt.find("notice-0").expect("the toast");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1, "the click selects the originating tab");
-        assert!(rt.state.notices.is_empty(), "the toast is dismissed");
+        assert_eq!(
+            rt.state.active(0),
+            1,
+            "the click selects the originating tab"
+        );
+        assert!(rt.state.window(0).unwrap().notices.is_empty(), "the toast is dismissed");
     }
 
     #[test]
     fn closing_a_notice_does_not_reveal_its_pane() {
         let mut model = host();
-        crate::tabs::open(&mut model);
-        let surface = crate::tabs::surface_of(&model.tabs[1]).expect("second tab's surface");
-        crate::tabs::select(&mut model, 0);
-        model.notices.push(Notice {
+        crate::tabs::open(&mut model, 0);
+        let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[1])
+            .expect("second tab's surface");
+        crate::tabs::select(&mut model, 0, 0);
+        model.window_mut(0).unwrap().notices.push(Notice {
             title: "From the other tab".to_owned(),
             detail: "detail".to_owned(),
             source: Some(surface),
+            group: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -2246,31 +3081,35 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 0, "dismissing is not a jump to the pane");
-        assert!(rt.state.notices.is_empty());
+        assert_eq!(
+            rt.state.active(0),
+            0,
+            "dismissing is not a jump to the pane"
+        );
+        assert!(rt.state.window(0).unwrap().notices.is_empty());
     }
 
     #[test]
     fn a_close_that_would_end_a_program_waits_for_close_or_cancel() {
         use crate::closing::answered;
         let mut model = host();
-        crate::tabs::open(&mut model);
+        crate::tabs::open(&mut model, 0);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         let running = || vec!["vim".to_owned()];
         rt.update(|model, tx| {
-            let close = crate::closing::tab(model, 1).unwrap();
+            let close = crate::closing::tab(model, 0, 1).unwrap();
             answered(model, close, running(), tx);
         });
         rt.frame(0.0);
-        assert_eq!(rt.state.tabs.len(), 2, "it asks first");
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 2, "it asks first");
         let (x, y) = rt.find("cancel-close").expect("the dialog");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert!(rt.state.closing.is_none());
-        assert_eq!(rt.state.tabs.len(), 2, "Cancel keeps it");
+        assert!(rt.state.window(0).unwrap().closing.is_none());
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 2, "Cancel keeps it");
         rt.update(|model, tx| {
-            let close = crate::closing::tab(model, 1).unwrap();
+            let close = crate::closing::tab(model, 0, 1).unwrap();
             answered(model, close, running(), tx);
         });
         rt.frame(0.0);
@@ -2278,24 +3117,24 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.tabs.len(), 1, "Close closes it");
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1, "Close closes it");
     }
 
     #[test]
     fn a_pressed_group_collapses_to_its_label_and_selected_tab() {
         let mut model = host();
         let group = TabGroupId(1);
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "dev".to_owned(),
             collapsed: false,
             lost: false,
         });
-        crate::tabs::open(&mut model);
-        crate::tabs::open(&mut model);
-        model.tabs[1].group = Some(group);
-        model.tabs[2].group = Some(group);
-        assert_eq!(model.active, 2);
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        model.window_mut(0).unwrap().tabs[1].group = Some(group);
+        model.window_mut(0).unwrap().tabs[2].group = Some(group);
+        assert_eq!(model.active(0), 2);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let press = |rt: &mut Runtime<Model>| {
@@ -2305,7 +3144,12 @@ mod tests {
             rt.frame(0.0);
         };
         press(&mut rt);
-        assert!(rt.state.tab_groups[0].collapsed);
+        assert!(
+            rt.state
+                .tab_group(0, TabGroupId(1))
+                .expect("group")
+                .collapsed
+        );
         assert!(rt.find("tab-0").is_some(), "a tab outside the group stays");
         assert!(
             rt.find("tab-1").is_none(),
@@ -2325,7 +3169,10 @@ mod tests {
         rt.pointer_up(x + 1.0, y);
         rt.frame(0.0);
         assert!(
-            rt.state.tab_groups[0].collapsed,
+            rt.state
+                .tab_group(0, TabGroupId(1))
+                .expect("group")
+                .collapsed,
             "a click that jitters still collapses"
         );
     }
@@ -2333,16 +3180,16 @@ mod tests {
     #[test]
     fn the_edge_of_a_tab_selects_it() {
         let mut model = host();
-        crate::tabs::open(&mut model);
+        crate::tabs::open(&mut model, 0);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 1);
+        assert_eq!(rt.state.active(0), 1);
         let tab = rect(&rt, "tab-0");
         let x = tab[0] + 2.0;
         let y = tab[1] + tab[3] - 2.0;
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.0);
-        assert_eq!(rt.state.active, 0);
+        assert_eq!(rt.state.active(0), 0);
     }
 }

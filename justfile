@@ -43,17 +43,23 @@ test-notify:
 # Pre-commit gate: formatting, clippy (no warnings), and lib tests.
 check-all: fmt-check clippy test-lib
 
-run:
-    cargo build -p rune-term-keeper
-    cargo run -p rune-term
+# Launch the bundle's binary in the foreground, so macOS shows the app's
+# own icon; a bare binary gets the generic exec tile.
+run-app profile: (bundle profile)
+    ./target/{{ replace(profile, "dev", "debug") }}/rune-term.app/Contents/MacOS/rune-term
+
+run: (run-app "dev")
+
+# Release build, keeper included: the app hands its local shells to the
+# keeper at exit.
+run-release: (run-app "release")
 
 # Build, hand every running instance's local shells to the keeper, quit them
 # all, then relaunch once and adopt them. Any live instance can hold the setup
 # to reload, not just the one with the well-known socket.
-rerun:
+rerun: bundle
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
     ctl=./target/release/rune-term-ctl
     dir="${TMPDIR:-/tmp}/rune-term"
     sockets=()
@@ -98,13 +104,10 @@ rerun:
         fi
     done
     log="${TMPDIR:-/tmp}/rune-term-rerun.log"
-    nohup ./target/release/rune-term >"$log" 2>&1 &
+    # Launch through the bundle so macOS shows the app's own icon; a bare
+    # binary gets the generic exec tile.
+    nohup "$PWD/target/release/rune-term.app/Contents/MacOS/rune-term" >"$log" 2>&1 &
     echo "rune-term relaunched; log: $log"
-
-# Release build, keeper included: the app hands its local shells to the keeper at exit.
-run-release:
-    cargo build --release -p rune-term-keeper
-    cargo run --release -p rune-term
 
 # Headless pictures of the settings and the terminal features. Settings have light and dark captures; the terminal shots use the dark theme from term-config.
 shots:
@@ -208,16 +211,17 @@ icons:
     cp rune-term/assets/rune-term.png docs/images/app-icon.png
 
 # A macOS app bundle with an identifier, so Rune can post system notifications.
-bundle:
+bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release -p rune-term -p rune-term-keeper -p rune-term-ctl
-    app=target/release/rune-term.app
+    cargo build --profile {{profile}} -p rune-term -p rune-term-keeper -p rune-term-ctl
+    dir=target/{{ replace(profile, "dev", "debug") }}
+    app="$dir/rune-term.app"
     rm -rf "$app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp rune-term/assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
     cp rune-term/assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
-    install -m 755 target/release/rune-term target/release/rune-term-keeper target/release/rune-term-ctl "$app/Contents/MacOS/"
+    install -m 755 "$dir/rune-term" "$dir/rune-term-keeper" "$dir/rune-term-ctl" "$app/Contents/MacOS/"
     echo "$app"
 
 # The prompt marks as files to source, for every shell.

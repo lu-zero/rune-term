@@ -99,6 +99,8 @@ pub struct Settings {
     pub on_close: OnClose,
     /// A right-click goes to a program that reports the mouse instead of opening the menu.
     pub report_right_click: bool,
+    /// A new tab or split starts where the current tab's shell is, when it reports one.
+    pub inherit_cwd: bool,
     /// Autohint fallback glyphs; turn off for a faster first render when installed faces look right.
     pub hint_fallback: bool,
     /// Show OSC 9 and OSC 777 notifications as toasts in the window.
@@ -125,6 +127,7 @@ impl Default for Settings {
             confirm_close: true,
             on_close: OnClose::Kill,
             report_right_click: false,
+            inherit_cwd: true,
             hint_fallback: true,
             in_app_notifications: true,
             system_notifications: true,
@@ -207,6 +210,10 @@ pub struct Profile {
     /// Inject a `BROWSER` helper so links open through this terminal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browse: bool,
+    /// The tab group this profile's tabs join, labeled with this name.
+    /// Without one its tabs stay ungrouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +281,7 @@ impl Default for Profile {
             on_close: None,
             option_as_alt: OptionAsAlt::None,
             browse: false,
+            group: None,
         }
     }
 }

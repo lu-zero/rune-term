@@ -1,6 +1,7 @@
 //! Reusable terminal runtime state.
 
 use std::sync::Arc;
+use crate::surfaces::WindowId;
 
 use term_grid::GridRenderer;
 use term_input::Mods;
@@ -59,14 +60,26 @@ impl State {
         }
     }
 
-    /// The first surface.
-    pub fn primary(&self) -> Option<&HostSurface> {
-        self.surfaces.primary()
+    /// The shown surface of `window`.
+    pub fn primary(&self, window: WindowId) -> Option<&HostSurface> {
+        self.surfaces.primary(window)
     }
 
-    /// The first surface, mutably.
-    pub fn primary_mut(&mut self) -> Option<&mut HostSurface> {
-        self.surfaces.primary_mut()
+    /// The shown surface of `window`, mutably.
+    pub fn primary_mut(&mut self, window: WindowId) -> Option<&mut HostSurface> {
+        self.surfaces.primary_mut(window)
+    }
+
+    /// The shown surface of the focus-reporting window. Keyboard input only
+    /// arrives in that window's turn, so input paths can use this.
+    pub fn focus_primary(&self) -> Option<&HostSurface> {
+        self.surfaces.primary(self.surfaces.focus_window())
+    }
+
+    /// The shown surface of the focus-reporting window, mutably.
+    pub fn focus_primary_mut(&mut self) -> Option<&mut HostSurface> {
+        let window = self.surfaces.focus_window();
+        self.surfaces.primary_mut(window)
     }
 
     /// A surface by its effect mark.
@@ -79,14 +92,35 @@ impl State {
         self.surfaces.by_mark_mut(mark)
     }
 
-    /// The shown surface id.
-    pub fn shown_id(&self) -> Option<SurfaceId> {
-        self.surfaces.shown_id()
+    /// The shown surface id of `window`.
+    pub fn shown_id(&self, window: WindowId) -> Option<SurfaceId> {
+        self.surfaces.shown_id(window)
     }
 
-    /// Show a surface.
-    pub fn show(&mut self, id: SurfaceId) {
-        self.surfaces.show(id);
+    /// The shown surface id of the focus-reporting window.
+    pub fn focus_shown_id(&self) -> Option<SurfaceId> {
+        self.surfaces.shown_id(self.surfaces.focus_window())
+    }
+
+    /// Show a surface in `window`.
+    pub fn show(&mut self, window: WindowId, id: SurfaceId) {
+        self.surfaces.show(window, id);
+    }
+
+    /// Show a surface in the focus-reporting window.
+    pub fn show_focus(&mut self, id: SurfaceId) {
+        let window = self.surfaces.focus_window();
+        self.surfaces.show(window, id);
+    }
+
+    /// Which window's shown pane reports focus to its program.
+    pub fn set_focus_window(&mut self, window: WindowId) {
+        self.surfaces.set_focus_window(window);
+    }
+
+    /// The focus-reporting window.
+    pub fn focus_window(&self) -> WindowId {
+        self.surfaces.focus_window()
     }
 
     /// Add a surface.
@@ -139,10 +173,10 @@ impl State {
         crate::ime::set_preedit(&mut self.preedit, text, cursor);
     }
 
-    /// Clears preedit and commits text to the primary surface, if any.
-    pub fn commit_preedit_text(&mut self, text: &str) -> bool {
+    /// Clears preedit and commits text to `window`'s shown surface, if any.
+    pub fn commit_preedit_text(&mut self, window: WindowId, text: &str) -> bool {
         self.preedit = None;
-        self.primary()
+        self.primary(window)
             .is_some_and(|host| crate::ime::commit_text(&host.surface, text))
     }
 
@@ -181,8 +215,8 @@ impl State {
     }
 
     /// The hovered link URI, if any.
-    pub fn hover_for_render(&self) -> Option<HoverLink> {
-        self.primary().and_then(|host| host.hover_link.clone())
+    pub fn hover_for_render(&self, window: WindowId) -> Option<HoverLink> {
+        self.primary(window).and_then(|host| host.hover_link.clone())
     }
 
     /// Fill each pane's grid from its surface. Search, hover, preedit, and
@@ -191,6 +225,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     pub fn sync_render(
         &mut self,
+        window: WindowId,
         panes: &mut [PaneGrid<'_>],
         images: &mut Images,
         device: &wgpu::Device,
@@ -200,8 +235,8 @@ impl State {
         search_pattern: &str,
         hover_active_mods: bool,
     ) -> RenderReport {
-        let active = self.shown_id();
-        let hover = self.hover_for_render();
+        let active = self.shown_id(window);
+        let hover = self.hover_for_render(window);
         let hover_active = hover.is_some() && hover_active_mods;
         let preedit = self.preedit.clone();
 
@@ -280,28 +315,38 @@ impl State {
     }
 
     /// The surface for a tmux pane.
-    pub fn host_for_pane(&self, pane: u32, shown_pane: u32) -> Option<&HostSurface> {
+    pub fn host_for_pane(
+        &self,
+        window: WindowId,
+        pane: u32,
+        shown_pane: u32,
+    ) -> Option<&HostSurface> {
         if pane == shown_pane {
-            self.primary()
+            self.primary(window)
         } else {
             self.by_mark(pane)
         }
     }
 
     /// Cell size of the first surface.
-    pub fn primary_cell_px(&self) -> (u16, u16) {
-        self.primary().map(|h| h.cell_px).unwrap_or((0, 0))
+    pub fn primary_cell_px(&self, window: WindowId) -> (u16, u16) {
+        self.primary(window).map(|h| h.cell_px).unwrap_or((0, 0))
     }
 
     /// Effect mark of the first surface.
-    pub fn primary_mark(&self) -> Option<u32> {
-        self.primary().map(|h| h.mark)
+    pub fn primary_mark(&self, window: WindowId) -> Option<u32> {
+        self.primary(window).map(|h| h.mark)
     }
 
     /// Mutable surface for a tmux pane.
-    pub fn host_for_pane_mut(&mut self, pane: u32, shown_pane: u32) -> Option<&mut HostSurface> {
+    pub fn host_for_pane_mut(
+        &mut self,
+        window: WindowId,
+        pane: u32,
+        shown_pane: u32,
+    ) -> Option<&mut HostSurface> {
         if pane == shown_pane {
-            self.primary_mut()
+            self.primary_mut(window)
         } else {
             self.by_mark_mut(pane)
         }

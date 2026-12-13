@@ -13,6 +13,29 @@ mod grid_pass;
 mod handover;
 #[cfg(feature = "pty")]
 mod link;
+
+/// The TERM children get: Rio's terminfo when it is installed, as a
+/// terminal's own PTY would, else xterm's.
+pub(crate) fn term_name() -> &'static str {
+    let installed = |name| {
+        #[cfg(feature = "pty")]
+        {
+            teletypewriter::terminfo_exists(name)
+        }
+        #[cfg(not(feature = "pty"))]
+        {
+            let _ = name;
+            false
+        }
+    };
+    if installed("xterm-rio") {
+        "xterm-rio"
+    } else if installed("rio") {
+        "rio"
+    } else {
+        "xterm-256color"
+    }
+}
 mod menu;
 pub use rune_term_core::grid_source;
 mod hyperlink;
@@ -39,6 +62,7 @@ mod split;
 pub use rune_term_core::surfaces;
 mod tabs;
 pub mod theme;
+mod vibe;
 
 pub use app::{app, run, run_with_rune_args};
 pub use chrome::{slot, tab};

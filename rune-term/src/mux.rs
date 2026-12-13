@@ -37,6 +37,11 @@ static QUEUED: Mutex<Option<Queued>> = Mutex::new(None);
 /// Above any group a test or the strip made by hand.
 static NEXT_GROUP: AtomicU32 = AtomicU32::new(1 << 16);
 
+/// A fresh group id for a group the strip makes itself.
+pub(crate) fn next_group_id() -> TabGroupId {
+    TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Output kept for a pane that has no surface yet. Past this it is dropped:
 /// showing a hidden window redraws it from a capture.
 const EARLY_CAP: usize = 1 << 20;
@@ -89,6 +94,10 @@ pub(crate) struct Mux {
     basis: HashMap<u32, Layout>,
     /// The scaled layout sent to each window and not reported back yet.
     sent: HashMap<u32, Layout>,
+    /// Options already reported as wrong on this link.
+    warned: BTreeSet<String>,
+    /// A new-window command we sent and no listing has answered yet.
+    new_window_pending: bool,
 }
 
 impl Drop for Mux {
@@ -121,7 +130,10 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
         .iter()
         .filter_map(|mux| {
             let session = mux.session.clone()?;
+            // A group's tabs live in the window attached to it.
+            let window = model.window_of_group(mux.group)?;
             let index = model
+                .window(window)?
                 .tabs
                 .iter()
                 .position(|tab| tab.group == Some(mux.group))
@@ -165,6 +177,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
 /// Attach the sessions the previous instance had open. One that fails stays
 /// saved, so a later launch can retry it.
 pub(crate) fn restore_saved(model: &mut Model) {
+    let window = 0;
     let mut failed = Vec::new();
     for saved in crate::session_state::take() {
         let Some(program) = Program::from_name(&saved.program) else {
@@ -203,7 +216,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
                     "Could not reattach {} session {session}",
                     target.program.name()
                 );
-                notify(model, title, err.to_string());
+                notify(model, window, title, err.to_string());
                 failed.push(saved);
             }
         }
@@ -233,30 +246,36 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
     if Program::from_name(profile.backend.trim()).is_some() {
         return;
     }
-    if let Some(tab) = model.tabs.get_mut(model.active) {
+    let active = model.active(0);
+    if let Some(tab) = model.window_mut(0).and_then(|w| w.tabs.get_mut(active)) {
         tab.profile = name.clone();
     }
     *queued = None;
     drop(queued);
-    crate::tabs::apply_active_profile(model);
+    crate::tabs::apply_active_profile(model, 0);
 }
 
 /// Logged, and shown in the window until closed.
-fn notify(model: &mut Model, title: String, detail: String) {
+fn notify(model: &mut Model, window: crate::model::WindowId, title: String, detail: String) {
     eprintln!("rune-term: {title}: {detail}");
-    model.notices.push(crate::chrome::Notice {
+    let Some(w) = model.window_mut(window) else {
+        return;
+    };
+    w.notices.push(crate::chrome::Notice {
         title,
         detail,
         source: None,
+        group: None,
     });
 }
 
 pub(crate) fn attach_queued(model: &mut Model) {
+    let window = 0;
     match QUEUED.lock().expect("tmux").take() {
         Some(Queued::Session(target, via, args)) => {
             if let Err(err) = attach_via(model, &target, via, &args) {
                 let title = format!("Could not start {}", target.program.name());
-                notify(model, title, err.to_string());
+                notify(model, window, title, err.to_string());
             }
         }
         Some(Queued::Profile(name)) => {
@@ -373,6 +392,7 @@ fn profile_target(profile: &crate::settings::Profile) -> Option<(Target, Option<
 /// A profile whose backend is tmux or rmux: its session, here or on its host.
 /// False for any other backend.
 pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
+    let window = 0;
     let Some(profile) = model.config.profile(name) else {
         return false;
     };
@@ -392,7 +412,7 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         }
         Err(err) => {
             let title = format!("Could not start {}", target.program.name());
-            notify(model, title, err.to_string());
+            notify(model, window, title, err.to_string());
         }
     }
     true
@@ -400,32 +420,41 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
 
 /// From the menu. The session's windows arrive as tabs once tmux lists them.
 pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session) {
+    let window = 0;
     if let Err(err) = attach(model, target, &session_args(session)) {
         let title = format!("Could not start {}", target.program.name());
-        notify(model, title, err.to_string());
+        notify(model, window, title, err.to_string());
     }
 }
 
-pub(crate) fn ask_name(model: &mut Model, target: Target) {
-    model.name_prompt = Some(NamePrompt::new(Naming::Session(target), ""));
+pub(crate) fn ask_name(model: &mut Model, window: crate::model::WindowId, target: Target) {
+    if let Some(w) = model.window_mut(window) {
+        w.name_prompt = Some(NamePrompt::new(Naming::Session(target), ""));
+    }
 }
 
 /// The prompt to save the tab's group as a profile, named for its session.
-pub(crate) fn ask_profile_name(model: &mut Model, index: usize) {
+pub(crate) fn ask_profile_name(model: &mut Model, window: crate::model::WindowId, index: usize) {
     let Some((mux, _)) = window_of(model, index) else {
         return;
     };
-    let mux = &model.muxes[mux];
-    let name = mux
-        .target
-        .label(mux.session.as_deref().unwrap_or(mux.target.program.name()));
-    model.name_prompt = Some(NamePrompt::new(Naming::Profile(mux.group), &name));
+    let (group, name) = {
+        let mux = &model.muxes[mux];
+        (
+            mux.group,
+            mux.target
+                .label(mux.session.as_deref().unwrap_or(mux.target.program.name())),
+        )
+    };
+    if let Some(w) = model.window_mut(window) {
+        w.name_prompt = Some(NamePrompt::new(Naming::Profile(group), &name));
+    }
 }
 
 /// The name the prompt holds. An empty session name starts nothing; a refused
 /// profile name keeps the prompt open with the reason.
-pub(crate) fn submit_name(model: &mut Model) {
-    let Some(prompt) = model.name_prompt.take() else {
+pub(crate) fn submit_name(model: &mut Model, window: crate::model::WindowId) {
+    let Some(prompt) = model.window_mut(window).and_then(|w| w.name_prompt.take()) else {
         return;
     };
     let name = prompt.edit.text.trim().to_owned();
@@ -440,10 +469,12 @@ pub(crate) fn submit_name(model: &mut Model) {
                 return;
             }
             if name.contains(char::is_whitespace) {
-                model.name_prompt = Some(NamePrompt {
-                    error: Some(format!("'{name}' cannot name a host")),
-                    ..prompt
-                });
+                if let Some(w) = model.window_mut(window) {
+                    w.name_prompt = Some(NamePrompt {
+                        error: Some(format!("'{name}' cannot name a host")),
+                        ..prompt
+                    });
+                }
                 return;
             }
             let target = Target {
@@ -458,10 +489,12 @@ pub(crate) fn submit_name(model: &mut Model) {
         }
         Naming::Profile(group) => {
             if let Err(err) = save_profile(model, *group, &name) {
-                model.name_prompt = Some(NamePrompt {
-                    error: Some(err),
-                    ..prompt
-                });
+                if let Some(w) = model.window_mut(window) {
+                    w.name_prompt = Some(NamePrompt {
+                        error: Some(err),
+                        ..prompt
+                    });
+                }
             }
         }
     }
@@ -538,16 +571,25 @@ fn attach_via(
         Duration::ZERO,
     )?;
     if matches!(target.program, Program::Tmux | Program::Rmux) {
-        let _ = input.send(b"set-option -g allow-passthrough on\n".to_vec());
+        // allow-passthrough and the other options the attach depends on are
+        // set by the control client itself, ahead of its show-options asks.
         let helper = crate::settings::BROWSER_HELPER;
         let _ = input.send(format!("set-environment -g BROWSER {helper}\n").into_bytes());
+        // ssh and an already-running server both miss the COLORTERM a local
+        // pane gets, and the panes' programs read it there.
+        let _ = input.send(b"set-environment -g COLORTERM truecolor\n".to_vec());
     }
-    model.tab_groups.push(TabGroup {
-        id: group,
-        label: target.label(target.program.name()),
-        collapsed: false,
-        lost: false,
-    });
+    let window = model.window_ids().into_iter().next().expect("a window");
+    model
+        .window_mut(window)
+        .expect("a window")
+        .tab_groups
+        .push(TabGroup {
+            id: group,
+            label: target.label(target.program.name()),
+            collapsed: false,
+            lost: false,
+        });
     model.muxes.push(Mux {
         group,
         target: target.clone(),
@@ -568,6 +610,8 @@ fn attach_via(
         resized: None,
         basis: HashMap::new(),
         sent: HashMap::new(),
+        warned: BTreeSet::new(),
+        new_window_pending: false,
     });
     Ok(group)
 }
@@ -696,6 +740,11 @@ fn read(
     group: TabGroupId,
 ) -> Result<Option<String>, Option<String>> {
     let mut client = tmux::Client::default();
+    client.request_options();
+    let commands = client.take_commands();
+    if !commands.is_empty() {
+        let _ = input.send(commands.into_bytes());
+    }
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match stdout.read(&mut buf) {
@@ -783,13 +832,15 @@ pub(crate) fn owns(model: &Model, surface: SurfaceId) -> bool {
 }
 
 pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &mut Tx) -> bool {
+    let window = model.window_of_group(group).unwrap_or(0);
     let Some(index) = model.muxes.iter().position(|mux| mux.group == group) else {
         return false;
     };
     if model.muxes[index].retries > 0 {
         model.muxes[index].retries = 0;
-        if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-            entry.lost = false;
+        set_lost(model, group, false);
+        if let Some(w) = model.window_mut(window) {
+            w.notices.retain(|notice| notice.group != Some(group));
         }
     }
     match update {
@@ -797,8 +848,14 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
         Update::Session(name) => {
             let label = model.muxes[index].target.label(&name);
             model.muxes[index].session = Some(name);
-            if let Some(entry) = model.tab_groups.iter_mut().find(|g| g.id == group) {
-                entry.label = label;
+            let windows = model.window_ids();
+            for window in windows {
+                if let Some(entry) = model
+                    .window_mut(window)
+                    .and_then(|w| w.tab_groups.iter_mut().find(|g| g.id == group))
+                {
+                    entry.label = label.clone();
+                }
             }
             true
         }
@@ -806,13 +863,66 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
             follow(model, index, windows, tx);
             true
         }
+        Update::Option { name, value } => {
+            check_option(model, index, &name, value.as_deref());
+            false
+        }
         Update::Exit(reason) => {
             if let Some(reason) = reason {
                 let title = model.muxes[index].target.program.name().to_owned();
-                notify(model, title, reason);
+                notify(model, window, title, reason);
             }
             end(model, index, tx);
             true
+        }
+    }
+}
+
+/// Report a server option this attach depends on once per link, as a notice.
+/// `value` is None when the server did not know the option at all.
+fn check_option(model: &mut Model, index: usize, name: &str, value: Option<&str>) {
+    let window = model.window_of_group(model.muxes[index].group).unwrap_or(0);
+    let mux = &mut model.muxes[index];
+    if !mux.warned.insert(name.to_owned()) {
+        return;
+    }
+    let program = mux.target.program.name();
+    let detail = match (name, value) {
+        ("allow-passthrough", Some("on")) | ("focus-events", Some("on")) => return,
+        ("set-clipboard", v) if v != Some("off") => return,
+        (name, None) => format!(
+            "{program} did not answer for `{name}`; it may be too old. \
+             Pane escape sequences may not reach rune-term."
+        ),
+        ("allow-passthrough", _) => {
+            "allow-passthrough is still not on after rune-term set it: OSC \
+             sequences from panes (program status, resume records) do not \
+             reach rune-term"
+                .to_owned()
+        }
+        ("focus-events", _) => "focus-events is still not on after rune-term set it: panes do \
+             not see focus in/out, so a program does not re-send its title \
+             when its tab is selected"
+            .to_owned(),
+        ("set-clipboard", _) => "set-clipboard is still off after rune-term set it: OSC 52 \
+             clipboard writes from panes do not reach the system clipboard"
+            .to_owned(),
+        _ => return,
+    };
+    // No group on the notice: a group would offer a Reconnect action, and
+    // reconnecting does not fix a server option.
+    notify(model, window, format!("{program} option `{name}`"), detail);
+}
+
+/// Mark a group's link up or down in the one place that owns the flag, so the
+/// strip's greyed state and the retry count cannot disagree.
+fn set_lost(model: &mut Model, group: TabGroupId, lost: bool) {
+    for window in model.window_ids() {
+        if let Some(entry) = model
+            .window_mut(window)
+            .and_then(|w| w.tab_groups.iter_mut().find(|entry| entry.id == group))
+        {
+            entry.lost = lost;
         }
     }
 }
@@ -847,32 +957,61 @@ fn keep_basis(mux: &mut Mux, windows: &[Window]) {
 /// listing, the selected tab follows tmux's current window.
 fn follow(model: &mut Model, index: usize, windows: Vec<Window>, tx: &mut Tx) {
     let group = model.muxes[index].group;
+    let had: HashSet<u32> = model.muxes[index].windows.iter().map(|w| w.id).collect();
     let was = current(&model.muxes[index].windows);
     let first = model.muxes[index].windows.is_empty() && !model.muxes[index].restored;
     let on_group = model
-        .tabs
-        .get(model.active)
+        .window_of_group(group)
+        .and_then(|window| model.active_tab(window))
         .is_some_and(|tab| tab.group == Some(group));
     let mux = &mut model.muxes[index];
+    let pending = std::mem::take(&mut mux.new_window_pending);
     mux.hidden
         .retain(|id| windows.iter().any(|window| window.id == *id));
     keep_basis(mux, &windows);
     mux.windows = windows;
     let now = current(&mux.windows);
+    // A window we asked for lands on its tab even when the listing's active
+    // flag lags a notification behind, so cmd+T always brings the new tab.
+    let asked = pending
+        .then(|| {
+            mux.windows
+                .iter()
+                .find(|w| !had.contains(&w.id))
+                .map(|w| (w.id, w.active_pane))
+        })
+        .flatten();
     mux.selected = now;
     sync_tabs(model, index);
-    if model.tabs.is_empty() {
+    if model.window_ids().into_iter().all(|window| {
+        model
+            .window(window)
+            .is_none_or(|window| window.tabs.is_empty())
+    }) {
         tx.close_window();
         return;
     }
-    if (first || on_group) && now != was {
-        if let Some(at) = now.and_then(|(window, _)| tab_of(model, group, window)) {
-            model.active = at;
+    let target = asked.or(now);
+    let Some(at) = model.window_of_group(group) else {
+        return;
+    };
+    if (first || on_group) && (now != was || asked.is_some()) {
+        if let Some(landing) = target.and_then(|(window, _)| tab_of(model, at, group, window)) {
+            if model.active(at) != landing {
+                model.set_active(at, landing);
+                // The new tab can be off-screen in the strip; bring it into
+                // view, as a tab the user clicked is.
+                tx.scroll_into_view_in("tabs", format!("tab-{landing}"));
+                crate::tabs::clear_bell(model, at, landing);
+            }
         }
     }
-    crate::tabs::show_active(model);
-    if model.tabs[model.active].group == Some(group) {
-        crate::tabs::focus_active(model, tx);
+    crate::tabs::show_active(model, at);
+    if model
+        .active_tab(at)
+        .is_some_and(|tab| tab.group == Some(group))
+    {
+        crate::tabs::focus_active(model, at, tx);
     }
 }
 
@@ -883,8 +1022,14 @@ fn current(windows: &[Window]) -> Option<(u32, u32)> {
         .map(|window| (window.id, window.active_pane))
 }
 
-fn tab_of(model: &Model, group: TabGroupId, window: u32) -> Option<usize> {
+fn tab_of(
+    model: &Model,
+    at: crate::model::WindowId,
+    group: TabGroupId,
+    window: u32,
+) -> Option<usize> {
     model
+        .window(at)?
         .tabs
         .iter()
         .position(|tab| tab.group == Some(group) && tab.window == Some(window))
@@ -894,11 +1039,13 @@ fn tab_of(model: &Model, group: TabGroupId, window: u32) -> Option<usize> {
 /// selected tab stays selected when tabs before it come or go.
 fn sync_tabs(model: &mut Model, index: usize) {
     let group = model.muxes[index].group;
-    let active_surface = model
-        .tabs
-        .get(model.active)
-        .and_then(crate::tabs::surface_of);
-    let selected = model.tabs.get(model.active).map(|tab| {
+    // A mux group's windows are mirrored into the window attached to it.
+    let Some(at) = model.window_of_group(group) else {
+        return;
+    };
+    let shown = model.active_tab(at);
+    let active_surface = shown.as_ref().and_then(crate::tabs::surface_of);
+    let selected = shown.as_ref().map(|tab| {
         (
             tab.group,
             tab.window,
@@ -912,9 +1059,11 @@ fn sync_tabs(model: &mut Model, index: usize) {
         .filter(|window| !mux.hidden.contains(&window.id))
         .cloned()
         .collect();
-    model.tabs.retain(|tab| {
-        tab.group != Some(group) || shown.iter().any(|window| Some(window.id) == tab.window)
-    });
+    if let Some(window) = model.window_mut(at) {
+        window.tabs.retain(|tab| {
+            tab.group != Some(group) || shown.iter().any(|window| Some(window.id) == tab.window)
+        });
+    }
     let wanted: HashSet<u32> = shown
         .iter()
         .flat_map(|window| tmux::panes(&window.layout))
@@ -929,7 +1078,18 @@ fn sync_tabs(model: &mut Model, index: usize) {
         release(model, index, pane, id);
     }
     let mut leaves = HashMap::new();
-    for tab in model.tabs.iter().filter(|tab| tab.group == Some(group)) {
+    let window_tabs: Vec<Tab> = model
+        .window(at)
+        .map(|window| {
+            window
+                .tabs
+                .iter()
+                .filter(|tab| tab.group == Some(group))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    for tab in &window_tabs {
         crate::tabs::walk(&tab.root, &mut |leaf| {
             leaves.insert(leaf.surface, leaf.id);
         });
@@ -954,34 +1114,38 @@ fn sync_tabs(model: &mut Model, index: usize) {
             .get(&window.active_pane)
             .and_then(|surface| leaf_of(&root, *surface))
             .unwrap_or_else(|| crate::split::first_leaf(&root));
-        match tab_of(model, group, window.id) {
-            Some(at) => {
-                let tab = &mut model.tabs[at];
+        match tab_of(model, at, group, window.id) {
+            Some(index) => {
+                let tab = &mut model.window_mut(at).expect("a window").tabs[index];
                 if tab.window != Some(window.id) {
                     // A different tmux window is a different shell's status.
                     tab.status = None;
                 }
                 tab.window = Some(window.id);
+                tab.window_name = Some(window.name.clone());
                 tab.root = root;
-                tab.title = window.name.clone();
                 tab.focused = focused;
             }
             None => {
-                let at = model
-                    .tabs
-                    .iter()
-                    .rposition(|tab| tab.group == Some(group))
-                    .map_or(model.tabs.len(), |last| last + 1);
+                let position = {
+                    let window = model.window(at).expect("a window");
+                    window
+                        .tabs
+                        .iter()
+                        .rposition(|tab| tab.group == Some(group))
+                        .map_or(window.tabs.len(), |last| last + 1)
+                };
                 let profile = model.muxes[index].profile.clone();
-                model.tabs.insert(
-                    at,
+                model.window_mut(at).expect("a window").tabs.insert(
+                    position,
                     Tab {
-                        title: window.name.clone(),
+                        title: String::new(),
                         profile,
                         root,
                         focused,
                         group: Some(group),
                         window: Some(window.id),
+                        window_name: Some(window.name.clone()),
                         fit: None,
                         status: None,
                         mru: None,
@@ -991,14 +1155,18 @@ fn sync_tabs(model: &mut Model, index: usize) {
         }
     }
     let found = selected.and_then(|(group, window, surface)| {
-        model.tabs.iter().position(|tab| match window {
+        model.window(at)?.tabs.iter().position(|tab| match window {
             Some(_) => tab.group == group && tab.window == window,
             None => crate::tabs::surfaces_of(&tab.root).first().copied() == surface,
         })
     });
-    model.active = found
+    let found = found
         .or_else(|| active_surface.and_then(|surface| crate::tabs::tab_of_surface(model, surface)))
-        .unwrap_or(model.active.min(model.tabs.len().saturating_sub(1)));
+        .unwrap_or_else(|| {
+            let count = model.window(at).map_or(1, |w| w.tabs.len()).max(1);
+            model.active(at).min(count - 1)
+        });
+    model.set_active(at, found);
 }
 
 struct Ids<'a> {
@@ -1082,8 +1250,19 @@ fn open_pane(
         rows,
         ..SurfaceDesc::default()
     };
+    let profile = model.muxes[index].profile.clone();
     let surface = delegate::open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    // The palette is the pane's default foreground and background, what the
+    // grid reports for them; its answers to the program stay off below.
+    delegate::set_query_palette(model, &surface, &profile);
+    // The pane's input crosses the multiplexer, whose remote end may not
+    // pass kitty `CSI u` through: ctrl chords keep their legacy C0 bytes.
+    surface.set_legacy_ctrl(true);
+    // The multiplexer is the pane's terminal and already answers DA, color
+    // and the other queries; a second answer here reaches the program as
+    // extra input, and the shell echoes whichever copy it does not read.
+    surface.set_answers_off(true);
     let mux = &mut model.muxes[index];
     // A fresh surface starts from the pane's last known modes: a reattach
     // does not replay the escapes that set them, and a re-shown window's
@@ -1116,22 +1295,21 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
     mux.saved_modes.remove(&pane);
     mux.surfaces.remove(&pane);
     model.shared.forget(id);
-    model.terminal.remove(id);
+    if model.terminal.remove(id).is_some() {
+        crate::delegate::forget_pane(model, id);
+    }
 }
 
 /// The link dropped. A group that never reached its session goes; one that
 /// did stays, greyed, for its tab menu to reconnect.
 pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut Tx) -> bool {
+    let window = model.window_of_group(group).unwrap_or(0);
     let Some(index) = model.muxes.iter().position(|mux| mux.group == group) else {
         return false;
     };
     let mux = &model.muxes[index];
     let title = match &mux.session {
-        Some(session) => format!(
-            "Lost {} session {}",
-            mux.target.program.name(),
-            mux.target.label(session)
-        ),
+        Some(session) => format!("Lost {}", mux.target.label(session)),
         None => format!(
             "Could not open {}",
             mux.target.label(mux.target.program.name())
@@ -1141,15 +1319,20 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     let roams = matches!(mux.via, Via::Agent(_));
     let retries = mux.retries;
     if retries == 0 {
-        notify(model, title, reason.to_owned());
+        if let Some(w) = model.window_mut(window) {
+            w.notices.push(crate::chrome::Notice {
+                title,
+                detail: reason.to_owned(),
+                source: None,
+                group: reached.then_some(group),
+            });
+        }
     }
     if !reached {
         end(model, index, tx);
         return true;
     }
-    if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-        entry.lost = true;
-    }
+    set_lost(model, group, true);
     if roams {
         model.muxes[index].retries += 1;
         relink(model, index, Duration::from_secs(1 << retries.min(5)));
@@ -1165,14 +1348,25 @@ pub(crate) fn reconnect(model: &mut Model, index: usize) {
     };
     if relink(model, at, Duration::ZERO) {
         let group = model.muxes[at].group;
-        if let Some(entry) = model.tab_groups.iter_mut().find(|entry| entry.id == group) {
-            entry.lost = false;
-        }
+        set_lost(model, group, false);
+    }
+}
+
+/// The lost-session toast's reconnect. A group that ended or recovered on its
+/// own only dismisses the toast.
+pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
+    let window = model.window_of_group(group).unwrap_or(0);
+    if let Some(w) = model.window_mut(window) {
+        w.notices.retain(|notice| notice.group != Some(group));
+    }
+    if let Some(index) = model.muxes.iter().position(|mux| mux.group == group) {
+        reconnect(model, index);
     }
 }
 
 /// A new link for the group's session, after `delay`. False when none could start.
 fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
+    let window = model.window_of_group(model.muxes[at].group).unwrap_or(0);
     let mux = &model.muxes[at];
     let Some(session) = mux.session.clone() else {
         return false;
@@ -1191,13 +1385,18 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
         Ok(input) => input,
         Err(err) => {
             let title = format!("Could not reconnect {}", mux.target.program.name());
-            notify(model, title, err.to_string());
+            notify(model, window, title, err.to_string());
             return false;
         }
     };
     let mux = &model.muxes[at];
     for (pane, id) in &mux.surfaces {
         model.shared.route_to_mux(*id, input.clone(), *pane);
+        // A relinked pane answers nothing either: the new client is the
+        // pane's terminal just as the old one was.
+        if let Some(host) = model.terminal.get(*id) {
+            host.surface.set_answers_off(true);
+        }
     }
     let mux = &mut model.muxes[at];
     mux.input = input;
@@ -1215,35 +1414,41 @@ fn end(model: &mut Model, index: usize, tx: &mut Tx) {
         model.shared.forget(*id);
         model.terminal.remove(*id);
     }
+    let window = model.window_ids().into_iter().next().unwrap_or(0);
     let selected = model
-        .tabs
-        .get(model.active)
+        .active_tab(window)
         .map(|tab| crate::tabs::surfaces_of(&tab.root));
-    model.tabs.retain(|tab| tab.group != Some(group));
-    model.tab_groups.retain(|entry| entry.id != group);
-    if model.tabs.is_empty() {
-        model.active = 0;
+    let empty = model.window_mut(window).map(|window| {
+        window.tabs.retain(|tab| tab.group != Some(group));
+        window.tab_groups.retain(|entry| entry.id != group);
+        if window.tabs.is_empty() {
+            window.active = 0;
+            return true;
+        }
+        window.active = selected
+            .and_then(|surfaces| {
+                window
+                    .tabs
+                    .iter()
+                    .position(|tab| crate::tabs::surfaces_of(&tab.root) == surfaces)
+            })
+            .unwrap_or(window.active.min(window.tabs.len() - 1));
+        false
+    });
+    if empty == Some(true) {
         tx.close_window();
         return;
     }
-    model.active = selected
-        .and_then(|surfaces| {
-            model
-                .tabs
-                .iter()
-                .position(|tab| crate::tabs::surfaces_of(&tab.root) == surfaces)
-        })
-        .unwrap_or(model.active.min(model.tabs.len() - 1));
-    crate::tabs::show_active(model);
-    crate::tabs::focus_active(model, tx);
+    crate::tabs::show_active(model, window);
+    crate::tabs::focus_active(model, window, tx);
 }
 
 /// Closing a window's tab hides it. tmux keeps the window running. The
 /// caller drops the tab and its surfaces.
 pub(crate) fn hide(model: &mut Model, index: usize) {
     let Some((group, window)) = model
-        .tabs
-        .get(index)
+        .window(0)
+        .and_then(|w| w.tabs.get(index))
         .and_then(|tab| Some((tab.group?, tab.window?)))
     else {
         return;
@@ -1304,22 +1509,24 @@ pub(crate) fn show(model: &mut Model, id: &str) -> bool {
         let _ = mux.input.send(tmux::capture(pane).into_bytes());
     }
     sync_tabs(model, index);
-    if let Some(at) = tab_of(model, group, window) {
-        model.active = at;
-        crate::tabs::show_active(model);
+    if let Some(at_window) = model.window_of_group(group) {
+        if let Some(at) = tab_of(model, at_window, group, window) {
+            model.set_active(at_window, at);
+            crate::tabs::show_active(model, at_window);
+        }
     }
     true
 }
 
 /// The selected tab's session, window, and focused pane.
 fn focused(model: &Model) -> Option<(usize, u32, u32)> {
-    let tab = model.tabs.get(model.active)?;
+    let tab = model.active_tab(0)?;
     let window = tab.window?;
     let index = model
         .muxes
         .iter()
         .position(|mux| Some(mux.group) == tab.group)?;
-    let surface = crate::tabs::surface_of(tab)?;
+    let surface = crate::tabs::surface_of(&tab)?;
     let pane = model.muxes[index]
         .surfaces
         .iter()
@@ -1331,7 +1538,7 @@ fn focused(model: &Model) -> Option<(usize, u32, u32)> {
 /// A new tab on a session's tab is a new tmux window. tmux reports it back.
 /// The session behind tab `index` and the tmux window it shows.
 pub(crate) fn window_of(model: &Model, index: usize) -> Option<(usize, u32)> {
-    let tab = model.tabs.get(index)?;
+    let tab = model.tab(0, index)?;
     let mux = model
         .muxes
         .iter()
@@ -1346,10 +1553,11 @@ pub(crate) fn kills(model: &Model, index: usize) -> bool {
         return false;
     };
     let mux = &model.muxes[at];
-    let lost = model
-        .tab_groups
-        .iter()
-        .any(|entry| entry.id == mux.group && entry.lost);
+    let lost = model.window(0).is_some_and(|w| {
+        w.tab_groups
+            .iter()
+            .any(|entry| entry.id == mux.group && entry.lost)
+    });
     let detach = model.config.on_close(&mux.profile) == crate::settings::OnClose::Detach;
     !lost && !detach
 }
@@ -1436,18 +1644,20 @@ pub(crate) fn host_of(model: &Model, group: TabGroupId) -> Option<&str> {
         .and_then(|mux| mux.target.host.as_deref())
 }
 
-pub(crate) fn open_window(model: &Model) -> bool {
+pub(crate) fn open_window(model: &mut Model) -> bool {
     let Some((index, ..)) = focused(model) else {
         return false;
     };
     let _ = model.muxes[index]
         .input
         .send(tmux::new_window().into_bytes());
+    model.muxes[index].new_window_pending = true;
     true
 }
 
 /// False when the selected tab is not a session's.
-pub(crate) fn split(model: &Model, axis: Axis) -> bool {
+pub(crate) fn split(model: &Model, window: crate::model::WindowId, axis: Axis) -> bool {
+    let _ = window;
     let Some((index, _, pane)) = focused(model) else {
         return false;
     };
@@ -1501,23 +1711,33 @@ pub(crate) fn report(model: &mut Model) {
     let Some((index, window, pane)) = focused(model) else {
         return;
     };
-    let cell_px = crate::tabs::surface_of(&model.tabs[model.active])
+    let active = model.active(0);
+    let shown = model.tab(0, active);
+    let cell_px = shown
+        .as_ref()
+        .and_then(crate::tabs::surface_of)
         .and_then(|id| model.terminal.get(id))
         .map(|host| host.cell_px)
         .filter(|(w, h)| *w > 0 && *h > 0);
-    let size = match &model.tabs[model.active].root {
-        Node::Leaf(leaf) => model
+    let active_tab = model.active_tab(0);
+    let size = match active_tab.as_ref().map(|tab| &tab.root) {
+        Some(Node::Leaf(leaf)) => model
             .terminal
             .get(leaf.surface)
             .map(|host| (host.cols, host.rows))
             .filter(|(cols, rows)| *cols > 0 && *rows > 0),
-        Node::Split { .. } => model.muxes[index].slot,
+        Some(Node::Split { .. }) => model.muxes[index].slot,
+        None => None,
     };
     let mux = &mut model.muxes[index];
     if let Some(cell_px) = cell_px {
         mux.panes.lock().expect("panes").cell_px = cell_px;
     }
-    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size)) {
+    // A same-size refresh-client still delivers SIGWINCH to the panes, so a
+    // program that repaints on resize (vibe) redraws when its tab is opened,
+    // not only when the size actually changed.
+    let resend = size.is_some() && mux.selected != Some((window, pane));
+    if let Some((cols, rows)) = size.filter(|size| mux.reported != Some(*size) || resend) {
         mux.reported = Some((cols, rows));
         let mut commands = tmux::refresh_client(cols, rows);
         for window in &mux.windows {
@@ -1534,7 +1754,45 @@ pub(crate) fn report(model: &mut Model) {
     }
     if mux.selected != Some((window, pane)) {
         mux.selected = Some((window, pane));
-        let _ = mux.input.send(tmux::select(window, pane).into_bytes());
+        // Redraw the newly shown window from a capture, like a re-shown
+        // hidden window does: output that arrived before its pane existed
+        // may have been capped, and a restored session's pane can be blank
+        // until tmux sends its screen again.
+        let mut commands = tmux::select(window, pane);
+        if let Some(shown) = mux.windows.iter().find(|one| one.id == window) {
+            for pane in tmux::panes(&shown.layout) {
+                commands.push_str(&tmux::capture(pane));
+            }
+        }
+        let _ = mux.input.send(commands.into_bytes());
+    }
+}
+
+/// A restored session's attach client starts at size zero, and tmux streams
+/// no redraws to a zero-size client; the per-frame `report` only covers the
+/// focused group, so a restored one stayed blank until its tab was opened.
+/// Send each group its first tab's size once, here.
+pub(crate) fn report_restored(model: &mut Model) {
+    for index in 0..model.muxes.len() {
+        if model.muxes[index].reported.is_some() {
+            continue;
+        }
+        let group = model.muxes[index].group;
+        let size = model
+            .window(0)
+            .into_iter()
+            .flat_map(|w| &w.tabs)
+            .find(|tab| tab.group == Some(group))
+            .and_then(crate::tabs::surface_of)
+            .and_then(|id| model.terminal.get(id))
+            .map(|host| (host.cols, host.rows))
+            .filter(|(cols, rows)| *cols > 0 && *rows > 0);
+        if let Some((cols, rows)) = size {
+            model.muxes[index].reported = Some((cols, rows));
+            let _ = model.muxes[index]
+                .input
+                .send(tmux::refresh_client(cols, rows).into_bytes());
+        }
     }
 }
 
@@ -1593,7 +1851,50 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
             sections.push(section);
         }
     }
+    sections.push(vibe_section(model));
     sections
+}
+
+/// The vibe submenu: a fresh session, then the logged ones grouped by
+/// the folder they ran in, the current folder's group first.
+fn vibe_section(model: &Model) -> MenuTree {
+    let open = crate::vibe::open_here(model);
+    let current = model
+        .active_tab(0)
+        .and_then(|tab| crate::tabs::cwd(model, &tab));
+    let groups = crate::vibe::grouped(current.as_deref());
+    let mut items = vec![
+        MenuTree::Item {
+            id: "vibe-new".to_owned(),
+            label: "New Session".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Separator,
+    ];
+    for (cwd, sessions) in groups {
+        let entries: Vec<MenuTree> = sessions
+            .iter()
+            .filter(|session| !open.contains(&session.id))
+            .map(|session| MenuTree::Item {
+                id: format!("vibe-resume:{}", session.id),
+                label: crate::vibe::label(session),
+                enabled: true,
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        items.push(MenuTree::Submenu {
+            label: cwd.unwrap_or_else(|| "unknown folder".to_owned()),
+            enabled: true,
+            items: entries,
+        });
+    }
+    MenuTree::Submenu {
+        label: "vibe".to_owned(),
+        enabled: true,
+        items,
+    }
 }
 
 /// The sections for the menu bar's Session menu, from the listings already in.
@@ -1620,6 +1921,7 @@ pub(crate) fn refresh_listings(model: &Model) {
         }
         *refreshed = Some(Instant::now());
     }
+    crate::vibe::invalidate();
     for program in [Program::Tmux, Program::Rmux] {
         remote::listing(&Target::local(program));
     }
@@ -1810,6 +2112,14 @@ fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
 
 /// A menu id from [`program_menu`]. True when it was one.
 pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
+    if id == "vibe-new" {
+        crate::vibe::open(model, &[], None);
+        return true;
+    }
+    if let Some(session) = id.strip_prefix("vibe-resume:") {
+        open_vibe_session(model, session);
+        return true;
+    }
     let Some((program, action)) = id.split_once('-') else {
         return false;
     };
@@ -1821,8 +2131,12 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
     };
     match action {
         Action::New => open_session(model, &target, Session::New),
-        Action::Named => ask_name(model, target),
-        Action::Host => model.name_prompt = Some(NamePrompt::new(Naming::Host(program), "")),
+        Action::Named => ask_name(model, 0, target),
+        Action::Host => {
+            if let Some(w) = model.window_mut(0) {
+                w.name_prompt = Some(NamePrompt::new(Naming::Host(program), ""));
+            }
+        }
         Action::Attach(session) => open_session(model, &target, Session::Attach(session)),
     }
     true
@@ -1833,6 +2147,19 @@ enum Action<'a> {
     Named,
     Host,
     Attach(&'a str),
+}
+
+/// Reopen a logged vibe session in a fresh tab: `vibe --resume <id>` in
+/// the directory the session ran in, found again from the listing.
+fn open_vibe_session(model: &mut Model, id: &str) {
+    let Some(session) = crate::vibe::listing().into_iter().find(|s| s.id == id) else {
+        return;
+    };
+    crate::vibe::open(
+        model,
+        &["--resume".to_owned(), id.to_owned()],
+        session.cwd.as_deref(),
+    );
 }
 
 /// `new`, `named`, `host`, or `attach:SESSION`. After the verb, `/SERVER` names a
@@ -1873,7 +2200,7 @@ fn parse_action(program: Program, action: &str) -> Option<(Target, Action<'_>)> 
 /// One Hidden Windows entry. Its windows, or with several sessions a submenu each. A
 /// window goes by its tmux index, since windows running the same program share a name.
 fn hidden_section(model: &Model) -> Option<MenuTree> {
-    let mut sessions: Vec<(&str, Vec<MenuTree>)> = Vec::new();
+    let mut sessions: Vec<(String, Vec<MenuTree>)> = Vec::new();
     for mux in &model.muxes {
         let windows: Vec<MenuTree> = mux
             .windows
@@ -1889,10 +2216,8 @@ fn hidden_section(model: &Model) -> Option<MenuTree> {
             continue;
         }
         let session = model
-            .tab_groups
-            .iter()
-            .find(|group| group.id == mux.group)
-            .map_or("tmux", |group| group.label.as_str());
+            .tab_group(0, mux.group)
+            .map_or_else(|| "tmux".to_owned(), |group| group.label);
         sessions.push((session, windows));
     }
     let items = match sessions.len() {
@@ -1919,9 +2244,8 @@ fn attached_here(model: &Model, target: &Target, session: &str) -> bool {
     model.muxes.iter().any(|mux| {
         mux.target == *target
             && model
-                .tab_groups
-                .iter()
-                .any(|group| group.id == mux.group && group.label == label)
+                .tab_group(0, mux.group)
+                .is_some_and(|group| group.label == label)
     })
 }
 
@@ -1942,7 +2266,7 @@ mod tests {
     fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<Vec<u8>>) {
         let group = TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
         let (input, rx) = channel();
-        model.tab_groups.push(TabGroup {
+        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
             id: group,
             label: "tmux".to_owned(),
             collapsed: false,
@@ -1968,6 +2292,8 @@ mod tests {
             resized: None,
             basis: HashMap::new(),
             sent: HashMap::new(),
+            warned: BTreeSet::new(),
+            new_window_pending: false,
         });
         (group, rx)
     }
@@ -2004,7 +2330,8 @@ mod tests {
     }
 
     fn surface_of(model: &Model) -> SurfaceId {
-        crate::tabs::surface_of(&model.tabs[model.active]).unwrap()
+        let active = model.active(0);
+        crate::tabs::surface_of(&model.window(0).unwrap().tabs[active]).unwrap()
     }
 
     /// A key event straight to a pane's surface, as the input path delivers it.
@@ -2061,9 +2388,15 @@ mod tests {
         assert_eq!(ended, Err(None), "the link ended without a word at EOF");
         delegate::poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(model.muxes[0].session.as_deref(), Some("work"));
-        assert_eq!(model.tabs.len(), 2, "the local tab and the session's");
-        assert_eq!(model.tabs[model.active].group, Some(group));
-        assert_eq!(model.tabs[model.active].window, Some(0));
+        assert_eq!(
+            model.window(0).unwrap().tabs.len(),
+            2,
+            "the local tab and the session's"
+        );
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].group, Some(group));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
         let pane = surface_of(&model);
         assert!(
             screen(&mut model, pane).contains("hello"),
@@ -2073,6 +2406,102 @@ mod tests {
         let commands = drain(&rx);
         assert!(commands.contains("list-windows"), "{commands}");
         assert!(commands.contains("capture-pane"), "{commands}");
+    }
+
+    /// A mux pane answers nothing: the multiplexer is the pane's terminal
+    /// and already answered, so a second reply would come back as input.
+    #[test]
+    fn a_mux_pane_leaves_queries_to_the_multiplexer() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let pane = surface_of(&model);
+        let _ = drain(&rx);
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]11;?\x07\x1b[c");
+        let sent = drain(&rx);
+        assert!(!sent.contains("1b 5d 31 31"), "the color reply went out: {sent}");
+        assert!(!sent.contains("1b 5b 3f 36 32"), "the DA1 reply went out: {sent}");
+        // Typed input still reaches the multiplexer.
+        model
+            .terminal
+            .get(pane)
+            .unwrap()
+            .surface
+            .write("x".as_bytes().to_vec());
+        assert!(drain(&rx).contains("78"), "typed input still goes through");
+    }
+
+    /// A restored session is not the active tab, so the per-frame report
+    /// never reaches it; it still gets a `refresh-client -C` with its first
+    /// tab's size once, or tmux streams it no redraws until it is opened.
+    #[test]
+    fn a_restored_session_gets_its_size_while_in_the_background() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        model.muxes[0].restored = true;
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let active = model.active(0);
+        assert_ne!(model.window(0).unwrap().tabs[active].group, Some(group));
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert_eq!(model.muxes[0].reported, Some((80, 24)));
+        // Once reported, it is the focused report's job again.
+        report_restored(&mut model);
+        assert!(drain(&rx).is_empty());
+        // Opening the session's tab resends the size even when unchanged: a
+        // same-size refresh-client still SIGWINCHes the panes, so a program
+        // that repaints on resize redraws when its tab is shown.
+        let at = model
+            .window(0)
+            .unwrap()
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .unwrap();
+        model.set_active(0, at);
+        model.muxes[0].selected = None;
+        let _ = drain(&rx);
+        report(&mut model);
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert!(
+            sent.contains("capture-pane"),
+            "the shown window redraws from a capture: {sent}"
+        );
+    }
+
+    /// A server option the attach depends on is reported once per link when
+    /// it is wrong, and not at all when it is right.
+    #[test]
+    fn a_wrong_server_option_is_reported_once() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let option = |name: &str, value: &str| Update::Option {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+        };
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("focus-events", "off"));
+        push(&mut model, group, option("allow-passthrough", "on"));
+        let notes: Vec<_> = model
+            .window(0)
+            .unwrap()
+            .notices
+            .iter()
+            .filter(|notice| notice.group.is_none())
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].detail.contains("focus-events"),
+            "{}",
+            notes[0].detail
+        );
     }
 
     /// A capture reply redraws the pane it names, as a shown hidden window
@@ -2137,15 +2566,18 @@ mod tests {
             group,
             Update::Windows(vec![window(0, 0, false), window(1, 1, true)]),
         );
-        assert_eq!(model.tabs.len(), 3);
-        assert_eq!(model.tabs[model.active].group, Some(group));
-        assert_eq!(model.tabs[model.active].window, Some(1));
+        assert_eq!(model.window(0).unwrap().tabs.len(), 3);
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].group, Some(group));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(1));
         push(
             &mut model,
             group,
             Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
         );
-        assert_eq!(model.tabs[model.active].window, Some(0));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
     }
 
     /// A new window in a listing takes focus when its group is showing, and
@@ -2155,16 +2587,19 @@ mod tests {
         let mut model = model();
         let (group, _rx) = attach_by_hand(&mut model);
         push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
-        assert_eq!(model.tabs[model.active].window, Some(0));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
         push(
             &mut model,
             group,
             Update::Windows(vec![window(0, 0, false), window(1, 1, true)]),
         );
-        assert_eq!(model.tabs[model.active].window, Some(1));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(1));
 
-        crate::tabs::open(&mut model);
-        let local = crate::tabs::surface_of(&model.tabs[model.active]);
+        crate::tabs::open(&mut model, 0);
+        let active = model.active(0);
+        let local = crate::tabs::surface_of(&model.window(0).unwrap().tabs[active]);
         push(
             &mut model,
             group,
@@ -2174,12 +2609,64 @@ mod tests {
                 window(2, 2, true),
             ]),
         );
-        assert_eq!(model.tabs.len(), 5);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 5);
         assert_eq!(
             crate::tabs::tab_of_surface(&model, local.unwrap()),
-            Some(model.active),
+            Some(model.active(0)),
             "the new window left the local tab"
         );
+    }
+
+    /// cmd+T sends new-window; even if the listing that adds the window still
+    /// marks the old one active (the notification lags), the new tab is the
+    /// one focused.
+    #[test]
+    fn a_window_we_asked_for_takes_focus_even_when_not_marked_active() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
+        assert!(open_window(&mut model));
+        assert!(model.muxes[0].new_window_pending);
+        // The new window is in the listing but the old one still shows active.
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
+        );
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(1));
+        assert!(!model.muxes[0].new_window_pending, "the listing answered");
+    }
+
+    /// A listing after a loss clears the greyed flag and the retry count
+    /// together: one link state, not two that can drift.
+    #[test]
+    fn a_listing_after_a_loss_clears_the_grey_and_the_retries() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Session("work".to_owned()));
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        model
+            .shared
+            .push_mux_lost(group, "connection lost".to_owned());
+        delegate::poll(&mut model, 0.0, &mut Tx::default());
+        assert!(model
+            .window(0)
+            .unwrap()
+            .tab_groups
+            .iter()
+            .any(|entry| entry.id == group && entry.lost));
+        model.muxes[0].retries = 1;
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        assert!(!model
+            .window(0)
+            .unwrap()
+            .tab_groups
+            .iter()
+            .any(|entry| entry.id == group && entry.lost));
+        assert_eq!(model.muxes[0].retries, 0);
     }
 
     /// A session reattached at startup must not take focus on its first
@@ -2189,11 +2676,11 @@ mod tests {
         let mut model = model();
         let (group, _rx) = attach_by_hand(&mut model);
         model.muxes[0].restored = true;
-        crate::tabs::open(&mut model);
-        let local = model.active;
+        crate::tabs::open(&mut model, 0);
+        let local = model.active(0);
         push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
-        assert_eq!(model.tabs.len(), 3);
-        assert_eq!(model.active, local, "the restored session took focus");
+        assert_eq!(model.window(0).unwrap().tabs.len(), 3);
+        assert_eq!(model.active(0), local, "the restored session took focus");
     }
 
     /// The multiplexer going away takes its tabs; the rest stays.
@@ -2207,10 +2694,15 @@ mod tests {
             group,
             Update::Exit(Some("server exited".to_owned())),
         );
-        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         assert!(model.muxes.is_empty());
-        assert!(model.tab_groups.iter().all(|entry| entry.id != group));
-        assert!(!model.notices.is_empty(), "the reason was named");
+        assert!(model
+            .window(0)
+            .unwrap()
+            .tab_groups
+            .iter()
+            .all(|entry| entry.id != group));
+        assert!(!model.window(0).unwrap().notices.is_empty(), "the reason was named");
     }
 
     /// A link lost after the session was reached greys its group and keeps
@@ -2227,23 +2719,32 @@ mod tests {
         delegate::poll(&mut model, 0.0, &mut Tx::default());
         assert!(
             model
+                .window(0)
+                .unwrap()
                 .tab_groups
                 .iter()
                 .any(|entry| entry.id == group && entry.lost),
             "the group did not grey out"
         );
-        assert_eq!(model.tabs.len(), 2, "its tabs stay");
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2, "its tabs stay");
 
         let (gone, _) = attach_by_hand(&mut model);
         model.shared.push_mux_lost(gone, "no such host".to_owned());
         delegate::poll(&mut model, 0.0, &mut Tx::default());
-        assert!(model.tab_groups.iter().all(|entry| entry.id != gone));
+        assert!(model
+            .window(0)
+            .unwrap()
+            .tab_groups
+            .iter()
+            .all(|entry| entry.id != gone));
         assert!(!model.muxes.iter().any(|mux| mux.group == gone));
     }
 
     /// Keys reach a pane in the form its own modes ask for: legacy bytes by
-    /// default, application SS3 and kitty CSI u once the pane turned those
-    /// modes on, and back when it turns them off.
+    /// default, application SS3 once the pane turned that mode on, and back
+    /// when it turns it off. Kitty CSI u is the exception: the multiplexer
+    /// in the middle may not pass it through, so ctrl chords keep their
+    /// legacy C0 bytes even in kitty mode.
     #[test]
     fn pane_keys_follow_the_modes_the_pane_sets() {
         let mut model = model();
@@ -2266,8 +2767,28 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "kitty ctrl+c is CSI 99;5u"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl+c stays 0x03 through a mux even in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::CTRL | term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 0a\n"),
+            "ctrl+shift+enter stays legacy LF through a mux in kitty mode"
+        );
+        send_key(
+            &mut model,
+            pane,
+            term_vt::Key::Enter,
+            term_vt::Modifiers::SHIFT,
+        );
+        assert!(
+            drain(&rx).ends_with(" 1b 5b 31 33 3b 32 75\n"),
+            "shift+enter still uses kitty CSI 13;2u through a mux"
         );
 
         deliver(&model.muxes[0].panes, &model.shared, 0, b"\x1b[<u");
@@ -2323,11 +2844,13 @@ mod tests {
         again.muxes[0].saved_modes.insert(0, saved);
         push(&mut again, group, Update::Windows(vec![window(0, 0, true)]));
         let at = again
+            .window(0)
+            .unwrap()
             .tabs
             .iter()
             .position(|tab| tab.group == Some(group))
             .expect("the session's tab");
-        let pane = crate::tabs::surface_of(&again.tabs[at]).unwrap();
+        let pane = crate::tabs::surface_of(&again.window(0).unwrap().tabs[at]).unwrap();
         assert_eq!(
             again.terminal.get(pane).unwrap().surface.input_modes(),
             saved,
@@ -2340,8 +2863,8 @@ mod tests {
             term_vt::Modifiers::CTRL,
         );
         assert!(
-            drain(&rx).ends_with(" 1b 5b 39 39 3b 35 75\n"),
-            "the replayed modes encode the keys"
+            drain(&rx).ends_with(" 03\n"),
+            "ctrl chords stay legacy through a mux even with kitty replayed"
         );
     }
 
@@ -2358,11 +2881,13 @@ mod tests {
             Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
         );
         let at = model
+            .window(0)
+            .unwrap()
             .tabs
             .iter()
             .position(|tab| tab.group == Some(group))
             .expect("the session's tab");
-        let pane = crate::tabs::surface_of(&model.tabs[at]).unwrap();
+        let pane = crate::tabs::surface_of(&model.window(0).unwrap().tabs[at]).unwrap();
         deliver(
             &model.muxes[0].panes,
             &model.shared,
@@ -2371,16 +2896,18 @@ mod tests {
         );
         let saved = model.terminal.get(pane).unwrap().surface.input_modes();
 
-        crate::tabs::close(&mut model, at, &mut Tx::default());
+        crate::tabs::close(&mut model, 0, at, &mut Tx::default());
         assert_eq!(model.muxes[0].saved_modes.get(&0), Some(&saved));
 
         assert!(show(&mut model, &format!("{}:0", group.0)));
         let at = model
+            .window(0)
+            .unwrap()
             .tabs
             .iter()
             .position(|tab| tab.group == Some(group) && tab.window == Some(0))
             .expect("the window's tab is back");
-        let pane = crate::tabs::surface_of(&model.tabs[at]).unwrap();
+        let pane = crate::tabs::surface_of(&model.window(0).unwrap().tabs[at]).unwrap();
         assert_eq!(
             model.terminal.get(pane).unwrap().surface.input_modes(),
             saved,
@@ -2415,7 +2942,8 @@ mod tests {
             group,
             Update::Windows(vec![window_sized(0, 0, true, layout)]),
         );
-        let tab = &model.tabs[model.active];
+        let active = model.active(0);
+        let tab = &model.window(0).unwrap().tabs[active];
         assert_eq!(crate::tabs::surfaces_of(&tab.root).len(), 2);
         let Node::Split { left, right, .. } = &tab.root else {
             panic!("a split");
@@ -2441,11 +2969,11 @@ mod tests {
             group,
             Update::Windows(vec![window(0, 0, true), window(1, 1, false)]),
         );
-        let index = model.active;
-        crate::tabs::close(&mut model, index, &mut Tx::default());
+        let index = model.active(0);
+        crate::tabs::close(&mut model, 0, index, &mut Tx::default());
         assert_eq!(model.muxes[0].hidden, BTreeSet::from([0]));
         assert_eq!(
-            model.tabs.len(),
+            model.window(0).unwrap().tabs.len(),
             2,
             "the hidden window's tab is gone, the other stays"
         );
@@ -2455,8 +2983,9 @@ mod tests {
         );
 
         assert!(show(&mut model, &format!("{}:0", group.0)));
-        assert_eq!(model.tabs.len(), 3);
-        assert_eq!(model.tabs[model.active].window, Some(0));
+        assert_eq!(model.window(0).unwrap().tabs.len(), 3);
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
         assert!(
             drain(&rx).contains("capture-pane"),
             "the shown window redraws from a capture"
@@ -2471,11 +3000,16 @@ mod tests {
         let mut model = model();
         let (group, rx) = attach_by_hand(&mut model);
         push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
-        let at = model.active;
+        let at = model.active(0);
         detach(&mut model, at, &mut Tx::default());
-        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         assert!(model.muxes.is_empty());
-        assert!(model.tab_groups.iter().all(|entry| entry.id != group));
+        assert!(model
+            .window(0)
+            .unwrap()
+            .tab_groups
+            .iter()
+            .all(|entry| entry.id != group));
         assert!(drain(&rx).contains("detach-client"), "the client detached");
     }
 
@@ -2512,12 +3046,16 @@ mod tests {
         let (group, _rx) = attach_by_hand(&mut model);
         model.muxes[0].target = target.clone();
         model.muxes[0].session = Some("work".to_owned());
-        let entry = model
-            .tab_groups
-            .iter_mut()
-            .find(|entry| entry.id == group)
-            .expect("the group");
-        entry.label = target.label("work");
+        {
+            let entry = model
+                .window_mut(0)
+                .unwrap()
+                .tab_groups
+                .iter_mut()
+                .find(|entry| entry.id == group)
+                .expect("the group");
+            entry.label = target.label("work");
+        }
         let mut ids = Vec::new();
         collect_ids(&session_tree(&model), &mut ids);
         assert!(
@@ -2588,12 +3126,12 @@ mod tests {
     fn a_host_connected_to_stays_in_the_menu_with_its_own_sessions() {
         let mut model = crate::model::init();
         assert!(menu_action(&mut model, "rmux-host"));
-        model.name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.as_ref().unwrap().error.is_some());
-        model.name_prompt.as_mut().unwrap().edit.text = "rune-term-test.invalid".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.is_none());
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.as_ref().unwrap().error.is_some());
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "rune-term-test.invalid".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.is_none());
         let menu = menu(&model, PopupMenu::new());
         assert!(menu.find("rmux-new@rune-term-test.invalid").is_some());
         assert!(menu.find("rmux-named@rune-term-test.invalid").is_some());
@@ -2602,10 +3140,10 @@ mod tests {
     #[test]
     fn a_blank_name_closes_the_prompt_and_starts_nothing() {
         let mut model = crate::model::init();
-        ask_name(&mut model, Target::local(Program::Tmux));
-        model.name_prompt.as_mut().unwrap().edit.text = "  ".to_owned();
-        submit_name(&mut model);
-        assert!(model.name_prompt.is_none());
+        ask_name(&mut model, 0, Target::local(Program::Tmux));
+        model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "  ".to_owned();
+        submit_name(&mut model, 0);
+        assert!(model.window(0).unwrap().name_prompt.is_none());
         assert!(model.muxes.is_empty());
     }
 }

@@ -78,12 +78,21 @@ impl Target {
         self.run(&line)
     }
 
-    /// `line`, a program and its arguments, here or on the host.
+    /// `line`, a program and its arguments, here or on the host. Either way the
+    /// multiplexer's client carries TERM and COLORTERM: without a TERM it cannot
+    /// name the terminal, so it stops answering device attributes and color
+    /// queries itself and forwards them to rune-term, whose answers then land in
+    /// the pane's input. TERM is xterm-256color, not the pane's rio entry: what
+    /// the multiplexer needs is a name whose capabilities match what it will
+    /// forward, not our own.
     pub fn run(&self, line: &[&str]) -> Command {
         match &self.host {
             None => {
                 let mut command = Command::new(line[0]);
-                command.args(&line[1..]);
+                command
+                    .args(&line[1..])
+                    .env("TERM", REMOTE_TERM)
+                    .env("COLORTERM", "truecolor");
                 command
             }
             Some(host) => {
@@ -98,17 +107,22 @@ impl Target {
                         "--",
                         host,
                     ])
-                    .arg(
+                    .arg(format!(
+                        "TERM={} COLORTERM=truecolor {}",
+                        REMOTE_TERM,
                         line.iter()
                             .map(|arg| quote(arg))
                             .collect::<Vec<_>>()
-                            .join(" "),
-                    );
+                            .join(" ")
+                    ));
                 command
             }
         }
     }
 }
+
+/// The TERM a remote multiplexer client runs with.
+const REMOTE_TERM: &str = "xterm-256color";
 
 /// One word for a POSIX shell, whatever it holds.
 pub(super) fn quote(arg: &str) -> String {
@@ -124,6 +138,25 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
+    }
+
+    fn env_of(command: &Command, name: &str) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    /// A local client names the terminal too: without TERM tmux forwards the
+    /// program's queries to rune-term and echoes both answers into the pane.
+    #[test]
+    fn a_local_client_carries_a_term() {
+        let target = Target::local(Program::Tmux);
+        let command = target.command(&["-C".to_owned(), "new-session".to_owned()]);
+        assert_eq!(command.get_program(), "tmux");
+        assert_eq!(env_of(&command, "TERM").as_deref(), Some(REMOTE_TERM));
+        assert_eq!(env_of(&command, "COLORTERM").as_deref(), Some("truecolor"));
     }
 
     #[test]
@@ -155,10 +188,18 @@ mod tests {
                 "box"
             ]
         );
+        assert!(
+            line.starts_with(&format!("TERM={REMOTE_TERM} COLORTERM=truecolor 'rmux'")),
+            "{line}"
+        );
         let out = Command::new("/bin/sh")
             .args([
                 "-c",
-                &format!("printf '%s\\n' {}", line.replacen("'rmux'", "", 1)),
+                &format!(
+                    "printf '%s\\n' {}",
+                    line.replacen(&format!("TERM={REMOTE_TERM} COLORTERM=truecolor "), "", 1)
+                        .replacen("'rmux'", "", 1)
+                ),
             ])
             .output()
             .unwrap();

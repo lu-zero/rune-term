@@ -11,16 +11,16 @@ use crate::closing::{self, Close};
 use crate::delegate;
 use crate::model::Model;
 
-/// A new shell, selected. The leaf fills the window.
-pub fn open(model: &mut Model) -> bool {
+/// A new shell in window `window`, selected. The leaf fills it.
+pub fn open(model: &mut Model, window: crate::model::WindowId) -> bool {
     let profile = model.config.default_profile_name().to_owned();
-    open_with_profile(model, &profile)
+    open_with_profile(model, window, &profile)
 }
 
 /// A new shell using `profile`, selected. The leaf fills the window.
 /// Unknown profiles, or profiles whose backend is unavailable, fall back
 /// to the default profile.
-pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
+pub fn open_with_profile(model: &mut Model, window: crate::model::WindowId, profile: &str) -> bool {
     let mut profile = if model.config.profile(profile).is_some() {
         profile.to_owned()
     } else {
@@ -30,14 +30,51 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
         eprintln!("rune-term: profile '{profile}': {err}; using default profile");
         profile = model.config.default_profile_name().to_owned();
     }
-    apply_profile_for_new_tab(model, &profile);
+    apply_profile_for_new_tab(model, window, &profile);
     if crate::mux::open_profile(model, &profile) {
         return true;
     }
+    let inherited = inherited_cwd(model, window);
+    open_local(model, window, &profile, None, &[], inherited.as_deref());
+    true
+}
+
+/// A new tab whose pane runs `program` with `args`, with the profile's
+/// settings, selected: a vibe session tab does this. Local backends only.
+pub fn open_program(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    profile: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> SurfaceId {
+    let profile = if model.config.profile(profile).is_some() {
+        profile.to_owned()
+    } else {
+        model.config.default_profile_name().to_owned()
+    };
+    apply_profile_for_new_tab(model, window, &profile);
+    let cwd = match cwd {
+        Some(cwd) => Some(cwd.to_owned()),
+        None => inherited_cwd(model, window),
+    };
+    open_local(model, window, &profile, Some(program), args, cwd.as_deref())
+}
+
+fn open_local(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    profile: &str,
+    program: Option<&str>,
+    args: &[String],
+    inherited: Option<&str>,
+) -> SurfaceId {
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
-    let tab_profile = profile.clone();
-    model.tabs.push(Tab {
+    let group = local_group(model, window, profile);
+    let tab_profile = profile.to_owned();
+    model.window_mut(window).expect("a window").tabs.push(Tab {
         title: "rune-term".to_string(),
         profile: tab_profile,
         root: Node::Leaf(Leaf {
@@ -48,30 +85,46 @@ pub fn open_with_profile(model: &mut Model, profile: &str) -> bool {
             rows: 24,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
+        window_name: None,
         fit: None,
         status: None,
         mru: None,
     });
-    model.active = model.tabs.len() - 1;
-    let surface = delegate::open_host(model, mark, 0, 0, Some(&profile));
-    if let Some(leaf) = find_leaf_mut(&mut model.tabs[model.active].root, id) {
+    let last = model.window(window).map_or(0, |w| w.tabs.len()) - 1;
+    model.set_active(window, last);
+    let surface = match program {
+        None => delegate::open_host(model, mark, 0, 0, Some(profile), inherited),
+        Some(program) => {
+            delegate::open_program(model, mark, 0, 0, profile, program, args, inherited)
+        }
+    };
+    let active = model.active(window);
+    if let Some(leaf) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+        .and_then(|tab| find_leaf_mut(&mut tab.root, id))
+    {
         leaf.surface = surface;
     }
-    model.terminal.show(surface);
-    true
+    model.terminal.show_focus(surface);
+    surface
 }
 
 /// A tab whose pane is a shell a keeper holds: no shell is spawned.
 #[cfg(all(unix, feature = "pty"))]
-pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> bool {
+pub(crate) fn open_adopted(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    ad: crate::handover::Adopted,
+) -> bool {
     let profile = ad
         .profile
         .clone()
         .unwrap_or_else(|| model.config.default_profile_name().to_string());
     let kept_title = ad.title.clone();
-    let kept_subtitle = ad.subtitle.clone();
+    let kept_status = ad.status.clone();
     let (leaf_n, mark) = next_ids(model);
     let id = LeafId(leaf_n);
     let surface = delegate::open_adopted(model, mark, ad);
@@ -80,20 +133,14 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
         .get(surface)
         .map(|host| (host.cols, host.rows))
         .unwrap_or((80, 24));
+    let group = local_group(model, window, &profile);
     let title = if kept_title.is_empty() {
         "rune-term".to_owned()
     } else {
         kept_title
     };
-    let status = if kept_subtitle.is_empty() {
-        None
-    } else {
-        Some(TabStatus {
-            subtitle: kept_subtitle,
-            ..TabStatus::default()
-        })
-    };
-    model.tabs.push(Tab {
+    let status = kept_status.filter(|status| *status != TabStatus::default());
+    model.window_mut(window).expect("a window").tabs.push(Tab {
         title,
         profile,
         root: Node::Leaf(Leaf {
@@ -104,20 +151,57 @@ pub(crate) fn open_adopted(model: &mut Model, ad: crate::handover::Adopted) -> b
             rows,
         }),
         focused: id,
-        group: None,
+        group,
         window: None,
+        window_name: None,
         fit: None,
         status,
         mru: Some(surface),
     });
-    model.active = model.tabs.len() - 1;
-    model.terminal.show(surface);
+    let last = model.window(window).map_or(0, |w| w.tabs.len()) - 1;
+    model.set_active(window, last);
+    model.terminal.show_focus(surface);
     true
 }
 
-fn apply_profile_for_new_tab(model: &mut Model, profile: &str) {
+/// The group a local tab joins when its profile declares one: the group
+/// labeled with that name, never one a mux owns. `None` when the profile
+/// sets no group.
+fn local_group(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    profile: &str,
+) -> Option<TabGroupId> {
+    let name = model.config.profile(profile)?.group.clone()?;
+    if let Some(id) = model
+        .window(window)
+        .and_then(|w| {
+            w.tab_groups.iter().find(|group| {
+                group.label == name && model.muxes.iter().all(|mux| mux.group != group.id)
+            })
+        })
+        .map(|group| group.id)
+    {
+        return Some(id);
+    }
+    let id = crate::mux::next_group_id();
+    model
+        .window_mut(window)
+        .expect("a window")
+        .tab_groups
+        .push(crate::chrome::TabGroup {
+            id,
+            label: name,
+            collapsed: false,
+            lost: false,
+        });
+    Some(id)
+}
+
+fn apply_profile_for_new_tab(model: &mut Model, window: crate::model::WindowId, profile: &str) {
     let resolved = model.config.resolve_profile(profile);
     crate::metrics::apply_font(model, &resolved);
+    let _ = window;
     if resolved.theme != model.palette.name {
         model.palette = model.config.resolve_palette_for(profile);
         model.terminal.invalidate_theme();
@@ -125,124 +209,164 @@ fn apply_profile_for_new_tab(model: &mut Model, profile: &str) {
 }
 
 /// Select `index`. False when it is missing or already selected.
-pub fn select(model: &mut Model, index: usize) -> bool {
-    if index >= model.tabs.len() || index == model.active {
+pub fn select(model: &mut Model, window: crate::model::WindowId, index: usize) -> bool {
+    let active = model.active(window);
+    if index >= model.window(window).map_or(0, |w| w.tabs.len()) || index == active {
         return false;
     }
-    model.active = index;
-    apply_active_profile(model);
-    show_active(model);
+    model.set_active(window, index);
+    apply_active_profile(model, window);
+    show_active(model, window);
+    clear_bell(model, window, index);
     true
 }
 
+/// A tab's bell is answered by looking at it: clear the dot when selected.
+pub fn clear_bell(model: &mut Model, window: crate::model::WindowId, index: usize) {
+    let Some(tab) = model.tab(window, index) else {
+        return;
+    };
+    for surface in surfaces_of(&tab.root) {
+        if let Some(host) = model.terminal.get_mut(surface) {
+            host.bell = false;
+        }
+    }
+}
+
 /// `1` is the first tab.
-pub fn select_digit(model: &mut Model, digit: u8) -> bool {
+pub fn select_digit(model: &mut Model, window: crate::model::WindowId, digit: u8) -> bool {
     let Some(index) = usize::from(digit).checked_sub(1) else {
         return false;
     };
-    select(model, index)
+    select(model, window, index)
 }
 
 /// Move by `delta` tabs, wrapping. False when the selection does not move.
-pub fn cycle(model: &mut Model, delta: i32) -> bool {
-    let n = model.tabs.len();
+pub fn cycle(model: &mut Model, window: crate::model::WindowId, delta: i32) -> bool {
+    let n = model.window(window).map_or(0, |w| w.tabs.len());
     if n == 0 {
         return false;
     }
-    let next = (model.active as i32 + delta).rem_euclid(n as i32) as usize;
-    select(model, next)
+    let next = (model.active(window) as i32 + delta).rem_euclid(n as i32) as usize;
+    select(model, window, next)
 }
 
 /// A session's pane splits in the session; any other in this tab.
-pub fn split(model: &mut Model, axis: crate::split::Axis, tx: &mut Tx) {
-    if crate::mux::split(model, axis) {
+pub fn split(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    axis: crate::split::Axis,
+    tx: &mut Tx,
+) {
+    if crate::mux::split(model, window, axis) {
         return;
     }
-    if crate::chrome_view::split_focused(model, axis) {
-        show_active(model);
-        focus_active(model, tx);
+    if crate::chrome_view::split_focused(model, window, axis) {
+        show_active(model, window);
+        focus_active(model, window, tx);
     }
 }
 
 /// Whether the selected tab holds more than one pane of its own; a session's
 /// panes are the session's.
-pub fn has_panes(model: &Model) -> bool {
+pub fn has_panes(model: &Model, window: crate::model::WindowId) -> bool {
     model
-        .tabs
-        .get(model.active)
+        .active_tab(window)
         .is_some_and(|tab| tab.group.is_none() && matches!(tab.root, Node::Split { .. }))
 }
 
 /// Close the focused pane, or the tab when it has no other.
-pub fn close_pane(model: &mut Model, tx: &mut Tx) {
-    let index = model.active;
+pub fn close_pane(model: &mut Model, window: crate::model::WindowId, tx: &mut Tx) {
+    let index = model.active(window);
     let close = if crate::mux::kills(model, index) {
         crate::mux::pane_close(model)
-    } else if has_panes(model) {
-        focused_surface(&model.tabs[index]).map(Close::Pane)
+    } else if has_panes(model, window) {
+        focused_surface(&model.window(window).expect("a window").tabs[index]).map(Close::Pane)
     } else {
         None
     };
-    if let Some(close) = close.or_else(|| closing::tab(model, index)) {
-        closing::request(model, close, tx);
+    if let Some(close) = close.or_else(|| closing::tab(model, window, index)) {
+        closing::request(model, window, close, tx);
     }
 }
 
 /// The tab's close button: a session's window is killed unless its profile
 /// keeps it, hidden; any other tab closes.
-pub fn close_tab(model: &mut Model, index: usize, tx: &mut Tx) {
+pub fn close_tab(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) {
     let close = crate::mux::kills(model, index)
         .then(|| crate::mux::window_close(model, index))
         .flatten();
-    if let Some(close) = close.or_else(|| closing::tab(model, index)) {
-        closing::request(model, close, tx);
+    if let Some(close) = close.or_else(|| closing::tab(model, window, index)) {
+        closing::request(model, window, close, tx);
     }
 }
 
 /// The tab menu's Close Window: a session's window ends, whatever its profile says.
-pub fn kill_window(model: &mut Model, index: usize, tx: &mut Tx) {
+pub fn kill_window(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) {
     if let Some(close) = crate::mux::window_close(model, index) {
-        closing::request(model, close, tx);
+        closing::request(model, window, close, tx);
     }
 }
 
 /// Close `index`. The last one closes the window.
-pub fn close(model: &mut Model, index: usize, tx: &mut Tx) {
-    let Some(tab) = model.tabs.get(index) else {
+pub fn close(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) {
+    let Some(tab) = model.tab(window, index) else {
         return;
     };
     let group = tab.group;
     crate::mux::hide(model, index);
-    let ids = surfaces_of(&model.tabs[index].root);
+    let ids = surfaces_of(&model.window(window).expect("a window").tabs[index].root);
     for id in ids {
         model.shared.forget(id);
         model.terminal.remove(id);
     }
-    model.tabs.remove(index);
+    model
+        .window_mut(window)
+        .expect("a window")
+        .tabs
+        .remove(index);
     if let Some(gid) = group {
-        prune_group(model, gid);
+        prune_group(model, window, gid);
     }
-    if model.tabs.is_empty() {
-        model.active = 0;
-        model.tab_groups.clear();
+    if model.window(window).is_none_or(|w| w.tabs.is_empty()) {
+        model.set_active(window, 0);
+        model
+            .window_mut(window)
+            .expect("a window")
+            .tab_groups
+            .clear();
         tx.close_window();
         return;
     }
-    if index < model.active {
-        model.active -= 1;
-    } else if model.active >= model.tabs.len() {
-        model.active = model.tabs.len() - 1;
+    let active = model.active(window);
+    let count = model.window(window).map_or(0, |w| w.tabs.len());
+    if index < active {
+        model.set_active(window, active - 1);
+    } else if active >= count {
+        model.set_active(window, count - 1);
     }
-    show_active(model);
-    focus_active(model, tx);
+    show_active(model, window);
+    focus_active(model, window, tx);
 }
 
 /// Remove a group entry when no tabs belong to it. A session's group stays
 /// while every window is hidden.
-pub fn prune_group(model: &mut Model, group: crate::chrome::TabGroupId) {
+pub fn prune_group(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    group: crate::chrome::TabGroupId,
+) {
     let attached = model.muxes.iter().any(|mux| mux.group == group);
-    if !attached && !model.tabs.iter().any(|t| t.group == Some(group)) {
-        model.tab_groups.retain(|g| g.id != group);
+    if !attached
+        && !model
+            .window(window)
+            .is_some_and(|w| w.tabs.iter().any(|t| t.group == Some(group)))
+    {
+        model
+            .window_mut(window)
+            .expect("a window")
+            .tab_groups
+            .retain(|g| g.id != group);
     }
 }
 
@@ -286,22 +410,41 @@ pub(crate) fn landing(widths: &[f32], from: usize, dx: f32) -> usize {
 }
 
 /// Move block `from` to `to`. The selected tab stays selected.
-pub(crate) fn move_block(model: &mut Model, from: usize, to: usize) {
-    let mut blocks = blocks(&model.tabs);
+pub(crate) fn move_block(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    from: usize,
+    to: usize,
+) {
+    let Some(tabs) = model.window(window) else {
+        return;
+    };
+    let mut blocks = blocks(&tabs.tabs);
     if from >= blocks.len() || to >= blocks.len() {
         return;
     }
     let moved = blocks.remove(from);
     blocks.insert(to, moved);
-    reorder(model, blocks.into_iter().flatten().collect());
+    reorder(model, window, blocks.into_iter().flatten().collect());
 }
 
 /// Move the tab at `from` among `group`'s tabs to `to`.
-pub(crate) fn move_in_group(model: &mut Model, group: TabGroupId, from: usize, to: usize) {
-    let Some(range) = blocks(&model.tabs)
-        .into_iter()
-        .find(|range| model.tabs[range.start].group == Some(group))
-    else {
+pub(crate) fn move_in_group(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    group: TabGroupId,
+    from: usize,
+    to: usize,
+) {
+    let found = {
+        let Some(tabs) = model.window(window) else {
+            return;
+        };
+        blocks(&tabs.tabs)
+            .into_iter()
+            .find(|range| tabs.tabs[range.start].group == Some(group))
+    };
+    let Some(range) = found else {
         return;
     };
     let mut inside: Vec<usize> = range.clone().collect();
@@ -310,50 +453,52 @@ pub(crate) fn move_in_group(model: &mut Model, group: TabGroupId, from: usize, t
     }
     let moved = inside.remove(from);
     inside.insert(to, moved);
+    let count = model.window(window).map_or(0, |w| w.tabs.len());
     let order = (0..range.start)
         .chain(inside)
-        .chain(range.end..model.tabs.len())
+        .chain(range.end..count)
         .collect();
-    reorder(model, order);
+    reorder(model, window, order);
 }
 
 /// `order` lists the old index of each tab in its new place.
-fn reorder(model: &mut Model, order: Vec<usize>) {
-    let mut old: Vec<Option<Tab>> = std::mem::take(&mut model.tabs)
-        .into_iter()
-        .map(Some)
-        .collect();
-    model.tabs = order
+fn reorder(model: &mut Model, window: crate::model::WindowId, order: Vec<usize>) {
+    let Some(w) = model.window_mut(window) else {
+        return;
+    };
+    let mut old: Vec<Option<Tab>> = std::mem::take(&mut w.tabs).into_iter().map(Some).collect();
+    w.tabs = order
         .iter()
         .map(|index| old[*index].take().expect("each tab once"))
         .collect();
-    model.active = order
-        .iter()
-        .position(|index| *index == model.active)
-        .unwrap_or(0);
+    let active = model.active(window);
+    model.set_active(
+        window,
+        order.iter().position(|index| *index == active).unwrap_or(0),
+    );
 }
 
 /// Bring the selected tab back into the strip and focus its pane. Opening one
 /// past the window's edge would leave its box off to the side.
-pub fn reveal(model: &Model, tx: &mut Tx) {
-    if model.tabs.is_empty() {
+pub fn reveal(model: &Model, window: crate::model::WindowId, tx: &mut Tx) {
+    if model.window(window).is_none_or(|w| w.tabs.is_empty()) {
         return;
     }
-    tx.scroll_into_view_in("tabs", format!("tab-{}", model.active));
-    focus_active(model, tx);
+    tx.scroll_into_view_in("tabs", format!("tab-{}", model.active(window)));
+    focus_active(model, window, tx);
 }
 
 /// Point the pane at the selected tab. A shell exit calls this too.
-pub fn show_active(model: &mut Model) {
-    apply_active_profile(model);
-    let Some(id) = model.tabs.get(model.active).and_then(surface_of) else {
+pub fn show_active(model: &mut Model, window: crate::model::WindowId) {
+    apply_active_profile(model, window);
+    let Some(id) = model.active_tab(window).as_ref().and_then(surface_of) else {
         return;
     };
-    model.terminal.show(id);
+    model.terminal.show(window as u64, id);
 }
 
-pub(crate) fn apply_active_profile(model: &mut Model) {
-    let Some(profile) = model.tabs.get(model.active).map(|t| t.profile.clone()) else {
+pub(crate) fn apply_active_profile(model: &mut Model, window: crate::model::WindowId) {
+    let Some(profile) = model.active_tab(window).map(|t| t.profile.clone()) else {
         return;
     };
     let resolved = model.config.resolve_profile(&profile);
@@ -365,8 +510,8 @@ pub(crate) fn apply_active_profile(model: &mut Model) {
 }
 
 /// Focus the active tab's focused pane element, so keyboard input lands there.
-pub fn focus_active(model: &Model, tx: &mut Tx) {
-    let Some(tab) = model.tabs.get(model.active) else {
+pub fn focus_active(model: &Model, window: crate::model::WindowId, tx: &mut Tx) {
+    let Some(tab) = model.active_tab(window) else {
         return;
     };
     if let Node::Leaf(_) = tab.root {
@@ -390,23 +535,73 @@ pub(crate) fn cwd(model: &Model, tab: &Tab) -> Option<String> {
     let surface = surface_of(tab)
         .or(tab.mru)
         .or_else(|| surfaces_of(&tab.root).first().copied())?;
-    model
+    if let Some(cwd) = model
         .terminal
         .get(surface)
         .and_then(|host| host.surface.working_dir())
         .filter(|cwd| !cwd.trim().is_empty())
-        .or_else(|| {
-            model
-                .config
-                .profile(&tab.profile)
-                .and_then(|profile| profile.cwd.clone())
-                .filter(|cwd| !cwd.trim().is_empty())
-        })
+    {
+        return Some(cwd);
+    }
+    // A local pane's pty gives the foreground process's cwd directly, no
+    // OSC 7 needed. A mux pane has no local pty, so there only OSC 7 counts.
+    #[cfg(feature = "pty")]
+    if tab.group.is_none() {
+        if let Some(cwd) = model.shared.cwd_of(surface) {
+            return Some(cwd);
+        }
+    }
+    model
+        .config
+        .profile(&tab.profile)
+        .and_then(|profile| profile.cwd.clone())
+        .filter(|cwd| !cwd.trim().is_empty())
+}
+
+/// Flag a chrome redraw when any tab's caption cwd changed (a `cd` in a
+/// pane). The strip re-renders only when told, so without this the caption
+/// goes stale until something else touches the strip.
+pub fn sync_cwd_chrome(model: &mut Model) -> bool {
+    let mut changed = false;
+    let windows = model.window_ids();
+    let tabs: Vec<Tab> = windows
+        .iter()
+        .filter_map(|window| model.window(*window))
+        .flat_map(|window| window.tabs.clone())
+        .collect();
+    for tab in &tabs {
+        let Some(surface) = surface_of(tab).or(tab.mru) else {
+            continue;
+        };
+        let Some(cwd) = cwd(model, tab) else {
+            continue;
+        };
+        if model.cwd_seen.get(&surface).map(String::as_str) != Some(&cwd) {
+            model.cwd_seen.insert(surface, cwd);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Where a new local surface starts: the active tab's directory, when the
+/// setting says so. A tmux group's panes take their directory from tmux.
+pub(crate) fn inherited_cwd(model: &Model, window: crate::model::WindowId) -> Option<String> {
+    if !model.config.settings.inherit_cwd {
+        return None;
+    }
+    let tab = model.active_tab(window)?;
+    if tab.group.is_some() {
+        return None;
+    }
+    cwd(model, &tab)
 }
 
 /// The tab holding a surface, for events that name a shell rather than a tab.
 pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
+    let window = model.window_of_surface(surface)?;
     model
+        .window(window)?
         .tabs
         .iter()
         .position(|tab| contains(&tab.root, surface))
@@ -414,95 +609,142 @@ pub fn tab_of_surface(model: &Model, surface: SurfaceId) -> Option<usize> {
 
 /// Select the tab and pane that owns `surface`, for a notification click.
 pub fn focus_surface(model: &mut Model, surface: SurfaceId, tx: &mut rune::Tx) -> bool {
+    let Some(window) = model.window_of_surface(surface) else {
+        return false;
+    };
     let Some(index) = tab_of_surface(model, surface) else {
         return false;
     };
     let mut leaf = None;
-    walk(&model.tabs[index].root, &mut |one| {
-        if one.surface == surface {
-            leaf = Some(one.id);
-        }
-    });
+    if let Some(tab) = model.window(window).and_then(|w| w.tabs.get(index)) {
+        walk(&tab.root, &mut |one| {
+            if one.surface == surface {
+                leaf = Some(one.id);
+            }
+        });
+    }
     let Some(id) = leaf else {
         return false;
     };
-    if index != model.active {
-        select(model, index);
+    if index != model.active(window) {
+        select(model, window, index);
     }
-    model.tabs[model.active].focused = id;
-    show_active(model);
-    reveal(model, tx);
+    let active = model.active(window);
+    if let Some(tab) = model
+        .window_mut(window)
+        .and_then(|w| w.tabs.get_mut(active))
+    {
+        tab.focused = id;
+    }
+    show_active(model, window);
+    reveal(model, window, tx);
     true
 }
 
-/// Set or clear the status shown by the tab that owns `surface`.
-pub fn set_status(model: &mut Model, surface: SurfaceId, status: Option<TabStatus>) -> bool {
+/// The status a pane shows: its root record, or the latest nested one while
+/// no root exists.
+pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
+    model
+        .pane_status
+        .get(&surface)
+        .or_else(|| model.pane_nested.get(&surface).map(|(_, status)| status))
+        .cloned()
+}
+
+/// Recompute the status the tab that owns `surface` shows from all its panes,
+/// and return whether it changed.
+pub fn refresh_status(model: &mut Model, surface: SurfaceId) -> bool {
     let Some(index) = tab_of_surface(model, surface) else {
         return false;
     };
-    if model.tabs[index].status == status {
-        return false;
-    }
-    model.tabs[index].status = status;
-    true
+    refresh_tab_status(model, index)
 }
 
-/// Note that `surface` is the pane whose title and status the strip should show.
-pub fn note_mru(model: &mut Model, surface: SurfaceId) -> bool {
-    let Some(index) = tab_of_surface(model, surface) else {
+/// The most pressing status among a tab's panes, so a pane that clears its
+/// record does not hide what another pane is doing.
+fn refresh_tab_status(model: &mut Model, index: usize) -> bool {
+    let window = model
+        .window_ids()
+        .into_iter()
+        .find(|id| index < model.window(*id).map_or(0, |w| w.tabs.len()));
+    let Some(window) = window else {
         return false;
     };
-    if model.tabs[index].mru == Some(surface) {
+    let Some(tab) = model.window(window).map(|w| &w.tabs[index]) else {
+        return false;
+    };
+    let mru = tab.mru;
+    let status = surfaces_of(&tab.root)
+        .into_iter()
+        .filter_map(|surface| shown_status(model, surface).map(|status| (surface, status)))
+        .max_by_key(|(surface, status)| (status.rank(), mru == Some(*surface)))
+        .map(|(_, status)| status);
+    let Some(tab) = model.window_mut(window).map(|w| &mut w.tabs[index]) else {
+        return false;
+    };
+    if tab.status == status {
         return false;
     }
-    model.tabs[index].mru = Some(surface);
+    tab.status = status;
     true
 }
 
-/// Restore the strip text from the pane the tab now follows.
-pub fn restore_mru(model: &mut Model, index: usize) -> bool {
-    let mru = model.tabs[index].mru;
-    let Some(surface) = mru else {
+/// Show `surface` and make the tab's title and status those of that pane.
+/// Every pane switch goes through here: assigning them one at a time left the
+/// tab on the old pane's title whenever the new one had none.
+pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
+    let Some(window) = model.window_of_surface(surface) else {
+        return false;
+    };
+    let Some(index) = tab_of_surface(model, surface) else {
         return false;
     };
     let title = model
         .terminal
         .get(surface)
         .map(|host| host.title.clone())
-        .filter(|title| !title.is_empty());
-    let status = model.pane_status.get(&surface).cloned();
-    let mut changed = false;
-    if let Some(title) = title {
-        if model.tabs[index].title != title {
-            model.tabs[index].title = title;
-            changed = true;
-        }
-    }
-    if model.tabs[index].status != status {
-        model.tabs[index].status = status;
+        .filter(|title| !title.is_empty())
+        .unwrap_or_default();
+    let Some(tab) = model.window_mut(window).map(|w| &mut w.tabs[index]) else {
+        return false;
+    };
+    let mut changed = tab.mru != Some(surface);
+    tab.mru = Some(surface);
+    if tab.title != title {
+        tab.title = title;
         changed = true;
     }
     changed
 }
 
-/// OSC title lands on the tab that owns the shell.
-pub fn set_title(model: &mut Model, surface: SurfaceId, title: String) {
-    for tab in &mut model.tabs {
-        if contains(&tab.root, surface) {
-            tab.title = title;
-            return;
+/// Drop every 7501 record of `surface` and the OSC title its program set,
+/// then show what is left. A prompt, a RIS and a 7577 clear all land here:
+/// each means the program that reported is gone, so the root goes with its
+/// nested records and the title falls back to the shell's.
+pub fn reset_program_text(model: &mut Model, surface: SurfaceId) -> bool {
+    let records =
+        model.pane_status.remove(&surface).is_some() | model.pane_nested.remove(&surface).is_some();
+    let title = match model.terminal.get_mut(surface) {
+        Some(host) if !host.title.is_empty() => {
+            host.title.clear();
+            true
         }
-    }
+        _ => false,
+    };
+    let followed = follow_pane(model, surface);
+    records || title || followed
 }
 
 pub(crate) fn next_ids(model: &Model) -> (u32, u32) {
     let mut leaf = 0;
     let mut mark = 0;
-    for tab in &model.tabs {
-        walk(&tab.root, &mut |one| {
-            leaf = leaf.max(one.id.0);
-            mark = mark.max(one.mark);
-        });
+    for window in model.window_ids() {
+        for tab in model.window(window).into_iter().flat_map(|w| &w.tabs) {
+            walk(&tab.root, &mut |one| {
+                leaf = leaf.max(one.id.0);
+                mark = mark.max(one.mark);
+            });
+        }
     }
     (leaf.saturating_add(1), mark.saturating_add(1))
 }
@@ -591,11 +833,85 @@ mod tests {
     }
 
     fn shown(model: &Model) -> SurfaceId {
-        model.terminal.shown_id().expect("shown surface")
+        model.terminal.focus_shown_id().expect("shown surface")
+    }
+
+    /// A cd in a pane changes the caption cwd and flags a strip redraw;
+    /// without the flag the strip would show the stale path until something
+    /// else repaints it.
+    /// The bell dot is answered by looking at the tab: selecting it clears.
+    #[test]
+    fn selecting_a_tab_clears_its_bell_dot() {
+        let mut model = host();
+        open(&mut model, 0);
+        let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        model.terminal.get_mut(s0).unwrap().bell = true;
+        // open() left the new tab active; selecting tab 0 answers the bell.
+        assert!(select(&mut model, 0, 0));
+        assert!(!model.terminal.get(s0).unwrap().bell, "the dot stayed");
+    }
+
+    #[test]
+    fn a_cwd_change_flags_a_chrome_redraw() {
+        let mut model = host();
+        open(&mut model, 0);
+        let active = model.active(0);
+        let surface = surface_of(&model.window(0).unwrap().tabs[active]).unwrap();
+        assert!(sync_cwd_chrome(&mut model) == false || model.cwd_seen.is_empty());
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/usr\x07");
+        assert!(sync_cwd_chrome(&mut model), "first cwd flags a redraw");
+        assert!(!sync_cwd_chrome(&mut model), "unchanged cwd does not");
+        model
+            .terminal
+            .get(surface)
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file://localhost/var\x07");
+        assert!(sync_cwd_chrome(&mut model), "a cd flags a redraw");
+        assert_eq!(
+            model.cwd_seen.get(&surface).map(String::as_str),
+            Some("/var")
+        );
+    }
+
+    #[test]
+    fn a_profile_group_joins_its_tabs_and_only_theirs() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().group = Some("work".to_owned());
+        open(&mut model, 0);
+        open(&mut model, 0);
+        let (first, second) = {
+            let tabs = model.window(0).unwrap().tabs.clone();
+            (tabs[tabs.len() - 2].group, tabs[tabs.len() - 1].group)
+        };
+        assert_eq!(first, second, "both tabs join the group");
+        assert!(first.is_some());
+        let id = first.unwrap();
+        assert_eq!(
+            model
+                .window(0)
+                .unwrap()
+                .tab_groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.label.as_str()),
+            Some("work")
+        );
+        // A profile without a group stays ungrouped.
+        let mut model = host();
+        open(&mut model, 0);
+        assert_eq!(model.window(0).unwrap().tabs.last().unwrap().group, None);
     }
 
     fn active_surface(model: &Model) -> SurfaceId {
-        surface_of(&model.tabs[model.active]).expect("active tab surface")
+        let active = model.active(0);
+        surface_of(&model.window(0).unwrap().tabs[active]).expect("active tab surface")
     }
 
     #[test]
@@ -613,6 +929,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
             }),
+            window_name: None,
             focused: LeafId(1),
             group: None,
             window: None,
@@ -624,13 +941,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_shell_starts_where_the_active_shell_is() {
+        let mut model = host();
+        model
+            .terminal
+            .focus_primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b]7;file:///tmp/inherited\x07");
+        assert_eq!(inherited_cwd(&model, 0).as_deref(), Some("/tmp/inherited"));
+
+        model.config.settings.inherit_cwd = false;
+        assert_eq!(inherited_cwd(&model, 0), None, "the setting turns it off");
+        model.config.settings.inherit_cwd = true;
+
+        let active = model.active(0);
+        model.window_mut(0).unwrap().tabs[active].group = Some(TabGroupId(3));
+        assert_eq!(
+            inherited_cwd(&model, 0),
+            None,
+            "tmux owns its panes' directory"
+        );
+    }
+
+    #[test]
     fn open_adds_and_selects_a_new_tab_with_its_surface() {
         let mut model = host();
-        assert_eq!(model.tabs.len(), 1);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         let first = shown(&model);
-        assert!(open(&mut model));
-        assert_eq!(model.tabs.len(), 2);
-        assert_eq!(model.active, 1);
+        assert!(open(&mut model, 0));
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+        assert_eq!(model.active(0), 1);
         let second = shown(&model);
         assert_ne!(second, first);
         assert_eq!(active_surface(&model), second);
@@ -640,82 +981,87 @@ mod tests {
     #[test]
     fn select_switches_active_tab_and_shown_surface() {
         let mut model = host();
-        open(&mut model);
-        open(&mut model);
-        let s0 = surface_of(&model.tabs[0]).unwrap();
-        let s1 = surface_of(&model.tabs[1]).unwrap();
-        let s2 = surface_of(&model.tabs[2]).unwrap();
+        open(&mut model, 0);
+        open(&mut model, 0);
+        let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        let s1 = surface_of(&model.window(0).unwrap().tabs[1]).unwrap();
+        let s2 = surface_of(&model.window(0).unwrap().tabs[2]).unwrap();
         assert_eq!(shown(&model), s2);
-        assert!(!select(&mut model, 2));
-        assert!(select(&mut model, 0));
-        assert_eq!(model.active, 0);
+        assert!(!select(&mut model, 0, 2));
+        assert!(select(&mut model, 0, 0));
+        assert_eq!(model.active(0), 0);
         assert_eq!(shown(&model), s0);
-        assert!(select(&mut model, 1));
+        assert!(select(&mut model, 0, 1));
         assert_eq!(shown(&model), s1);
-        assert!(!select(&mut model, 99));
+        assert!(!select(&mut model, 0, 99));
     }
 
     #[test]
     fn select_digit_is_one_based_and_cycle_wraps() {
         let mut model = host();
-        open(&mut model);
-        open(&mut model);
-        assert!(!select_digit(&mut model, 0));
-        assert!(select_digit(&mut model, 1));
-        assert_eq!(model.active, 0);
-        assert!(select_digit(&mut model, 3));
-        assert_eq!(model.active, 2);
-        assert!(cycle(&mut model, 1));
-        assert_eq!(model.active, 0);
-        assert!(cycle(&mut model, -1));
-        assert_eq!(model.active, 2);
-        assert_eq!(shown(&model), surface_of(&model.tabs[2]).unwrap());
+        open(&mut model, 0);
+        open(&mut model, 0);
+        assert!(!select_digit(&mut model, 0, 0));
+        assert!(select_digit(&mut model, 0, 1));
+        assert_eq!(model.active(0), 0);
+        assert!(select_digit(&mut model, 0, 3));
+        assert_eq!(model.active(0), 2);
+        assert!(cycle(&mut model, 0, 1));
+        assert_eq!(model.active(0), 0);
+        assert!(cycle(&mut model, 0, -1));
+        assert_eq!(model.active(0), 2);
+        assert_eq!(
+            shown(&model),
+            surface_of(&model.window(0).unwrap().tabs[2]).unwrap()
+        );
     }
 
     #[test]
     fn closing_a_tab_before_active_keeps_selection_and_surface() {
         let mut model = host();
-        open(&mut model);
-        open(&mut model);
-        let s1 = surface_of(&model.tabs[1]).unwrap();
-        let s2 = surface_of(&model.tabs[2]).unwrap();
-        assert_eq!(model.active, 2);
-        close(&mut model, 0, &mut Tx::default());
-        assert_eq!(model.tabs.len(), 2);
-        assert_eq!(model.active, 1);
-        assert_eq!(surface_of(&model.tabs[0]).unwrap(), s1);
+        open(&mut model, 0);
+        open(&mut model, 0);
+        let s1 = surface_of(&model.window(0).unwrap().tabs[1]).unwrap();
+        let s2 = surface_of(&model.window(0).unwrap().tabs[2]).unwrap();
+        assert_eq!(model.active(0), 2);
+        close(&mut model, 0, 0, &mut Tx::default());
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+        assert_eq!(model.active(0), 1);
+        assert_eq!(surface_of(&model.window(0).unwrap().tabs[0]).unwrap(), s1);
         assert_eq!(shown(&model), s2);
     }
 
     #[test]
     fn closing_active_tab_selects_a_valid_tab_and_shows_it() {
         let mut model = host();
-        open(&mut model);
-        open(&mut model);
-        let s0 = surface_of(&model.tabs[0]).unwrap();
-        let s2 = surface_of(&model.tabs[2]).unwrap();
-        assert!(select(&mut model, 1));
-        close(&mut model, 1, &mut Tx::default());
-        assert_eq!(model.tabs.len(), 2);
-        assert!(model.active < model.tabs.len());
+        open(&mut model, 0);
+        open(&mut model, 0);
+        let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        let s2 = surface_of(&model.window(0).unwrap().tabs[2]).unwrap();
+        assert!(select(&mut model, 0, 1));
+        close(&mut model, 0, 1, &mut Tx::default());
+        assert_eq!(model.window(0).unwrap().tabs.len(), 2);
+        assert!(model.active(0) < model.window(0).unwrap().tabs.len());
         assert_eq!(shown(&model), active_surface(&model));
         assert!(shown(&model) == s0 || shown(&model) == s2);
-        let active = model.active;
-        close(&mut model, active, &mut Tx::default());
-        assert_eq!(model.tabs.len(), 1);
-        assert_eq!(model.active, 0);
+        let active = model.active(0);
+        close(&mut model, 0, active, &mut Tx::default());
+        assert_eq!(model.window(0).unwrap().tabs.len(), 1);
+        assert_eq!(model.active(0), 0);
     }
 
     #[test]
     fn open_with_profile_records_profile_and_falls_back_for_unknown() {
         let mut model = host();
         model.config.ensure_profile("Work").font_size = Some(16.0);
-        assert!(open_with_profile(&mut model, "Work"));
-        assert_eq!(model.tabs[model.active].profile, "Work");
+        assert!(open_with_profile(&mut model, 0, "Work"));
+        let active = model.active(0);
+        assert_eq!(model.window(0).unwrap().tabs[active].profile, "Work");
 
-        assert!(open_with_profile(&mut model, "Missing"));
+        assert!(open_with_profile(&mut model, 0, "Missing"));
+        let active = model.active(0);
         assert_eq!(
-            model.tabs[model.active].profile,
+            model.window(0).unwrap().tabs[active].profile,
             model.config.default_profile_name()
         );
     }
@@ -731,7 +1077,7 @@ mod tests {
             model.cell_points,
             model.palette.name.clone(),
         );
-        assert!(open_with_profile(&mut model, "Work"));
+        assert!(open_with_profile(&mut model, 0, "Work"));
         let second = (
             model.font_size,
             model.cell_points,
@@ -739,7 +1085,7 @@ mod tests {
         );
         assert_eq!(second.0, 20.0);
         assert_eq!(second.2, "Dracula");
-        assert!(select(&mut model, 0));
+        assert!(select(&mut model, 0, 0));
         assert_eq!(
             (
                 model.font_size,
@@ -748,7 +1094,7 @@ mod tests {
             ),
             first
         );
-        assert!(select(&mut model, 1));
+        assert!(select(&mut model, 0, 1));
         assert_eq!(
             (
                 model.font_size,
@@ -763,9 +1109,10 @@ mod tests {
     fn open_with_unavailable_backend_falls_back_to_default() {
         let mut model = host();
         model.config.ensure_profile("Remote").backend = "ssh".to_owned();
-        assert!(open_with_profile(&mut model, "Remote"));
+        assert!(open_with_profile(&mut model, 0, "Remote"));
+        let active = model.active(0);
         assert_eq!(
-            model.tabs[model.active].profile,
+            model.window(0).unwrap().tabs[active].profile,
             model.config.default_profile_name()
         );
     }
@@ -773,28 +1120,45 @@ mod tests {
     #[test]
     fn show_active_resyncs_shown_surface_to_focused_tab() {
         let mut model = host();
-        open(&mut model);
-        let s0 = surface_of(&model.tabs[0]).unwrap();
-        model.active = 0;
-        model.terminal.show(surface_of(&model.tabs[1]).unwrap());
+        open(&mut model, 0);
+        let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        model.set_active(0, 0);
+        let s1 = surface_of(&model.window(0).unwrap().tabs[1]).unwrap();
+        model.terminal.show_focus(s1);
         assert_ne!(shown(&model), s0);
-        show_active(&mut model);
+        show_active(&mut model, 0);
         assert_eq!(shown(&model), s0);
     }
 
     #[test]
     fn a_tab_starts_without_a_status() {
         let model = model::init();
-        assert_eq!(model.tabs[0].status, None);
+        assert_eq!(model.window(0).unwrap().tabs[0].status, None);
     }
 
+    /// The followed pane owns the tab's title, with no title when it has
+    /// none: the old pane's name must not linger on the tab.
     #[test]
-    fn set_title_updates_the_owning_tab() {
+    fn following_a_pane_takes_its_title_or_drops_the_old_one() {
         let mut model = host();
-        open(&mut model);
-        let s1 = surface_of(&model.tabs[1]).unwrap();
-        set_title(&mut model, s1, "other".to_string());
-        assert_eq!(model.tabs[0].title, "rune-term");
-        assert_eq!(model.tabs[1].title, "other");
+        open(&mut model, 0);
+        let s0 = surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        let s1 = surface_of(&model.window(0).unwrap().tabs[1]).unwrap();
+        model.terminal.get_mut(s1).unwrap().title = "other".to_owned();
+        assert!(follow_pane(&mut model, s1));
+        assert_eq!(model.window(0).unwrap().tabs[1].title, "other");
+        model.terminal.get_mut(s1).unwrap().title.clear();
+        assert!(follow_pane(&mut model, s1));
+        assert_eq!(
+            model.window(0).unwrap().tabs[1].title,
+            "",
+            "a pane without a title clears the old one"
+        );
+        assert_eq!(
+            model.window(0).unwrap().tabs[0].title,
+            "rune-term",
+            "the other tab is untouched"
+        );
+        let _ = s0;
     }
 }

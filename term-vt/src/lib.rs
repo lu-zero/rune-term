@@ -23,7 +23,9 @@ pub use rio_vt::crosswords::grid::row::Row;
 pub use rio_vt::crosswords::pos::Column;
 pub use rio_vt::crosswords::square::{Extras, Square};
 pub use rio_vt::crosswords::style::{Style, StyleFlags};
-pub use rio_vt::event::{BlockedKind, ProgramState, ProgramStatus, ProgramStatusEvent};
+pub use rio_vt::event::{
+    BlockedKind, ProgramResume, ProgramState, ProgramStatus, ProgramStatusEvent,
+};
 pub use rio_vt::grapheme_lut::cluster_width;
 pub use rio_vt::selection::SelectionRange;
 pub use term_input::{
@@ -165,6 +167,9 @@ pub enum Action {
     /// (new prompt, full reset) after which the embedder must drop
     /// records. Records themselves live in the embedder.
     ProgramStatus(ProgramStatusEvent),
+    /// OSC 7577 program resume: the command to reopen this program's
+    /// session in a fresh pane, or `clear` to drop the embedder's record.
+    ProgramResume(ProgramResume),
     /// A shell command finished (OSC 133 `D` after a `C`). `exit_status`
     /// is `None` when the shell sent none; `duration` runs from the
     /// start of the command's output.
@@ -313,6 +318,9 @@ pub(crate) struct Listener {
     held: HeldReplies,
     #[cfg(feature = "pty")]
     pty_writer: Arc<Mutex<Option<corcovado::channel::Sender<Msg>>>>,
+    /// The surface's, shared with its reply sink: a mux pane's answers stay
+    /// with the multiplexer.
+    answers_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Listener {
@@ -405,6 +413,10 @@ impl Listener {
                 self.delegate
                     .action(self.surface_id, Action::ProgramStatus(event));
             }
+            RioEvent::ProgramResume(record) => {
+                self.delegate
+                    .action(self.surface_id, Action::ProgramResume(record));
+            }
             RioEvent::UpdateGraphics { queues, .. } => {
                 render_state::apply_graphics_updates(&self.inline_images, queues);
                 self.delegate.wakeup(self.surface_id);
@@ -460,6 +472,10 @@ impl Listener {
     /// Hand one answer or reply to the terminal, now. Callers hold
     /// `held`, so a reply can't overtake one held behind a query.
     fn deliver(&self, bytes: Cow<'static, [u8]>) {
+        // The multiplexer answered already, on either build.
+        if self.answers_off.load(Ordering::Relaxed) {
+            return;
+        }
         #[cfg(feature = "pty")]
         if let Some(channel) = self.pty_writer.lock().unwrap().as_ref() {
             let _ = channel.send(Msg::Reply(bytes));
@@ -482,6 +498,17 @@ impl EventListener for Listener {
 }
 
 /// How to create a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One row's fragment of a plain-text URL match, viewport coordinates.
+pub struct UrlSpan {
+    /// Viewport row.
+    pub line: u16,
+    /// First column of the fragment.
+    pub start: u16,
+    /// Last column of the fragment, inclusive.
+    pub end: u16,
+}
+
 #[derive(Debug, Clone)]
 pub struct SurfaceDesc {
     /// Shell program, or the platform default.
@@ -632,6 +659,10 @@ pub struct Surface {
     #[cfg(feature = "graphics")]
     replies: Listener,
     alt_is_meta: std::sync::atomic::AtomicBool,
+    legacy_ctrl: std::sync::atomic::AtomicBool,
+    /// The terminal's own answers stay here: a multiplexer owns this pane's
+    /// terminal and has already answered the program.
+    answers_off: std::sync::Arc<std::sync::atomic::AtomicBool>,
     terminal: Arc<TerminalLock<Crosswords<Listener>>>,
     /// Compiled URL detector, built on first hover. Hit-testing runs per
     /// pointer event, so the four lazy DFAs must not be rebuilt each time.
@@ -757,6 +788,7 @@ impl Surface {
         let id = engine.next_surface_id.fetch_add(1, Ordering::SeqCst);
         #[cfg(feature = "pty")]
         let pty_writer = Arc::new(Mutex::new(None));
+        let answers_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let inline_images = InlineImages::default();
         // Without `graphics` nothing stores a registration to draw.
         let glyph_formats = if cfg!(feature = "graphics") {
@@ -774,6 +806,7 @@ impl Surface {
             held: HeldReplies::default(),
             #[cfg(feature = "pty")]
             pty_writer: pty_writer.clone(),
+            answers_off: answers_off.clone(),
         };
         #[cfg(feature = "graphics")]
         let replies = listener.clone();
@@ -818,6 +851,8 @@ impl Surface {
                 replies,
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
+                legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
+                answers_off: answers_off.clone(),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -848,6 +883,19 @@ impl Surface {
             .map_err(|err| std::io::Error::other(err.to_string()))?;
             let channel = machine.channel();
             *pty_writer.lock().unwrap() = Some(channel.clone());
+            // Answer queries the parser can answer itself straight onto
+            // the PTY's channel, from the parse thread: a program that
+            // queries DA and exits before reading must not leave the
+            // reply in the queue for the shell to echo.
+            let sink_answers_off = answers_off.clone();
+            terminal.set_reply_sink(Some(rio_vt::crosswords::ReplySink(Box::new(
+                move |text| {
+                    if sink_answers_off.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let _ = channel.send(Msg::Reply(text.into_bytes().into()));
+                },
+            ))));
             let io_thread = machine.spawn();
 
             Ok(Surface {
@@ -858,6 +906,8 @@ impl Surface {
                 replies,
                 // Terminals default alt to meta; the host may override it.
                 alt_is_meta: std::sync::atomic::AtomicBool::new(true),
+                legacy_ctrl: std::sync::atomic::AtomicBool::new(false),
+                answers_off: answers_off.clone(),
                 terminal,
                 url_regex: std::sync::Mutex::new(None),
                 processor: std::sync::Mutex::new(None),
@@ -881,20 +931,23 @@ impl Surface {
 
     /// Send bytes to the child as terminal input.
     pub fn write<B: Into<Cow<'static, [u8]>>>(&self, bytes: B) {
-        // Input snaps the view back to the live screen and drops any
-        // selection, the scroll-to-bottom / clear-on-typing convention
-        // (only reached when a key actually produced PTY bytes).
-        {
-            use rio_vt::crosswords::grid::Scroll;
-            let mut term = self.terminal.lock();
-            if term.display_offset() != 0 {
-                term.scroll_display(Scroll::Bottom);
-            }
-            if term.selection.is_some() {
-                term.selection = None;
-            }
-        }
+        self.fix_scroll();
         self.send(bytes);
+    }
+
+    /// Input snaps the view back to the live screen and drops any selection,
+    /// the scroll-to-bottom / clear-on-typing convention. Answers get it too,
+    /// so a reply never misses on a scrolled view, but the bytes it is called
+    /// for are the caller's to send.
+    fn fix_scroll(&self) {
+        use rio_vt::crosswords::grid::Scroll;
+        let mut term = self.terminal.lock();
+        if term.display_offset() != 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+        if term.selection.is_some() {
+            term.selection = None;
+        }
     }
 
     /// The Glyph Protocol registration a cell was printed with, by the
@@ -1027,6 +1080,13 @@ impl Surface {
         }
     }
 
+    /// Whether the cursor blinks now (DECSCUSR or `?12`), as the last
+    /// [`Action::CursorBlinkingChange`] saw it. The host reads it on that
+    /// event rather than toggling its own copy.
+    pub fn cursor_blinks(&self) -> bool {
+        self.terminal.lock().blinking_cursor
+    }
+
     /// A stable, C-friendly view of the terminal modes an embedder needs
     /// for input decisions it makes on its own (touch scrolling, key bars).
     /// Bit 0 mouse reporting, bit 1 application cursor keys, bit 2
@@ -1053,6 +1113,41 @@ impl Surface {
     /// platform's text through. See [`EncodeContext::alt_is_meta`].
     pub fn set_alt_is_meta(&self, enabled: bool) {
         self.alt_is_meta.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Send ctrl chords in their legacy C0 form even when the pane turned
+    /// kitty mode on, for a pane a multiplexer relays to: tmux without
+    /// extended-keys does not pass `CSI u` through. See
+    /// [`EncodeContext::legacy_ctrl`].
+    pub fn set_legacy_ctrl(&self, enabled: bool) {
+        self.legacy_ctrl.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Drop the terminal's answers to the program, for a pane a multiplexer
+    /// relays to: the multiplexer owns the pane's terminal and answers DA,
+    /// color and the other queries itself, so a second answer here reaches
+    /// the program as extra input. Typed input still goes through.
+    pub fn set_answers_off(&self, off: bool) {
+        self.answers_off.store(off, Ordering::Relaxed);
+    }
+
+    /// The colors the parser reports for `OSC 10`/`11` queries, so a
+    /// program's query burst is answered on the parse thread, in order,
+    /// without the UI round trip. Colors are `0xRRGGBB`.
+    pub fn set_query_palette(&self, foreground: u32, background: u32) {
+        use rio_vt::config::colors::{ColorRgb, NamedColor};
+        let to_arr = |c: u32| {
+            ColorRgb {
+                r: ((c >> 16) & 0xff) as u8,
+                g: ((c >> 8) & 0xff) as u8,
+                b: (c & 0xff) as u8,
+            }
+            .to_arr()
+        };
+        let mut list = rio_vt::config::colors::term::List::default();
+        list[NamedColor::Foreground] = to_arr(foreground);
+        list[NamedColor::Background] = to_arr(background);
+        self.terminal().lock().set_default_colors(list);
     }
 
     /// Whether alt prefixes with ESC instead of sending platform text.
@@ -1111,6 +1206,7 @@ impl Surface {
                 kitty: kitty_flags(terminal.keyboard_mode()),
                 modify_other_keys: terminal.modify_other_keys(),
                 alt_is_meta: self.alt_is_meta.load(Ordering::Relaxed),
+                legacy_ctrl: self.legacy_ctrl.load(Ordering::Relaxed),
             }
         };
         match term_input::key::encode(event, &ctx) {
@@ -1348,10 +1444,9 @@ impl Surface {
         self.terminal.lock().selection_to_string()
     }
 
-    /// The shell's current working directory: OSC 7 when the shell reports
-    /// it, otherwise the OS's view of the foreground process's cwd (so it
-    /// works without any shell integration). Used by session persistence to
-    /// restore each surface in the directory it was left in.
+    /// The shell's current working directory, from OSC 7 when the shell
+    /// integration reports it. Used by session persistence to restore each
+    /// surface in the directory it was left in.
     pub fn working_dir(&self) -> Option<String> {
         let reported = self
             .terminal
@@ -1576,12 +1671,12 @@ impl Surface {
         }
     }
 
-    /// Plain-text URL under a viewport cell, with the run to underline on
-    /// the hovered row: `(uri, start_col, end_col)`. Detection is regex
-    /// over the logical (unwrapped) line containing the cell, so wrapped
-    /// URLs resolve whole. Hit-test shaped: call it from pointer events;
-    /// OSC 8 links should be checked first, they are explicit.
-    pub fn url_at(&self, viewport_line: u16, col: u16) -> Option<(String, u16, u16)> {
+    /// Plain-text URL under a viewport cell, with the runs to underline,
+    /// hovered row first. Detection is regex over the logical (unwrapped)
+    /// line containing the cell, so wrapped URLs resolve whole. Hit-test
+    /// shaped: call it from pointer events; OSC 8 links should be checked
+    /// first, they are explicit.
+    pub fn url_spans_at(&self, viewport_line: u16, col: u16) -> Option<(String, Vec<UrlSpan>)> {
         use rio_vt::crosswords::pos::Direction;
         use rio_vt::crosswords::search::{RegexIter, RegexSearch};
         use rio_vt::crosswords::square::CellFlags;
@@ -1651,17 +1746,19 @@ impl Surface {
                 let chars = text.chars().count() - trim;
                 text.chars().take(chars).collect()
             };
-            let start_col = if s.row.0 < grid_line {
-                0
-            } else {
-                s.col.0 as u16
-            };
-            let end_col = if e.row.0 > grid_line {
-                (cols - 1) as u16
-            } else {
-                e.col.0 as u16
-            };
-            return Some((uri, start_col, end_col));
+            let mut spans = Vec::with_capacity((e.row.0 - s.row.0 + 1) as usize);
+            for row in s.row.0..=e.row.0 {
+                spans.push(UrlSpan {
+                    line: (row + display_offset) as u16,
+                    start: if row == s.row.0 { s.col.0 as u16 } else { 0 },
+                    end: if row == e.row.0 {
+                        e.col.0 as u16
+                    } else {
+                        (cols - 1) as u16
+                    },
+                });
+            }
+            return Some((uri, spans));
         }
         None
     }

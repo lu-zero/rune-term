@@ -17,6 +17,15 @@ linked. Nothing here is committed to Rune from this tree.
   sessions. Closed on 2026-11-24 by
   [#1944](https://github.com/anomalyco/rune/pull/1944) (`acd383bda`):
   `MenuItem::submenu` and `MenuItem::with_action` are on dev; no patch needed.
+- [#4903](https://github.com/anomalyco/rune/issues/4903): a compositor for
+  shared windows. At the pin, `App::compositor` is taken by the primary
+  window's host only; `Tx::open_shared_window` / `App::shared_window` run
+  with `comp: None`, so their `El::effect` slots are never painted and a
+  second terminal window would show a blank pane. Asked for a
+  `SharedWindowSpec::compositor` (or an effect relay to the primary's
+  compositor) plus the frame's window key on `compose::Frame`. Until it
+  lands, rune-term keeps one OS window; the model side (per-window shown
+  surface, view state, event routing) is already in place.
 - [#393](https://github.com/anomalyco/rune/issues/393): modifier changes while
   the pointer is still. Closed as completed on 2026-11-24: `App::on_modifiers`
   and `WindowSpec::on_modifiers`

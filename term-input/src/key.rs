@@ -336,6 +336,10 @@ pub struct EncodeContext {
     /// the platform's text through. Terminals default this on; on macOS it is
     /// the difference between `alt+d` deleting a word and inserting `∂`.
     pub alt_is_meta: bool,
+    /// Send ctrl chords in their legacy C0 form even under kitty mode: a
+    /// multiplexer in the middle (tmux without extended-keys) does not pass
+    /// `CSI u` through to the pane.
+    pub legacy_ctrl: bool,
 }
 
 impl Modifiers {
@@ -891,7 +895,10 @@ pub fn encode(event: &KeyEvent, ctx: &EncodeContext) -> Option<Vec<u8>> {
         event.mods
     };
 
-    let kitty_active = !ctx.kitty.is_empty();
+    // A mux in the middle does not pass kitty `CSI u` through, so with
+    // legacy_ctrl a ctrl chord keeps its legacy C0 byte even here.
+    let ctrl_legacy = ctx.legacy_ctrl && mods.contains(Modifiers::CTRL);
+    let kitty_active = !ctx.kitty.is_empty() && !ctrl_legacy;
     if kitty_active {
         let all = ctx.kitty.contains(KittyFlags::REPORT_ALL_AS_ESC);
         let disambiguate =
@@ -948,7 +955,7 @@ pub fn encode(event: &KeyEvent, ctx: &EncodeContext) -> Option<Vec<u8>> {
 
     // Text keys with a modifier the legacy form mangles, when the program has
     // asked for the unambiguous form.
-    if let Some(level) = ctx.modify_other_keys.filter(|level| *level >= 1) {
+    if let Some(level) = ctx.modify_other_keys.filter(|level| *level >= 1 && !ctrl_legacy) {
         if let Key::Char(c) = key {
             let codepoint = modify_other_keys_codepoint(c, text);
             // Alt that isn't meta is the Mac's Option typing a character,
@@ -1057,6 +1064,30 @@ mod tests {
                 &with_mods(Key::Enter, Modifiers::SHIFT),
                 &kitty(KittyFlags::DISAMBIGUATE)
             ),
+            Some(b"\x1b[13;2u".to_vec())
+        );
+    }
+
+    #[test]
+    fn legacy_ctrl_keeps_ctrl_chords_off_kitty() {
+        let ctx = EncodeContext {
+            legacy_ctrl: true,
+            ..kitty(KittyFlags::DISAMBIGUATE)
+        };
+        assert_eq!(
+            encode(&with_mods(Key::Char('c'), Modifiers::CTRL), &ctx),
+            Some(vec![0x03])
+        );
+        assert_eq!(
+            encode(
+                &with_mods(Key::Enter, Modifiers::CTRL | Modifiers::SHIFT),
+                &ctx
+            ),
+            Some(b"\n".to_vec())
+        );
+        // Keys without ctrl still use kitty.
+        assert_eq!(
+            encode(&with_mods(Key::Enter, Modifiers::SHIFT), &ctx),
             Some(b"\x1b[13;2u".to_vec())
         );
     }

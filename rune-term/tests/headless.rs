@@ -110,8 +110,7 @@ fn an_unsized_shell_leaves_the_pane_empty() {
         rows: 24,
         cell_px: (10, 20),
         wheel_remainder: 0.0,
-        pointer_button: None,
-        selecting: false,
+        pointer: rune_term_core::surfaces::Pointer::Idle,
         scrollbar: rune_term_core::scrollback::ScrollbarState::default(),
         hover_link: None,
         hover_probe: None,
@@ -181,14 +180,13 @@ fn every_pane_on_screen_fills_its_own_grid() {
             rows: 24,
             cell_px: (10, 20),
             wheel_remainder: 0.0,
-            pointer_button: None,
-            selecting: false,
+            pointer: rune_term_core::surfaces::Pointer::Idle,
             scrollbar: rune_term_core::scrollback::ScrollbarState::default(),
             hover_link: None,
             hover_probe: None,
         });
     }
-    terminal.show(ids[0]);
+    terminal.show(0, ids[0]);
     let mut shown = term_grid::GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut beside = term_grid::GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut panes = [
@@ -204,6 +202,7 @@ fn every_pane_on_screen_fills_its_own_grid() {
         },
     ];
     terminal.sync_render(
+        0,
         &mut panes,
         &mut images,
         &gpu.device,

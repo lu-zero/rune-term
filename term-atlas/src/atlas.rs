@@ -20,10 +20,6 @@ pub const ATLAS_SIZE: u32 = 2048;
 /// Colour glyphs are sparse, so their atlas is a quarter of the gray one.
 pub const COLOR_ATLAS_SIZE: u32 = 1024;
 
-/// Cap on cached misses, so a stream of novel codepoints cannot grow the
-/// lookup tables without bound.
-const MAX_MISSES: usize = 4096;
-
 /// Rio's default font size, in points.
 const DEFAULT_FACE_PX: f32 = 14.0;
 
@@ -136,8 +132,6 @@ pub struct Atlas {
     cluster_coords: Vec<NormalizedCoord>,
     /// Whether fallback outlines are autohinted; the profile face always is.
     hint_fallback: bool,
-    /// Cached misses in `extra` and `clusters`.
-    misses: usize,
     /// The next free slot in each atlas, and where a reset starts again.
     color_cursor: u32,
     color_cols: u32,
@@ -283,7 +277,6 @@ impl Atlas {
             cluster_color: Vec::new(),
             cluster_gray: Vec::new(),
             cluster_coords: Vec::new(),
-            misses: 0,
             hint_fallback: true,
             color_cursor: 0,
             color_cols: (COLOR_ATLAS_SIZE / cell_w).max(1),
@@ -329,7 +322,6 @@ impl Atlas {
             cluster_color: Vec::new(),
             cluster_gray: Vec::new(),
             cluster_coords: Vec::new(),
-            misses: 0,
             hint_fallback: true,
             color_cursor: 0,
             color_cols: (COLOR_ATLAS_SIZE / cell.0).max(1),
@@ -510,9 +502,6 @@ impl Atlas {
                     self.dirty = true;
                 }
                 self.extra.insert(key, Some(rect));
-            } else if self.misses < MAX_MISSES {
-                self.misses += 1;
-                self.extra.insert(key, None);
             }
         }
     }
@@ -538,11 +527,11 @@ impl Atlas {
         if rect.is_some_and(|rect| rect.atlas == 0) {
             self.dirty = true;
         }
-        if rect.is_some() || self.misses < MAX_MISSES {
-            if rect.is_none() {
-                self.misses += 1;
-            }
-            self.extra.insert(key, rect);
+        // A miss is not cached: a glyph that fails while the system font
+        // collection is still scanning would stay blank forever. Retrying
+        // costs one lookup plus a cached discovery answer.
+        if let Some(rect) = rect {
+            self.extra.insert(key, Some(rect));
         }
         rect
     }
@@ -568,11 +557,8 @@ impl Atlas {
             }
         }
         let rect = self.rasterize_cluster(text, cells);
-        if rect.is_some() || self.misses < MAX_MISSES {
-            if rect.is_none() {
-                self.misses += 1;
-            }
-            self.clusters.insert(key, (text.into(), rect));
+        if let Some(rect) = rect {
+            self.clusters.insert(key, (text.into(), Some(rect)));
         }
         rect
     }
@@ -1267,7 +1253,6 @@ impl Atlas {
     pub fn reclaim(&mut self) {
         self.extra.clear();
         self.clusters.clear();
-        self.misses = 0;
         self.cursor = self.reset_cursor;
         self.color_cursor = self.reset_color_cursor;
         self.needs_reset = false;

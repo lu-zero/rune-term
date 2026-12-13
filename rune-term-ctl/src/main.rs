@@ -37,7 +37,7 @@ enum Command {
     /// to keepers.
     Handover,
     /// Ask the running instance to quit, running its exit hooks.
-    Quit,
+    Quit(QuitArgs),
 }
 
 #[derive(Args, Debug)]
@@ -60,8 +60,18 @@ enum ProfilesCommand {
 
 #[derive(Args, Debug)]
 struct TabsArgs {
+    /// Only this window, by id.
+    #[arg(long, value_name = "ID")]
+    window: Option<usize>,
     #[arg(subcommand)]
     command: TabsCommand,
+}
+
+#[derive(Args, Debug)]
+struct QuitArgs {
+    /// Close only this window, by id; the rest of the instance keeps running.
+    #[arg(long, value_name = "ID")]
+    window: Option<usize>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -94,12 +104,12 @@ fn run(cli: Cli) -> Result<(), String> {
             ProfilesCommand::Show { name } => cmd_profiles_show(cli.json, &name),
         },
         Command::Tabs(args) => match args.command {
-            TabsCommand::List => cmd_tabs_list(cli.json, socket.as_deref()),
+            TabsCommand::List => cmd_tabs_list(cli.json, args.window, socket.as_deref()),
         },
         Command::Ping => cmd_ping(socket.as_deref()),
         Command::Instances => cmd_instances(cli.json),
         Command::Handover => cmd_handover(socket.as_deref()),
-        Command::Quit => cmd_quit(socket.as_deref()),
+        Command::Quit(args) => cmd_quit(args.window, socket.as_deref()),
     }
 }
 
@@ -230,12 +240,17 @@ fn cmd_profiles_show(json: bool, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_tabs_list(json: bool, socket: Option<&std::path::Path>) -> Result<(), String> {
+fn cmd_tabs_list(
+    json: bool,
+    window: Option<usize>,
+    socket: Option<&std::path::Path>,
+) -> Result<(), String> {
     let socket = socket
         .map(|p| p.to_path_buf())
         .or_else(term_control::default_socket_path);
     if let Some(path) = &socket {
-        match term_control::transport::round_trip(path, &term_control::Request::ListTabs) {
+        match term_control::transport::round_trip(path, &term_control::Request::ListTabs { window })
+        {
             Ok(resp) => {
                 if json {
                     println!(
@@ -299,17 +314,19 @@ fn cmd_tabs_list(json: bool, socket: Option<&std::path::Path>) -> Result<(), Str
     Err("no control socket path available".to_owned())
 }
 
-fn cmd_quit(socket: Option<&std::path::Path>) -> Result<(), String> {
+fn cmd_quit(window: Option<usize>, socket: Option<&std::path::Path>) -> Result<(), String> {
     let socket = socket
         .map(|p| p.to_path_buf())
         .or_else(term_control::default_socket_path)
         .ok_or("no control socket path available")?;
-    let failed = match term_control::transport::round_trip(&socket, &term_control::Request::Quit) {
-        Ok(term_control::Response::Quit) => return Ok(()),
-        Ok(term_control::Response::Error { message, .. }) => message,
-        Ok(response) => format!("unexpected response: {response:?}"),
-        Err(err) => err.to_string(),
-    };
+    let failed =
+        match term_control::transport::round_trip(&socket, &term_control::Request::Quit { window })
+        {
+            Ok(term_control::Response::Quit) => return Ok(()),
+            Ok(term_control::Response::Error { message, .. }) => message,
+            Ok(response) => format!("unexpected response: {response:?}"),
+            Err(err) => err.to_string(),
+        };
     term_control::write_quit_request(Some(&socket))
         .map_err(|write| format!("cannot quit: {failed}; marker: {write}"))
 }

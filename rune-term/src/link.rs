@@ -148,7 +148,11 @@ impl PtyLink {
                 // wider size before it goes back.
                 thread::sleep(Duration::from_millis(500));
                 let file = unsafe { File::from_raw_fd(copy) };
-                set_winsize(&file, size);
+                // A real resize landed meanwhile and already told the
+                // program; only the wider nudge is ours to undo.
+                if winsize_of(file.as_raw_fd()) == (cols + 1, rows, width, height) {
+                    set_winsize(&file, size);
+                }
             });
         }
     }
@@ -179,6 +183,23 @@ impl PtyLink {
     }
 
     /// The program in the foreground, unless it is the shell itself.
+    /// The foreground process's cwd on this pty: the local shell's
+    /// working directory without needing OSC 7 from it.
+    #[cfg(all(unix, not(target_os = "windows")))]
+    pub fn cwd(&self) -> Option<String> {
+        let (fd, pid) = match &self.core {
+            Core::Spawned(Some(pty)) => (*pty.child.id, *pty.child.pid.clone() as u32),
+            Core::Adopted {
+                fd: Some(fd),
+                shell,
+            } => (fd.as_raw_fd(), *shell),
+            _ => return None,
+        };
+        teletypewriter::foreground_process_path(fd, pid)
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
     pub fn running(&self) -> Option<String> {
         let (fd, shell) = match &self.core {
             Core::Spawned(Some(pty)) => (*pty.child.id, *pty.child.pid),
@@ -333,18 +354,10 @@ fn dup(fd: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(copy) })
 }
 
-/// A GUI host inherits no TERM, or a stale one. Prefer Rio's terminfo when it
-/// is installed, as a terminal's own PTY would.
+/// A GUI host inherits no TERM, or a stale one.
 fn env() -> Vec<(String, String)> {
-    let term = if teletypewriter::terminfo_exists("xterm-rio") {
-        "xterm-rio"
-    } else if teletypewriter::terminfo_exists("rio") {
-        "rio"
-    } else {
-        "xterm-256color"
-    };
     vec![
-        ("TERM".to_owned(), term.to_owned()),
+        ("TERM".to_owned(), crate::term_name().to_owned()),
         ("COLORTERM".to_owned(), "truecolor".to_owned()),
     ]
 }

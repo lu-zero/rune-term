@@ -6,6 +6,8 @@
 # putting `A` back on each prompt makes the order of the two irrelevant.
 __rune_term_precmd() {
     [[ $PROMPT == *$'\e]133;A\a'* ]] || PROMPT=$'%{\e]133;A\a%}'$PROMPT
+    # Tell the terminal where the shell is: OSC 7 at every prompt.
+    print -n "\e]7;file://${HOSTNAME}${PWD}\a"
 }
 
 __rune_term_preexec() {
