@@ -363,7 +363,7 @@ fn leaf_el(
         .on_layout_tx(move |model: &mut Model, rect, tx: &mut Tx| {
             layout_leaf(model, surface, (rect[2], rect[3]), scale, tx);
         })
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             if !focus_leaf(model, window, id, tx) {
                 tx.live_only();
             }

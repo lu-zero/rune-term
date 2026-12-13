@@ -32,12 +32,10 @@ pub fn open_with_profile(model: &mut Model, window: crate::model::WindowId, prof
     }
     apply_profile_for_new_tab(model, window, &profile);
     if crate::mux::open_profile(model, &profile) {
-        model.shared.mark_handover_dirty();
-        return true;
+            return true;
     }
     let inherited = inherited_cwd(model, window);
     open_local(model, window, &profile, None, &[], inherited.as_deref());
-    model.shared.mark_handover_dirty();
     true
 }
 
@@ -232,7 +230,6 @@ pub fn select(model: &mut Model, window: crate::model::WindowId, index: usize) -
     apply_active_profile(model, window);
     show_active(model, window);
     clear_bell(model, window, index);
-    model.shared.mark_handover_dirty();
     true
 }
 
@@ -279,8 +276,7 @@ pub fn split(
     if crate::chrome_view::split_focused(model, window, axis) {
         show_active(model, window);
         focus_active(model, window, tx);
-        model.shared.mark_handover_dirty();
-    }
+        }
 }
 
 /// Whether the selected tab holds more than one pane of its own; a session's
@@ -341,7 +337,6 @@ pub fn close(model: &mut Model, window: crate::model::WindowId, index: usize, tx
         .expect("a window")
         .tabs
         .remove(index);
-    model.shared.mark_handover_dirty();
     if let Some(gid) = group {
         prune_group(model, window, gid);
     }
@@ -703,7 +698,6 @@ fn refresh_tab_status(model: &mut Model, index: usize) -> bool {
         return false;
     }
     tab.status = status;
-    model.shared.mark_handover_dirty();
     true
 }
 
@@ -733,8 +727,7 @@ pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
         changed = true;
     }
     if changed {
-        model.shared.mark_handover_dirty();
-    }
+        }
     changed
 }
 
@@ -754,8 +747,7 @@ pub fn reset_program_text(model: &mut Model, surface: SurfaceId) -> bool {
     };
     let followed = follow_pane(model, surface);
     if records || title {
-        model.shared.mark_handover_dirty();
-    }
+        }
     records || title || followed
 }
 

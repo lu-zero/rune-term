@@ -91,9 +91,6 @@ type MuxInput = (mpsc::Sender<Vec<u8>>, u32);
 
 pub struct Shared {
     events: Mutex<Vec<HostEvent>>,
-    /// Set by whatever changes what handover would save; cleared when the
-    /// bookkeeping is refreshed.
-    handover_dirty: AtomicBool,
     /// How often the handover bookkeeping ran; tests assert a no-op poll
     /// does not run it.
     #[cfg(feature = "pty")]
@@ -248,10 +245,6 @@ impl Shared {
             rearms: AtomicUsize::new(0),
             #[cfg(feature = "pty")]
             scroll_to_bottom: AtomicBool::new(false),
-            // Set when tab/surface/title/status/mode/group state changes; the
-            // handover bookkeeping is refreshed only then, not on every poll.
-            // Starts set so the first poll establishes the baseline.
-            handover_dirty: AtomicBool::new(true),
             #[cfg(feature = "pty")]
             handover_refreshes: AtomicUsize::new(0),
         })
@@ -452,22 +445,6 @@ impl Shared {
     /// Every window's last size, for the exit hook.
     pub(crate) fn window_sizes(&self) -> crate::geometry::Sizes {
         self.window_size.lock().expect("window size").clone()
-    }
-
-    /// Whatever changed tab/surface/title/status/mode/group state marks the
-    /// handover bookkeeping stale; the next poll refreshes it once.
-    pub(crate) fn mark_handover_dirty(&self) {
-        self.handover_dirty.store(true, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "pty")]
-    pub(crate) fn take_handover_dirty(&self) -> bool {
-        self.handover_dirty.swap(false, Ordering::Relaxed)
-    }
-
-    #[cfg(all(feature = "pty", test))]
-    pub(crate) fn handover_refresh_count(&self) -> usize {
-        self.handover_refreshes.load(Ordering::Relaxed)
     }
 
     /// Remember the terminal modes so the adopted surface can re-enable them.
@@ -1046,7 +1023,6 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         }
         if apply(model, event, tx) {
             chrome = true;
-            model.shared.mark_handover_dirty();
         }
     }
     for (req, resp_tx) in model.shared.take_control() {
@@ -1087,10 +1063,6 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         model.set_titlebar_h(own, wanted);
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
-    }
-    #[cfg(feature = "pty")]
-    if model.shared.take_handover_dirty() {
-        refresh_handover_notes(model, own);
     }
     chrome
 }
@@ -1157,6 +1129,11 @@ fn route(event: &HostEvent) -> Option<crate::model::Route> {
 fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
     match event {
         HostEvent::Quit => {
+            // The one moment the notes are needed: made now from the model
+            // as it is, rather than kept warm on every poll (Rune polls the
+            // app on plain wakes, so poll has to stay cheap).
+            #[cfg(feature = "pty")]
+            refresh_handover_notes(model, 0);
             tx.quit();
             true
         }
@@ -2218,6 +2195,12 @@ mod tests {
 #[cfg(all(test, feature = "pty"))]
 mod pty_tests {
     use super::*;
+
+    /// The quit event, where the handover notes are made once.
+    fn quit(model: &mut Model) {
+        model.shared.push(HostEvent::Quit);
+        poll(model, 0.0, &mut Tx::default());
+    }
     use crate::model;
     use std::time::{Duration, Instant};
 
@@ -2318,55 +2301,11 @@ mod pty_tests {
             },
         );
         crate::tabs::refresh_status(&mut model, surface);
-        poll(&mut model, 0.0, &mut Tx::default());
+        quit(&mut model);
         let (title, status) = model.shared.tab_text(surface);
         assert_eq!(title, "kept title");
         let status: crate::chrome::TabStatus = serde_json::from_str(&status).expect("the status");
         assert_eq!(status.subtitle, "kept subtitle");
-    }
-
-    /// A poll with nothing behind it runs no handover bookkeeping: the walk
-    /// over every tab and pane runs only when something marked the state
-    /// dirty (the first poll establishes the baseline).
-    #[test]
-    #[cfg(feature = "pty")]
-    fn a_noop_poll_runs_no_handover_bookkeeping() {
-        let mut model = model::init();
-        setup(&mut model, std::sync::Arc::new(|| {}));
-        poll(&mut model, 0.0, &mut Tx::default());
-        let after_first = model.shared.handover_refresh_count();
-        assert_eq!(after_first, 1, "the first poll takes the baseline");
-        poll(&mut model, 0.0, &mut Tx::default());
-        poll(&mut model, 0.0, &mut Tx::default());
-        assert_eq!(
-            model.shared.handover_refresh_count(),
-            after_first,
-            "no-op polls must not walk the tabs for handover"
-        );
-    }
-
-    /// Opening a tab marks the state dirty, so the next poll refreshes what
-    /// handover would save.
-    #[test]
-    #[cfg(feature = "pty")]
-    fn a_tab_open_refreshes_the_handover_notes() {
-        let mut model = model::init();
-        setup(&mut model, std::sync::Arc::new(|| {}));
-        poll(&mut model, 0.0, &mut Tx::default());
-        let before = model.shared.handover_refresh_count();
-        crate::tabs::open(&mut model, 0);
-        poll(&mut model, 0.0, &mut Tx::default());
-        assert_eq!(
-            model.shared.handover_refresh_count(),
-            before + 1,
-            "the poll after a tab open must refresh the notes"
-        );
-        let tabs = &model.window(0).unwrap().tabs;
-        assert_eq!(tabs.len(), 2);
-        for (index, tab) in tabs.iter().enumerate() {
-            let surface = crate::tabs::surface_of(tab).expect("a leaf");
-            assert_eq!(model.shared.tab_index(surface), index);
-        }
     }
 
     /// A tab that clears its text must not come back with the old one: the
@@ -2378,10 +2317,10 @@ mod pty_tests {
         let surface = model.terminal.focus_primary().unwrap().surface.id();
         model.terminal.get_mut(surface).unwrap().title = "kept title".to_owned();
         crate::tabs::follow_pane(&mut model, surface);
-        poll(&mut model, 0.0, &mut Tx::default());
+        quit(&mut model);
         assert_eq!(model.shared.tab_text(surface).0, "kept title");
         crate::tabs::reset_program_text(&mut model, surface);
-        poll(&mut model, 0.0, &mut Tx::default());
+        quit(&mut model);
         assert_eq!(
             model.shared.tab_text(surface),
             (String::new(), String::new())

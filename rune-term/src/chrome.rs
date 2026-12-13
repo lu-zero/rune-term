@@ -376,7 +376,7 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
             }
             .build(&k);
             let toast = if let Some(surface) = notice.source {
-                toast.on_press_tx(move |model: &mut Model, tx: &mut rune::Tx| {
+                toast.on_press(move |model: &mut Model, tx: &mut rune::Tx| {
                     if crate::tabs::focus_surface(model, surface, tx) {
                         if let Some(w) = model.window_mut(window) {
                             w.notices.remove(i);
@@ -523,7 +523,7 @@ fn confirm_close(closing: &crate::closing::Closing, window: crate::model::Window
         .child(
             Button::new("Close")
                 .variant(ButtonVariant::Danger)
-                .on_press_tx(crate::closing::confirm)
+                .on_press(crate::closing::confirm)
                 .build(k)
                 .key("confirm-close"),
         );
@@ -566,7 +566,7 @@ fn confirm_paste(text: &str, window: crate::model::WindowId, k: &Kit, layer: &mu
         .child(
             Button::new("Paste")
                 .variant(ButtonVariant::Danger)
-                .on_press_tx(crate::selection::confirm_paste)
+                .on_press(crate::selection::confirm_paste)
                 .build(k)
                 .key("confirm-paste"),
         );
@@ -623,7 +623,7 @@ fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> 
                         .radius(6.0)
                         .border(1.0, theme::linear(p.active_border))
                         .focusable(true)
-                        .on_press_tx(move |model: &mut Model, _tx: &mut rune::Tx| {
+                        .on_press(move |model: &mut Model, _tx: &mut rune::Tx| {
                             if let Some(w) = model.window_mut(window) {
                                 w.pending_link_open = None;
                             }
@@ -639,7 +639,7 @@ fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> 
                         .radius(6.0)
                         .fill(theme::linear(p.accent))
                         .focusable(true)
-                        .on_press_tx(move |model: &mut Model, _tx: &mut rune::Tx| {
+                        .on_press(move |model: &mut Model, _tx: &mut rune::Tx| {
                             crate::hyperlink::open_confirmed(&to_open);
                             if let Some(w) = model.window_mut(window) {
                                 w.pending_link_open = None;
@@ -931,7 +931,7 @@ fn grouped_tab_strip(
                     .border(1.0, border)
                     .preserve_focus_on_press(true)
                     .on_drag(on_block.clone())
-                    .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+                    .on_press(move |model: &mut Model, tx: &mut Tx| {
                         if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                             return;
                         }
@@ -964,7 +964,7 @@ fn grouped_tab_strip(
                             .radius(TAB_RADIUS)
                             .hover(hover_overlay(p))
                             .preserve_focus_on_press(true)
-                            .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+                            .on_press(move |model: &mut Model, tx: &mut Tx| {
                                 if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                                     return;
                                 }
@@ -1061,7 +1061,7 @@ fn tab_el(
         .center_y()
         .radius(TAB_RADIUS)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
@@ -1153,7 +1153,7 @@ fn tab_el(
         .radius(TAB_RADIUS)
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             crate::tabs::close_tab(model, at, index, tx);
             crate::tabs::focus_active(model, at, tx);
         })
@@ -1382,7 +1382,7 @@ fn group_dots(
                 .radius(size / 2.0)
                 .fill(hue)
                 .preserve_focus_on_press(true)
-                .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+                .on_press(move |model: &mut Model, tx: &mut Tx| {
                     if crate::tabs::select(model, window, index) {
                         crate::tabs::focus_active(model, window, tx);
                     }
@@ -1524,7 +1524,7 @@ fn group_label(
     let mut label_el = row()
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
@@ -1600,7 +1600,7 @@ fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El
         .radius(TAB_RADIUS)
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             crate::tabs::open(model, window);
             crate::tabs::reveal(model, window, tx);
         })
@@ -1756,7 +1756,7 @@ fn vertical_tab_row(
     let mut row = ListRow::new(caption_in(window, model, index))
         .key(format!("vertical-tab-{index}"))
         .selected(index == active)
-        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+        .on_press(move |model: &mut Model, tx: &mut Tx| {
             crate::tabs::select(model, at, index);
             // The strip may have scrolled past this tab; bring it back before
             // the panel closes over it.
@@ -1789,7 +1789,7 @@ fn vertical_tab_row(
             .variant(IconButtonVariant::Ghost)
             .control_size(rune_kit::ControlSize::Mini)
             .label("Close tab")
-            .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+            .on_press(move |model: &mut Model, tx: &mut Tx| {
                 crate::tabs::close_tab(model, at, index, tx);
             })
             .build(k)
