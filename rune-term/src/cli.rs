@@ -168,6 +168,7 @@ impl Gui {
                     program,
                     host,
                     socket: server,
+                    ssh: Vec::new(),
                 };
                 let transport = match roam {
                     true => crate::settings::Transport::Agent,

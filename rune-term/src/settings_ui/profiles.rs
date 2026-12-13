@@ -5,7 +5,8 @@
 use font_picker::FontPicker;
 use rune::{col, el, row, Cx, El, ScrollSpec, TextEdit};
 use rune_kit::{
-    ComboboxState, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput,
+    Collapsible, ComboboxState, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch,
+    TextInput,
 };
 
 use super::SettingsModel;
@@ -41,6 +42,16 @@ pub struct ProfileDraft {
     pub backend_open: bool,
     /// Session host field.
     pub host: TextEdit,
+    /// Extra ssh words (`-A`, `-o ...`), one line.
+    pub ssh_args: TextEdit,
+    /// Local forwards (`-L`), one per line.
+    pub ssh_forward: TextEdit,
+    /// Remote forwards (`-R`), one per line.
+    pub ssh_remote: TextEdit,
+    /// SOCKS port (`-D`).
+    pub ssh_dynamic: TextEdit,
+    /// Jump host (`-J`).
+    pub ssh_jump: TextEdit,
     /// tmux server name field.
     pub server: TextEdit,
     /// Session name field.
@@ -102,6 +113,17 @@ impl ProfileDraft {
             backend: profile.backend.clone(),
             backend_open: false,
             host: TextEdit::new(profile.host.clone().unwrap_or_default()),
+            ssh_args: TextEdit::new(profile.ssh.args.join(" ")),
+            ssh_forward: TextEdit::new(profile.ssh.forward.join("\n")),
+            ssh_remote: TextEdit::new(profile.ssh.remote.join("\n")),
+            ssh_dynamic: TextEdit::new(
+                profile
+                    .ssh
+                    .dynamic
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+            ),
+            ssh_jump: TextEdit::new(profile.ssh.jump.clone().unwrap_or_default()),
             server: TextEdit::new(profile.server.clone().unwrap_or_default()),
             session: TextEdit::new(profile.session.clone().unwrap_or_default()),
             group: TextEdit::new(profile.group.clone().unwrap_or_default()),
@@ -160,6 +182,21 @@ impl ProfileDraft {
         if let Some(server) = server.as_deref().filter(|s| !settings::server_ok(s)) {
             return Err(server_refused(server));
         }
+        let ssh = settings::SshOptions {
+            args: self.ssh_args.text.split_whitespace().map(str::to_owned).collect(),
+            forward: lines(&self.ssh_forward.text),
+            remote: lines(&self.ssh_remote.text),
+            dynamic: non_empty(&self.ssh_dynamic.text)
+                .map(|port| {
+                    port.parse::<u16>()
+                        .map_err(|_| format!("'{port}' is not a port"))
+                })
+                .transpose()?,
+            jump: non_empty(&self.ssh_jump.text),
+        };
+        if let Some(refused) = ssh.refused() {
+            return Err(refused);
+        }
         let shell_program = non_empty(&self.shell_program.text);
         let shell_args: Vec<String> = self
             .shell_args
@@ -185,6 +222,7 @@ impl ProfileDraft {
                 cwd: non_empty(&self.cwd.text),
                 backend: self.backend.clone(),
                 host: non_empty(&self.host.text),
+                ssh,
                 server,
                 session: non_empty(&self.session.text),
                 group: non_empty(&self.group.text),
@@ -195,6 +233,15 @@ impl ProfileDraft {
             },
         ))
     }
+}
+
+/// One entry per non-blank line, trimmed.
+fn lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -335,6 +382,64 @@ pub fn editor(
                     |m| &mut m.profile.server,
                     reflect_server,
                 ))),
+        )
+        // Heavy only for those who need it: closed unless the profile uses it.
+        .child(
+            Collapsible::new(
+                "Advanced ssh",
+                !model.profile.saved.ssh.is_empty(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(half(text_field(
+                        kit,
+                        "ssh arguments",
+                        &draft.ssh_args,
+                        "-A, -p 2222, -o Foo=bar",
+                        |m| &mut m.profile.ssh_args,
+                        reflect_ssh,
+                    )))
+                    .child(half(text_field(
+                        kit,
+                        "Jump host",
+                        &draft.ssh_jump,
+                        "None",
+                        |m| &mut m.profile.ssh_jump,
+                        reflect_ssh,
+                    ))),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(half(text_field(
+                        kit,
+                        "Local forwards (-L)",
+                        &draft.ssh_forward,
+                        "8080:localhost:8080",
+                        |m| &mut m.profile.ssh_forward,
+                        reflect_ssh,
+                    )))
+                    .child(half(text_field(
+                        kit,
+                        "Remote forwards (-R)",
+                        &draft.ssh_remote,
+                        "9000:localhost:9000",
+                        |m| &mut m.profile.ssh_remote,
+                        reflect_ssh,
+                    ))),
+            )
+            .child(half(text_field(
+                kit,
+                "SOCKS port (-D)",
+                &draft.ssh_dynamic,
+                "None",
+                |m| &mut m.profile.ssh_dynamic,
+                reflect_ssh,
+            )))
+            .build(kit),
         )
         .child(
             row()
@@ -818,6 +923,21 @@ fn reflect_backend(model: &mut SettingsModel) {
     reflect_field(model, |draft, profile| {
         let changed = profile.backend != draft.backend;
         profile.backend = draft.backend.clone();
+        Ok(changed)
+    });
+}
+
+/// Every ssh field lands through the same reflection: the draft is the source,
+/// and the profile is re-made from it, so one field's edit cannot leave another's
+/// value stale.
+fn reflect_ssh(model: &mut SettingsModel) {
+    reflect_field(model, |draft, profile| {
+        let ssh = match draft.to_profile() {
+            Ok((_, fresh)) => fresh.ssh,
+            Err(err) => return Err(err),
+        };
+        let changed = profile.ssh != ssh;
+        profile.ssh = ssh;
         Ok(changed)
     });
 }

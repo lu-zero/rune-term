@@ -248,6 +248,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 index,
                 modes,
                 texts,
+                ssh: mux.target.ssh.clone(),
             })
         })
         .collect()
@@ -270,6 +271,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
             program,
             host: saved.host.clone(),
             socket: saved.socket.clone(),
+            ssh: saved.ssh.clone(),
         };
         let via = match saved.transport.as_str() {
             "agent" => Via::Agent(agent::Shared::default()),
@@ -394,6 +396,7 @@ pub(crate) fn print_sessions(host: Option<String>, server: Option<String>) -> i3
             program,
             host: host.clone(),
             socket: server.clone(),
+            ssh: Vec::new(),
         };
         match remote::list(&target) {
             remote::Listed::Sessions(sessions) => {
@@ -470,6 +473,7 @@ fn profile_target(profile: &crate::settings::Profile) -> Option<(Target, Option<
         program,
         host: non_empty(&profile.host),
         socket: non_empty(&profile.server),
+        ssh: profile.ssh.to_args(),
     };
     Some((target, non_empty(&profile.session)))
 }
@@ -566,6 +570,7 @@ pub(crate) fn submit_name(model: &mut Model, window: crate::model::WindowId) {
                 program: *program,
                 host: Some(name),
                 socket: None,
+                ssh: Vec::new(),
             };
             if !model.hosts.contains(&target) {
                 model.hosts.push(target.clone());
@@ -2341,6 +2346,7 @@ fn parse_action(program: Program, action: &str) -> Option<(Target, Action<'_>)> 
         program,
         host,
         socket,
+        ssh: Vec::new(),
     };
     Some((target, action))
 }
@@ -3274,6 +3280,7 @@ mod tests {
             program: Program::Tmux,
             host: None,
             socket: Some(format!("rune-term-{}-menu", std::process::id())),
+            ssh: Vec::new(),
         };
         model.hosts.push(target.clone());
         remote::seed(&target, vec!["work".to_owned(), "play".to_owned()]);

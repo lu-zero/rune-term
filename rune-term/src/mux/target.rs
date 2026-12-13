@@ -33,6 +33,8 @@ pub(crate) struct Target {
     pub host: Option<String>,
     /// A server other than the default one, tmux's `-L`.
     pub socket: Option<String>,
+    /// The ssh options the profile adds, before the host.
+    pub ssh: Vec<String>,
 }
 
 impl Target {
@@ -41,6 +43,7 @@ impl Target {
             program,
             host: None,
             socket: None,
+            ssh: Vec::new(),
         }
     }
 
@@ -97,16 +100,12 @@ impl Target {
             }
             Some(host) => {
                 let mut command = Command::new("ssh");
+                // The profile's options go before `--`: after the host every
+                // word would be part of the remote command instead.
                 command
-                    .args([
-                        "-T",
-                        "-o",
-                        "BatchMode=yes",
-                        "-o",
-                        "ConnectTimeout=10",
-                        "--",
-                        host,
-                    ])
+                    .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
+                    .args(&self.ssh)
+                    .args(["--", host])
                     .arg(format!(
                         "TERM={} COLORTERM=truecolor {}",
                         REMOTE_TERM,
@@ -165,6 +164,7 @@ mod tests {
             program: Program::Rmux,
             host: Some("box".to_owned()),
             socket: Some("work".to_owned()),
+            ssh: Vec::new(),
         };
         let name = "it's a $HOME `x`";
         let command = target.command(&[

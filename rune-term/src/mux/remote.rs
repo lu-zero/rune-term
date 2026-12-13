@@ -102,6 +102,7 @@ mod tests {
             program: Program::Tmux,
             host: Some("rune-term-test.invalid".to_owned()),
             socket: None,
+            ssh: Vec::new(),
         };
         let Listed::Unreachable(said) = list(&target) else {
             panic!("reached a host that does not exist");

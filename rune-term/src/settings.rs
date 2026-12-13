@@ -156,9 +156,94 @@ impl AdaptiveTheme {
     }
 }
 
+/// How ssh reaches a profile's host. Every field is optional and additive, so
+/// a new kind of option is a new field, not a new meaning for an old one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SshOptions {
+    /// Words put on the ssh command line before the host, as given: `-A`, `-p 2222`,
+    /// `-o Foo=bar`. They cannot contain a newline.
+    pub args: Vec<String>,
+    /// Local forwards (`-L`), each as ssh takes it: `[bind:]port:host:hostport`.
+    pub forward: Vec<String>,
+    /// Remote forwards (`-R`), in the same form.
+    pub remote: Vec<String>,
+    /// A SOCKS port (`-D`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<u16>,
+    /// The host ssh jumps through first (`-J`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
+}
+
+impl SshOptions {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Why ssh could not take these, or None when it can.
+    pub fn refused(&self) -> Option<String> {
+        let bad_arg = self
+            .args
+            .iter()
+            .find(|arg| arg.contains(['\n', '\r']))
+            .map(|arg| format!("'{arg}' cannot be an ssh argument: no line breaks"));
+        bad_arg
+            .or_else(|| {
+                [&self.forward, &self.remote]
+                    .into_iter()
+                    .flatten()
+                    .find(|spec| !forward_ok(spec))
+                    .map(|spec| format!("'{spec}' is not a forward: port:host:port"))
+            })
+            .or_else(|| {
+                self.jump
+                    .as_deref()
+                    .filter(|jump| jump.trim().is_empty() || jump.contains([' ', '\n', '\r']))
+                    .map(|jump| format!("'{jump}' cannot name a jump host"))
+            })
+    }
+
+    /// The ssh arguments these options stand for, in one order: the jump
+    /// host, the tunnels, then the extra words.
+    pub fn to_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(jump) = self
+            .jump
+            .as_deref()
+            .map(str::trim)
+            .filter(|j| !j.is_empty())
+        {
+            out.extend(["-J".to_owned(), jump.to_owned()]);
+        }
+        for spec in &self.forward {
+            out.extend(["-L".to_owned(), spec.clone()]);
+        }
+        for spec in &self.remote {
+            out.extend(["-R".to_owned(), spec.clone()]);
+        }
+        if let Some(port) = self.dynamic {
+            out.extend(["-D".to_owned(), port.to_string()]);
+        }
+        out.extend(self.args.iter().cloned());
+        out
+    }
+}
+
+/// `[bind:]port:host:port`, every port a number and the host non-empty.
+fn forward_ok(spec: &str) -> bool {
+    let parts: Vec<&str> = spec.split(':').collect();
+    let (host, ports) = match parts.as_slice() {
+        [port, host, hostport] => (host, [port, hostport]),
+        [_bind, port, host, hostport] => (host, [port, hostport]),
+        _ => return false,
+    };
+    ports.iter().all(|p| p.parse::<u16>().is_ok()) && !host.is_empty()
+}
+
+/// Program and arguments for a shell.
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
-/// Program and arguments for a shell.
 pub struct ShellSpec {
     /// Program to execute. When absent, the platform default shell is used.
     pub program: Option<String>,
@@ -191,6 +276,9 @@ pub struct Profile {
     pub cwd: Option<String>,
     /// The ssh host a "tmux" or "rmux" session runs on; without one it runs here.
     pub host: Option<String>,
+    /// How ssh reaches that host: extra arguments, tunnels and a jump host.
+    #[serde(default, skip_serializing_if = "SshOptions::is_empty")]
+    pub ssh: SshOptions,
     /// The tmux or rmux server, by its `-L` name; without one, the default server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -275,6 +363,7 @@ impl Default for Profile {
             shell: None,
             cwd: None,
             host: None,
+            ssh: SshOptions::default(),
             server: None,
             transport: Transport::Ssh,
             session: None,

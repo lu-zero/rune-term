@@ -40,6 +40,9 @@ pub(crate) struct SavedSession {
     /// Each pane's title and status records when the app closed.
     #[serde(default)]
     pub texts: Vec<crate::mux::PaneText>,
+    /// The ssh options the profile adds, before the host.
+    #[serde(default)]
+    pub ssh: Vec<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -105,6 +108,7 @@ mod tests {
                 status: Some(status.clone()),
                 nested: Some(("3".into(), status)),
             }],
+            ssh: vec!["-A".into()],
         };
         let text = serde_json::to_string(&session).expect("serializes");
         let back: SavedSession = serde_json::from_str(&text).expect("reads back");
