@@ -604,6 +604,15 @@ impl Shared {
         }
     }
 
+    /// Whether any surface has undrawn damage. Poll reports this as a state
+    /// change, so a wake that carries only terminal output still gets a
+    /// frame — Rune's resting-wake path skips the frame when poll says
+    /// nothing changed.
+    pub(crate) fn any_surface_dirty(&self) -> bool {
+        let flags = self.flags.lock().expect("flags");
+        !flags.pending.is_empty() || flags.live.values().any(|flag| flag.load(Ordering::Acquire))
+    }
+
     fn report(&self) -> Harness {
         let flags = self.flags.lock().expect("flags");
         let frame_flag = !flags.pending.is_empty()
@@ -1064,7 +1073,9 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
-    chrome
+    // Terminal damage is a state change too: on a resting wake Rune frames
+    // only when poll reports one, so report any undrawn surface.
+    chrome || model.shared.any_surface_dirty()
 }
 
 /// Rewrite what handover would save: tab index/window/shape/text, pane modes,
@@ -2019,10 +2030,9 @@ mod tests {
             .unwrap()
             .surface
             .inject_output(b"\x1b]9;quiet\x07");
-        assert!(
-            !poll(&mut model, 0.0, &mut Tx::default()),
-            "no chrome changed"
-        );
+        // Poll applies the event; its return also reports undrawn terminal
+        // damage now, so only the gating below is asserted here.
+        poll(&mut model, 0.0, &mut Tx::default());
         assert!(model.window(0).unwrap().notices.is_empty(), "no window toast");
         assert!(
             crate::notify::take_posted(surface).is_none(),
@@ -2285,7 +2295,25 @@ mod pty_tests {
         );
     }
 
-    #[cfg(feature = "pty")]
+    /// Terminal damage must count as a state change: on a resting wake Rune
+    /// frames only when poll reports one, so a raised surface makes poll
+    /// return true even when no chrome changed.
+    #[test]
+    fn a_raised_surface_makes_poll_report_a_change() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
+        assert!(
+            !poll(&mut model, 0.0, &mut Tx::default()),
+            "nothing dirty yet"
+        );
+        model.shared.raise(surface);
+        assert!(
+            poll(&mut model, 0.0, &mut Tx::default()),
+            "undrawn terminal damage must make poll report a change"
+        );
+    }
+
     #[test]
     fn poll_snapshots_tab_text_for_handover() {
         let mut model = model::init();
