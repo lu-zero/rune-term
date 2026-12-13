@@ -60,7 +60,7 @@ pub(crate) fn link(kit: &Kit, url: String) -> El {
         .hover(kit.c.hover)
         .child(text("↗").font(kit.ty.small).color(kit.c.text_muted));
     if !url.is_empty() {
-        button = button.on_press_tx(move |_m: &mut SettingsModel, tx| {
+        button = button.on_press_tx(move |_m: &mut SettingsModel, tx: &mut Tx| {
             if let Err(err) = tx.open_url(&url) {
                 eprintln!("not opening {url}: {err}");
             }

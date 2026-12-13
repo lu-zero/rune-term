@@ -623,7 +623,7 @@ fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> 
                         .radius(6.0)
                         .border(1.0, theme::linear(p.active_border))
                         .focusable(true)
-                        .on_press_tx(move |model: &mut Model, _tx| {
+                        .on_press_tx(move |model: &mut Model, _tx: &mut rune::Tx| {
                             if let Some(w) = model.window_mut(window) {
                                 w.pending_link_open = None;
                             }
@@ -639,7 +639,7 @@ fn confirm_open_link(uri: &str, window: crate::model::WindowId, p: &Palette) -> 
                         .radius(6.0)
                         .fill(theme::linear(p.accent))
                         .focusable(true)
-                        .on_press_tx(move |model: &mut Model, _tx| {
+                        .on_press_tx(move |model: &mut Model, _tx: &mut rune::Tx| {
                             crate::hyperlink::open_confirmed(&to_open);
                             if let Some(w) = model.window_mut(window) {
                                 w.pending_link_open = None;
@@ -931,7 +931,7 @@ fn grouped_tab_strip(
                     .border(1.0, border)
                     .preserve_focus_on_press(true)
                     .on_drag(on_block.clone())
-                    .on_press_tx(move |model: &mut Model, tx| {
+                    .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
                         if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                             return;
                         }
@@ -964,7 +964,7 @@ fn grouped_tab_strip(
                             .radius(TAB_RADIUS)
                             .hover(hover_overlay(p))
                             .preserve_focus_on_press(true)
-                            .on_press_tx(move |model: &mut Model, tx| {
+                            .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
                                 if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                                     return;
                                 }
@@ -1061,7 +1061,7 @@ fn tab_el(
         .center_y()
         .radius(TAB_RADIUS)
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx| {
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
             if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
@@ -1153,7 +1153,7 @@ fn tab_el(
         .radius(TAB_RADIUS)
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx| {
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
             crate::tabs::close_tab(model, at, index, tx);
             crate::tabs::focus_active(model, at, tx);
         })
@@ -1382,7 +1382,7 @@ fn group_dots(
                 .radius(size / 2.0)
                 .fill(hue)
                 .preserve_focus_on_press(true)
-                .on_press_tx(move |model: &mut Model, tx| {
+                .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
                     if crate::tabs::select(model, window, index) {
                         crate::tabs::focus_active(model, window, tx);
                     }
@@ -1524,7 +1524,7 @@ fn group_label(
     let mut label_el = row()
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx| {
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
             if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
                 return;
             }
@@ -1600,7 +1600,7 @@ fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El
         .radius(TAB_RADIUS)
         .hover(hover_overlay(p))
         .preserve_focus_on_press(true)
-        .on_press_tx(move |model: &mut Model, tx| {
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
             crate::tabs::open(model, window);
             crate::tabs::reveal(model, window, tx);
         })

@@ -91,6 +91,13 @@ type MuxInput = (mpsc::Sender<Vec<u8>>, u32);
 
 pub struct Shared {
     events: Mutex<Vec<HostEvent>>,
+    /// Set by whatever changes what handover would save; cleared when the
+    /// bookkeeping is refreshed.
+    handover_dirty: AtomicBool,
+    /// How often the handover bookkeeping ran; tests assert a no-op poll
+    /// does not run it.
+    #[cfg(feature = "pty")]
+    handover_refreshes: AtomicUsize,
     waker: Mutex<Option<Waker>>,
     flags: Mutex<Flags>,
     output: Mutex<Vec<u8>>,
@@ -241,6 +248,12 @@ impl Shared {
             rearms: AtomicUsize::new(0),
             #[cfg(feature = "pty")]
             scroll_to_bottom: AtomicBool::new(false),
+            // Set when tab/surface/title/status/mode/group state changes; the
+            // handover bookkeeping is refreshed only then, not on every poll.
+            // Starts set so the first poll establishes the baseline.
+            handover_dirty: AtomicBool::new(true),
+            #[cfg(feature = "pty")]
+            handover_refreshes: AtomicUsize::new(0),
         })
     }
 
@@ -439,6 +452,22 @@ impl Shared {
     /// Every window's last size, for the exit hook.
     pub(crate) fn window_sizes(&self) -> crate::geometry::Sizes {
         self.window_size.lock().expect("window size").clone()
+    }
+
+    /// Whatever changed tab/surface/title/status/mode/group state marks the
+    /// handover bookkeeping stale; the next poll refreshes it once.
+    pub(crate) fn mark_handover_dirty(&self) {
+        self.handover_dirty.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "pty")]
+    pub(crate) fn take_handover_dirty(&self) -> bool {
+        self.handover_dirty.swap(false, Ordering::Relaxed)
+    }
+
+    #[cfg(all(feature = "pty", test))]
+    pub(crate) fn handover_refresh_count(&self) -> usize {
+        self.handover_refreshes.load(Ordering::Relaxed)
     }
 
     /// Remember the terminal modes so the adopted surface can re-enable them.
@@ -1017,6 +1046,7 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         }
         if apply(model, event, tx) {
             chrome = true;
+            model.shared.mark_handover_dirty();
         }
     }
     for (req, resp_tx) in model.shared.take_control() {
@@ -1059,43 +1089,54 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         chrome = true;
     }
     #[cfg(feature = "pty")]
-    {
-        let surfaces: Vec<SurfaceId> = model
-            .windows
-            .values()
-            .flat_map(|window| &window.tabs)
-            .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
-            .collect();
-        for (window_id, window) in &model.windows {
-            for (index, tab) in window.tabs.iter().enumerate() {
-                if let Some(surface) = crate::tabs::surface_of(tab) {
-                    model.shared.note_tab_index(surface, index);
-                    model.shared.note_tab_window(surface, *window_id);
-                }
-                crate::tabs::walk(&tab.root, &mut |leaf| {
-                    if leaf.surface != 0 {
-                        model.shared.note_tab_shape(
-                            leaf.surface,
-                            leaf.id.0,
-                            crate::handover::encode_shape(&tab.root),
-                        );
-                    }
-                });
-            }
-        }
-        model.shared.note_sessions(crate::mux::snapshot(model));
-        for surface in surfaces {
-            model.shared.note_tab_text(surface, model);
-            if let Some(host) = model.terminal.get(surface) {
-                model.shared.note_mode(surface, host.surface.full_mode());
-            }
-        }
-        let active_surface = model
-            .active_tab(own)
-            .and_then(|tab| crate::tabs::surface_of(&tab));
-        model.shared.note_active_surface(active_surface);
+    if model.shared.take_handover_dirty() {
+        refresh_handover_notes(model, own);
     }
     chrome
+}
+
+/// Rewrite what handover would save: tab index/window/shape/text, pane modes,
+/// the mux session snapshot, the active surface. Runs only when something
+/// marked the state dirty, so a no-op poll costs no walk here.
+#[cfg(feature = "pty")]
+pub(crate) fn refresh_handover_notes(model: &mut Model, own: crate::model::WindowId) {
+    model
+        .shared
+        .handover_refreshes
+        .fetch_add(1, Ordering::Relaxed);
+    let surfaces: Vec<SurfaceId> = model
+        .windows
+        .values()
+        .flat_map(|window| &window.tabs)
+        .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
+        .collect();
+    for (window_id, window) in &model.windows {
+        for (index, tab) in window.tabs.iter().enumerate() {
+            if let Some(surface) = crate::tabs::surface_of(tab) {
+                model.shared.note_tab_index(surface, index);
+                model.shared.note_tab_window(surface, *window_id);
+            }
+            let shape = crate::handover::encode_shape(&tab.root);
+            crate::tabs::walk(&tab.root, &mut |leaf| {
+                if leaf.surface != 0 {
+                    model
+                        .shared
+                        .note_tab_shape(leaf.surface, leaf.id.0, shape.clone());
+                }
+            });
+        }
+    }
+    model.shared.note_sessions(crate::mux::snapshot(model));
+    for surface in surfaces {
+        model.shared.note_tab_text(surface, model);
+        if let Some(host) = model.terminal.get(surface) {
+            model.shared.note_mode(surface, host.surface.full_mode());
+        }
+    }
+    let active_surface = model
+        .active_tab(own)
+        .and_then(|tab| crate::tabs::surface_of(&tab));
+    model.shared.note_active_surface(active_surface);
 }
 
 /// The window `event` is for, when it names one. Quitting, clipboard writes
@@ -2267,16 +2308,65 @@ mod pty_tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.focus_primary().unwrap().surface.id();
-        model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
-        model.window_mut(0).unwrap().tabs[0].status = Some(crate::chrome::TabStatus {
-            subtitle: "kept subtitle".to_owned(),
-            ..crate::chrome::TabStatus::default()
-        });
+        model.terminal.get_mut(surface).unwrap().title = "kept title".to_owned();
+        crate::tabs::follow_pane(&mut model, surface);
+        model.pane_status.insert(
+            surface,
+            crate::chrome::TabStatus {
+                subtitle: "kept subtitle".to_owned(),
+                ..crate::chrome::TabStatus::default()
+            },
+        );
+        crate::tabs::refresh_status(&mut model, surface);
         poll(&mut model, 0.0, &mut Tx::default());
         let (title, status) = model.shared.tab_text(surface);
         assert_eq!(title, "kept title");
         let status: crate::chrome::TabStatus = serde_json::from_str(&status).expect("the status");
         assert_eq!(status.subtitle, "kept subtitle");
+    }
+
+    /// A poll with nothing behind it runs no handover bookkeeping: the walk
+    /// over every tab and pane runs only when something marked the state
+    /// dirty (the first poll establishes the baseline).
+    #[test]
+    #[cfg(feature = "pty")]
+    fn a_noop_poll_runs_no_handover_bookkeeping() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        poll(&mut model, 0.0, &mut Tx::default());
+        let after_first = model.shared.handover_refresh_count();
+        assert_eq!(after_first, 1, "the first poll takes the baseline");
+        poll(&mut model, 0.0, &mut Tx::default());
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            model.shared.handover_refresh_count(),
+            after_first,
+            "no-op polls must not walk the tabs for handover"
+        );
+    }
+
+    /// Opening a tab marks the state dirty, so the next poll refreshes what
+    /// handover would save.
+    #[test]
+    #[cfg(feature = "pty")]
+    fn a_tab_open_refreshes_the_handover_notes() {
+        let mut model = model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        poll(&mut model, 0.0, &mut Tx::default());
+        let before = model.shared.handover_refresh_count();
+        crate::tabs::open(&mut model, 0);
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            model.shared.handover_refresh_count(),
+            before + 1,
+            "the poll after a tab open must refresh the notes"
+        );
+        let tabs = &model.window(0).unwrap().tabs;
+        assert_eq!(tabs.len(), 2);
+        for (index, tab) in tabs.iter().enumerate() {
+            let surface = crate::tabs::surface_of(tab).expect("a leaf");
+            assert_eq!(model.shared.tab_index(surface), index);
+        }
     }
 
     /// A tab that clears its text must not come back with the old one: the
@@ -2286,10 +2376,11 @@ mod pty_tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.focus_primary().unwrap().surface.id();
-        model.window_mut(0).unwrap().tabs[0].title = "kept title".to_owned();
+        model.terminal.get_mut(surface).unwrap().title = "kept title".to_owned();
+        crate::tabs::follow_pane(&mut model, surface);
         poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(model.shared.tab_text(surface).0, "kept title");
-        model.window_mut(0).unwrap().tabs[0].title.clear();
+        crate::tabs::reset_program_text(&mut model, surface);
         poll(&mut model, 0.0, &mut Tx::default());
         assert_eq!(
             model.shared.tab_text(surface),

@@ -1403,6 +1403,7 @@ fn open_pane(
         crate::tabs::follow_pane(model, id);
         crate::tabs::refresh_status(model, id);
     }
+    model.shared.mark_handover_dirty();
     id
 }
 
@@ -1425,6 +1426,7 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
         id,
     );
     stash_text(mux, pane, text);
+    model.shared.mark_handover_dirty();
     mux.surfaces.remove(&pane);
     model.shared.forget(id);
     if model.terminal.remove(id).is_some() {
