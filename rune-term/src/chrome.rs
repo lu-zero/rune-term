@@ -1100,12 +1100,16 @@ fn tab_el(
         .and_then(|id| model.terminal.get(id))
         .is_some_and(|host| host.bell);
     let marker = format!("{caption} •");
-    let bell_span = bell.then(|| rune::Span::new(caption.len(), marker.len()).color(color));
+    // A span paints every run it covers, so an unringing bell's marker is a
+    // span in the strip's own background: transparent ink is not a colour a
+    // span can take.
+    let ink = if bell { color } else { theme::linear(p.tab_bg) };
+    let bell_span = rune::Span::new(caption.len(), marker.len()).color(ink);
     let mut title = text(marker)
         .key(format!("tab-label-{index}"))
         .min_w(0.0)
         .color(color)
-        .spans(bell_span.into_iter().collect::<Vec<_>>())
+        .spans(vec![bell_span])
         .truncate()
         .help(caption);
     if let Some(status) = window.tabs[index].status.as_ref() {
