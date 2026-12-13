@@ -1094,22 +1094,10 @@ fn tab_el(
         tab = tab.border(1.0, border);
     }
     let caption = caption_in(window, model, index);
-    // The bell's marker is always there, only its ink changes: a caption
-    // that grew a bullet on a bell would resize the tab every time one rang.
-    let bell = crate::tabs::surface_of(&window.tabs[index])
-        .and_then(|id| model.terminal.get(id))
-        .is_some_and(|host| host.bell);
-    let marker = format!("{caption} •");
-    // A span paints every run it covers, so an unringing bell's marker is a
-    // span in the strip's own background: transparent ink is not a colour a
-    // span can take.
-    let ink = if bell { color } else { theme::linear(p.tab_bg) };
-    let bell_span = rune::Span::new(caption.len(), marker.len()).color(ink);
-    let mut title = text(marker)
+    let mut title = text(caption.clone())
         .key(format!("tab-label-{index}"))
         .min_w(0.0)
         .color(color)
-        .spans(vec![bell_span])
         .truncate()
         .help(caption);
     if let Some(status) = window.tabs[index].status.as_ref() {
@@ -1175,11 +1163,18 @@ fn tab_el(
                     .unwrap_or_else(|| theme::linear(p.accent));
                 let current = window.tabs[index].mru == Some(surface);
                 let size = if current { 8.0 } else { 6.0 };
-                el().key(format!("tab-pane-{index}-{label}"))
-                    .size(size, size)
-                    .radius(size / 2.0)
-                    .fill(color)
-                    .help(label)
+                // The bell takes the dot's place at the same 8 points, so
+                // ringing it swaps what is drawn without changing the tab's
+                // width.
+                let rang = model.terminal.get(surface).is_some_and(|host| host.bell);
+                let shown = if rang {
+                    icon(&crate::icons::BELL, 8.0).color(color)
+                } else {
+                    el().size(size, size).radius(size / 2.0).fill(color)
+                };
+                el().size(8.0, 8.0)
+                    .center()
+                    .child(shown.key(format!("tab-pane-{index}-{label}")).help(label))
             })
             .collect();
         let key = format!("tab-dots-{index}");
@@ -2161,24 +2156,41 @@ mod tests {
         let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
         let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        let label = |rt: &Runtime<Model>| {
+        let dot = |rt: &Runtime<Model>| {
             rt.elements()
                 .into_iter()
                 .rev()
-                .find(|el| el.key.as_deref() == Some("tab-label-0"))
-                .expect("the label")
+                .find(|el| el.key.as_deref() == Some("tab-pane-0-a"))
+                .expect("the dot")
         };
-        assert!(
-            label(&rt).text.is_some_and(|text| text.ends_with(" •")),
-            "the marker is laid out"
-        );
         let before = rect(&rt, "tab-0")[2];
         rt.state.terminal.get_mut(surface).unwrap().bell = true;
         rt.frame(0.0);
         let rung = rect(&rt, "tab-0")[2];
+        // The bell takes the dot's place in the same 8pt slot, so the tab
+        // keeps its width and the mark is where the eye already is.
+        // Ringing replaces the dot with the bell, drawn whole: the smallest
+        // element in the slot grows from the dot's 6 points to the icon.
+        let slot = dot(&rt).rect;
+        let smallest = |rt: &Runtime<Model>| {
+            rt.elements()
+                .into_iter()
+                .filter(|el| el.rect[0] >= slot[0] - 0.5 && el.rect[2] <= slot[2] + 0.5)
+                .map(|el| el.rect[2])
+                .fold(f32::MAX, f32::min)
+        };
+        assert!(
+            smallest(&rt) <= 6.0,
+            "the dot is drawn without a bell: {}",
+            smallest(&rt)
+        );
         rt.state.terminal.get_mut(surface).unwrap().bell = false;
         rt.frame(0.0);
         let cleared = rect(&rt, "tab-0")[2];
+        assert!(
+            smallest(&rt) <= 6.0,
+            "the dot comes back when the bell clears"
+        );
         assert_eq!(before, rung, "the bell grew the tab");
         assert_eq!(before, cleared, "clearing it shrank the tab");
     }
@@ -3303,11 +3315,32 @@ mod tests {
                 .expect(key)
                 .rect
         };
+        // The slot is one size for every pane; the dot inside it is what
+        // grows for the followed one.
+        // The dot is the anonymous child of the slot: a short dot leaves part
+        // of the 8 point slot empty, the followed pane's fills it.
+        let dot_of = |key: &str| {
+            let slot = rect_of(key);
+            rt.elements()
+                .into_iter()
+                .filter(|el| {
+                    el.key.is_none()
+                        && el.rect[0] >= slot[0] - 0.5
+                        && el.rect[1] >= slot[1] - 0.5
+                        && el.rect[1] + el.rect[3] <= slot[1] + slot[3] + 0.5
+                        && el.rect[2] <= slot[2] + 0.5
+                        && el.rect[2] >= 4.0
+                })
+                .map(|el| el.rect[2])
+                .fold(0.0, f32::max)
+        };
         let a = rect_of("tab-pane-0-a");
         let b = rect_of("tab-pane-0-b");
+        assert_eq!(a[2], 8.0, "the followed pane's dot fills its slot");
         assert!(
-            a[2] > b[2],
-            "the followed pane's dot stands out: {a:?} vs {b:?}"
+            dot_of("tab-pane-0-b") < 8.0,
+            "a short dot leaves the slot's edge: {}",
+            dot_of("tab-pane-0-b")
         );
         assert!(a[1] < b[1], "two dots stack vertically: {a:?} vs {b:?}");
         // A small dot centers in its 8pt slot; the followed one fills it.
