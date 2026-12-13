@@ -1094,10 +1094,18 @@ fn tab_el(
         tab = tab.border(1.0, border);
     }
     let caption = caption_in(window, model, index);
-    let mut title = text(caption.clone())
+    // The bell's marker is always there, only its ink changes: a caption
+    // that grew a bullet on a bell would resize the tab every time one rang.
+    let bell = crate::tabs::surface_of(&window.tabs[index])
+        .and_then(|id| model.terminal.get(id))
+        .is_some_and(|host| host.bell);
+    let marker = format!("{caption} •");
+    let bell_span = bell.then(|| rune::Span::new(caption.len(), marker.len()).color(color));
+    let mut title = text(marker)
         .key(format!("tab-label-{index}"))
         .min_w(0.0)
         .color(color)
+        .spans(bell_span.into_iter().collect::<Vec<_>>())
         .truncate()
         .help(caption);
     if let Some(status) = window.tabs[index].status.as_ref() {
@@ -1966,14 +1974,7 @@ fn caption_in(window: &Window, model: &Model, index: usize) -> String {
         .or_else(|| non_empty(&tab.title))
         .or_else(|| tab.window_name.as_deref().and_then(non_empty))
         .unwrap_or_else(|| fallback_caption(model, window, tab));
-    let bell = crate::tabs::surface_of(tab)
-        .and_then(|id| model.terminal.get(id))
-        .is_some_and(|host| host.bell);
-    if bell {
-        format!("{title} •")
-    } else {
-        title
-    }
+    title
 }
 
 /// The caption with a window of its own, for code that holds none.
@@ -2143,6 +2144,39 @@ mod tests {
         rt.frame(0.0);
         let active = rt.state.active(0);
         assert_eq!(rt.state.window(0).unwrap().tabs[active].profile, default);
+    }
+
+    /// A bell does not change a tab's size: its marker always occupies the
+    /// same cells, so ringing and clearing one only repaints them.
+    #[test]
+    fn a_bell_does_not_resize_its_tab() {
+        let mut model = host();
+        model.window_mut(0).unwrap().tabs[0].title = "rune-term".into();
+        // The active tab is the one a bell is drawn on (the strip follows
+        // its shown pane), so ring on tab 0's surface.
+        let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).unwrap();
+        let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let label = |rt: &Runtime<Model>| {
+            rt.elements()
+                .into_iter()
+                .rev()
+                .find(|el| el.key.as_deref() == Some("tab-label-0"))
+                .expect("the label")
+        };
+        assert!(
+            label(&rt).text.is_some_and(|text| text.ends_with(" •")),
+            "the marker is laid out"
+        );
+        let before = rect(&rt, "tab-0")[2];
+        rt.state.terminal.get_mut(surface).unwrap().bell = true;
+        rt.frame(0.0);
+        let rung = rect(&rt, "tab-0")[2];
+        rt.state.terminal.get_mut(surface).unwrap().bell = false;
+        rt.frame(0.0);
+        let cleared = rect(&rt, "tab-0")[2];
+        assert_eq!(before, rung, "the bell grew the tab");
+        assert_eq!(before, cleared, "clearing it shrank the tab");
     }
 
     #[test]
