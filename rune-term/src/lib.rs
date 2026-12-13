@@ -66,6 +66,6 @@ mod vibe;
 
 pub use app::{app, run, run_with_rune_args};
 pub use chrome::{slot, tab};
-pub use delegate::{harness, queue_inject, Harness};
+pub use delegate::{focus_from_notification, harness, queue_inject, Harness};
 pub use metrics::cell_points;
 pub use settings::ConfigFile;

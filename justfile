@@ -222,6 +222,9 @@ bundle profile="release":
     cp rune-term/assets/macos/rune-term.app/Contents/Info.plist "$app/Contents/Info.plist"
     cp rune-term/assets/rune-term.icns "$app/Contents/Resources/rune-term.icns"
     install -m 755 "$dir/rune-term" "$dir/rune-term-keeper" "$dir/rune-term-ctl" "$app/Contents/MacOS/"
+    # The linker's own signature is not enough for macOS to register the app
+    # for notifications; an explicit ad-hoc one gives it a stable identity.
+    codesign --force --sign - "$app"
     echo "$app"
 
 # The prompt marks as files to source, for every shell.

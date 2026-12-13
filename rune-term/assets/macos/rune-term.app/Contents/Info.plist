@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>rune-term.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.lu-zero.rune-term</string>
+	<string>org.luminem.rune-term</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

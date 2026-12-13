@@ -146,6 +146,8 @@ pub(crate) enum HostEvent {
         kind: ClipboardType,
         text: String,
     },
+    /// A click on a system notification, for the surface that posted it.
+    Notification { surface: Option<SurfaceId> },
     Mux {
         group: crate::chrome::TabGroupId,
         update: term_mux::tmux::Update,
@@ -906,6 +908,15 @@ pub(crate) fn open_adopted(
 
 /// Hand the local shells to their keepers: Rune ends without them, the
 /// keepers hold the masters, and the next instance adopts them.
+/// A click on a system notification, from whichever thread macOS delivers
+/// it on: queued for the window that owns the surface, like any other event.
+pub fn focus_from_notification(surface: Option<SurfaceId>) {
+    let Some(shared) = PUBLISHED.lock().expect("harness").clone() else {
+        return;
+    };
+    shared.push(HostEvent::Notification { surface });
+}
+
 #[cfg(all(unix, feature = "pty"))]
 pub(crate) fn handover_all() {
     let Some(shared) = PUBLISHED.lock().expect("harness").clone() else {
@@ -1103,6 +1114,7 @@ fn route(event: &HostEvent) -> Option<crate::model::Route> {
         HostEvent::Mux { group, .. } | HostEvent::MuxLost { group, .. } => {
             Some(crate::model::Route::Group(*group))
         }
+        HostEvent::Notification { surface: Some(id) } => Some(crate::model::Route::Surface(*id)),
         _ => None,
     }
 }
@@ -1115,6 +1127,9 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
         }
         HostEvent::Action { id, action } => apply_action(model, id, action),
         HostEvent::Close(id) => drop_closed(model, id, tx),
+        HostEvent::Notification { surface } => {
+            surface.is_some_and(|id| crate::tabs::focus_surface(model, id, tx))
+        }
         HostEvent::Mux { group, update } => crate::mux::apply(model, group, update, tx),
         HostEvent::MuxLost { group, reason } => crate::mux::lost(model, group, &reason, tx),
         HostEvent::Running { close, running } => {
@@ -1893,6 +1908,29 @@ mod tests {
             other => panic!("expected a split, got {other:?}"),
         };
         (model, left, right)
+    }
+
+    /// A click on a system notification reaches the window that owns the
+    /// surface it names and focuses that pane.
+    #[test]
+    fn a_notification_click_focuses_its_surface() {
+        let (mut model, left, right) = two_panes_in_one_tab();
+        let focused_surface = |model: &Model| {
+            let tab = &model.window(0).unwrap().tabs[0];
+            let mut found = None;
+            crate::tabs::walk(&tab.root, &mut |leaf| {
+                if leaf.id == tab.focused {
+                    found = Some(leaf.surface);
+                }
+            });
+            found
+        };
+        assert_eq!(focused_surface(&model), Some(right));
+        model.shared.push(HostEvent::Notification {
+            surface: Some(left),
+        });
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(focused_surface(&model), Some(left));
     }
 
     fn send(model: &mut Model, surface: SurfaceId, report: ProgramStatus) {
