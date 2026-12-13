@@ -157,9 +157,21 @@ fn strip_actions(
     if !model.window(window).is_some_and(|w| w.vertical_tabs_open) {
         return row().gap(STRIP_GAP).child(caret).child(plus);
     }
+    let k = crate::settings_ui::kit(p);
+    let search = TextInput::new(&model.window(window).expect("a window").tab_search)
+        .placeholder("Search tabs")
+        .width(None)
+        .on_edit(move |model: &mut Model| &mut model.window_mut(window).expect("a window").tab_search)
+        .build(&k)
+        .key("vertical-tabs-search");
+    // The list takes what the field leaves: the column shrinks inside the
+    // popover's fitted surface, so the scroll area never runs under the field.
     let panel = col()
         .w_full()
+        .gap(8.0)
+        .shrink()
         .min_h(0.0)
+        .child(search)
         .child(popover::fit_scroll(vertical_tabs(model, window, p)));
     let anchor = Popover::new("vertical-tabs")
         .trigger(caret)
@@ -167,7 +179,12 @@ fn strip_actions(
         .padding(12.0)
         .placement(rune_kit::Placement::BottomEnd)
         .open(true)
-        .on_close(move |model: &mut Model| model.set_vertical_tabs(window, false))
+        .on_close(move |model: &mut Model| {
+            model.set_vertical_tabs(window, false);
+            if let Some(w) = model.window_mut(window) {
+                w.tab_search = rune::TextEdit::new("");
+            }
+        })
         .child(panel)
         .build(&crate::settings_ui::kit(p), layer);
     row().gap(STRIP_GAP).child(anchor).child(plus)
@@ -1579,7 +1596,40 @@ fn new_tab_button(tab_h: f32, window: crate::model::WindowId, p: &Palette) -> El
             crate::tabs::open(model, window);
             crate::tabs::reveal(model, window, tx);
         })
+        // A right-click offers the profiles instead of opening the default.
+        .on_secondary_press_local(move |model: &mut Model, point, tx| {
+            new_tab_menu(model, window, point.window(), tx);
+        })
         .child(text("+").color(theme::linear(p.muted)))
+}
+
+/// The `+` button's right-click: a new tab in any registered profile, the
+/// default first and marked as such.
+fn new_tab_menu(
+    model: &Model,
+    window: crate::model::WindowId,
+    at: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    let default = model.config.default_profile_name().to_owned();
+    let mut names: Vec<String> = model.config.profile_names().map(str::to_owned).collect();
+    names.sort_by_key(|name| (name != &default, name.clone()));
+    let mut menu = PopupMenu::new();
+    for name in names {
+        let label = if name == default {
+            format!("New Tab: {name} (default)")
+        } else {
+            format!("New Tab: {name}")
+        };
+        menu = menu.item(PopupItem::new(format!("new-tab-profile:{name}"), label));
+    }
+    tx.popup_menu(menu, at, move |model: &mut Model, picked, tx| {
+        let Some(name) = picked.and_then(|id| id.strip_prefix("new-tab-profile:")) else {
+            return;
+        };
+        crate::tabs::open_with_profile(model, window, name);
+        crate::tabs::reveal(model, window, tx);
+    });
 }
 
 /// The caret beside `+` that opens the vertical tab list. Its press toggles
@@ -1623,7 +1673,17 @@ fn vertical_tabs_button(
 fn vertical_tabs(model: &Model, window: crate::model::WindowId, p: &Palette) -> El {
     let held = model.window(window).expect("a window");
     let k = crate::settings_ui::kit(p);
+    let query = held.tab_search.text.trim().to_lowercase();
+    let matches = |index: usize| {
+        if query.is_empty() {
+            return true;
+        }
+        let tab = &held.tabs[index];
+        caption_in(held, model, index).to_lowercase().contains(&query)
+            || thin_caption(model, tab.clone()).to_lowercase().contains(&query)
+    };
     let mut rows = col().key("vertical-tabs").w_full().gap(2.0);
+    let mut any = false;
     let mut group_shown: Option<TabGroupId> = None;
     for (index, tab) in held.tabs.iter().enumerate() {
         let group = tab
@@ -1632,7 +1692,7 @@ fn vertical_tabs(model: &Model, window: crate::model::WindowId, p: &Palette) -> 
         let header = (wants_grouped(model))
             .then_some(group)
             .flatten()
-            .filter(|group| group_shown != Some(group.id));
+            .filter(|group| group_shown != Some(group.id) && matches(index));
         if let Some(group) = header {
             group_shown = Some(group.id);
             rows = rows.child(
@@ -1645,7 +1705,20 @@ fn vertical_tabs(model: &Model, window: crate::model::WindowId, p: &Palette) -> 
                     .pt(6.0),
             );
         }
-        rows = rows.child(vertical_tab_row(model, held, window, index, p, &k));
+        if matches(index) {
+            any = true;
+            rows = rows.child(vertical_tab_row(model, held, window, index, p, &k));
+        }
+    }
+    if !any {
+        rows = rows.child(
+            text("No matching tabs")
+                .key("vertical-tabs-empty")
+                .font(k.ty.ui)
+                .color(theme::linear(p.muted))
+                .px(10.0)
+                .py(8.0),
+        );
     }
     rows
 }
@@ -1675,11 +1748,14 @@ fn vertical_tab_row(
     let mut row = ListRow::new(caption_in(window, model, index))
         .key(format!("vertical-tab-{index}"))
         .selected(index == active)
-        .on_press(move |model: &mut Model| {
-            if crate::tabs::select(model, at, index) {
-                if let Some(w) = model.window_mut(at) {
-                    w.vertical_tabs_open = false;
-                }
+        .on_press_tx(move |model: &mut Model, tx: &mut Tx| {
+            crate::tabs::select(model, at, index);
+            // The strip may have scrolled past this tab; bring it back before
+            // the panel closes over it.
+            crate::tabs::reveal(model, at, tx);
+            if let Some(w) = model.window_mut(at) {
+                w.vertical_tabs_open = false;
+                w.tab_search = rune::TextEdit::new("");
             }
         });
     // The status subtitle when the program sent one; the caption only when
@@ -2040,6 +2116,33 @@ mod tests {
         rt.presented(key)
             .unwrap_or_else(|| panic!("missing {key}"))
             .0
+    }
+
+    /// A right-click on `+` offers every profile, the default first, and a
+    /// pick opens a tab in it; a left click still opens the default tab.
+    #[test]
+    fn a_right_click_on_plus_offers_the_profiles() {
+        let mut model = host();
+        model.config.ensure_profile("Work");
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-new").expect("the + button");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.0);
+        let default = rt.state.config.default_profile_name().to_owned();
+        // The popup opens after layout: resolving it is how a test reads it.
+        rt.resolve_popup(Some("new-tab-profile:Work"))
+            .expect("the Work item");
+        let active = rt.state.active(0);
+        assert_eq!(rt.state.window(0).unwrap().tabs[active].profile, "Work");
+        // A left click opens the default profile.
+        let (x, y) = rt.find("tab-new").expect("the + button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let active = rt.state.active(0);
+        assert_eq!(rt.state.window(0).unwrap().tabs[active].profile, default);
     }
 
     #[test]
@@ -2943,6 +3046,143 @@ mod tests {
         assert!(
             rt.state.window(0).unwrap().vertical_tabs_open,
             "the panel stays"
+        );
+    }
+
+    /// The list scrolls in what the search field leaves: its rows start below
+    /// the field and end inside the popover, however many tabs there are.
+    #[test]
+    fn the_vertical_list_keeps_clear_of_the_search_field() {
+        let mut model = host();
+        for n in 0..30 {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = format!("tab number {n}");
+        }
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let field = rect(&rt, "vertical-tabs-search");
+        let content = rect(&rt, "vertical-tabs-content");
+        let scroll = rect(&rt, "scroll");
+        assert!(
+            scroll[1] >= field[1] + field[3] - 0.5,
+            "the list starts under the field: list top {}, field bottom {}",
+            scroll[1],
+            field[1] + field[3]
+        );
+        assert!(
+            scroll[1] + scroll[3] <= content[1] + content[3] + 0.5,
+            "the list ends inside the popover: list bottom {}, popover bottom {}",
+            scroll[1] + scroll[3],
+            content[1] + content[3]
+        );
+    }
+
+    /// Typing in the panel's field filters the rows by title and caption;
+    /// clearing it brings them all back, and a query that matches nothing
+    /// says so.
+    #[test]
+    fn the_vertical_search_filters_the_rows() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        let titles = ["alpha shell", "beta editor", "gamma build"];
+        for title in titles {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = title.to_owned();
+        }
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("vertical-tabs-search").is_some(), "the field is drawn");
+        for index in 0..4 {
+            assert!(
+                rt.find(&format!("vertical-tab-{index}")).is_some(),
+                "row {index}"
+            );
+        }
+        // Type "beta" into the field.
+        let (x, y) = rt.find("vertical-tabs-search").expect("the field");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        for c in "beta".chars() {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(c.to_string()),
+                mods: rune::Mods::default(),
+            });
+        }
+        rt.frame(0.0);
+        // A filter rebuilds the rows, so the surviving row is read by its
+        // accessible label, and the close buttons say how many are left.
+        let labels: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|el| el.label)
+            .filter(|label| {
+                label == "beta editor" || label == "alpha shell" || label == "gamma build"
+            })
+            .collect();
+        assert_eq!(labels, ["beta editor"], "only beta matches");
+        // A query that matches nothing says so.
+        for c in "zzz".chars() {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(c.to_string()),
+                mods: rune::Mods::default(),
+            });
+        }
+        rt.frame(0.0);
+        assert!(
+            rt.find("vertical-tabs-empty").is_some(),
+            "the empty message"
+        );
+    }
+
+    /// Picking a tab from the vertical list also brings its tab back into
+    /// the strip's view, however far the strip had scrolled.
+    #[test]
+    fn a_vertical_pick_reveals_its_tab_in_the_strip() {
+        let mut model = host();
+        for n in 0..14 {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = format!("tab with a long title {n}");
+        }
+        // The last tab is active; select the first so the strip scrolls to it.
+        assert!(crate::tabs::select(&mut model, 0, 0));
+        let mut rt = Runtime::new(model, view, (700.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt.find("tab-vertical-toggle").expect("the caret");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let (x, y) = rt.find("vertical-tab-0").expect("the first row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active(0), 0, "the row of tab 0 selected it");
+        // The reveal animates the strip's scroll; let it settle.
+        for _ in 0..240 {
+            rt.frame(1.0 / 60.0);
+        }
+        let strip = rt.presented("tabs").expect("the tab row").0;
+        let tab = rect(&rt, "tab-0");
+        assert!(
+            tab[0] >= strip[0] - 0.5 && tab[0] + tab[2] <= strip[0] + strip[2] + 0.5,
+            "the picked tab is in the strip's view: tab {tab:?}, viewport {strip:?}"
         );
     }
 

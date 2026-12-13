@@ -217,10 +217,19 @@ pub(crate) fn adopt_all(dir: &Path) -> Vec<Adopted> {
         .filter(|sock| sock.extension().and_then(|ext| ext.to_str()) == Some("sock"))
         .collect();
     socks.sort();
-    socks
-        .into_iter()
-        .filter_map(|sock| connect_and_adopt(&sock))
-        .collect()
+    // Each keeper is independent, so they are adopted at once: a slow one
+    // costs one timeout, not one per pane.
+    let adopted: Vec<Option<Adopted>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = socks
+            .iter()
+            .map(|sock| scope.spawn(move || connect_and_adopt(sock)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
+    adopted.into_iter().flatten().collect()
 }
 
 /// The shells the previous instance handed over, as panes of this one.
@@ -514,13 +523,37 @@ fn read_capped(reader: &mut BufReader<UnixStream>) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The master the keeper sends once its poll accepts the connection.
+/// macOS delivers the fd only if it is queued when recvmsg runs, so this
+/// retries instead of sleeping a fixed time: the connection being accepted
+/// is what we wait for, and the fd follows at once.
+fn wait_for_master(sock: RawFd) -> Option<RawFd> {
+    let deadline = std::time::Instant::now() + ADOPT_TIMEOUT;
+    loop {
+        let mut pollfd = libc::pollfd {
+            fd: sock,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // Short slices: a queued fd is taken at once, and the keeper gets a
+        // moment to accept between tries.
+        let ready = unsafe { libc::poll(&mut pollfd, 1, 20) };
+        if ready > 0 {
+            if let Some(fd) = recv_master(sock) {
+                return Some(fd);
+            }
+            return None;
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
+
 fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     let stream = UnixStream::connect(sock).ok()?;
     stream.set_read_timeout(Some(ADOPT_TIMEOUT)).ok()?;
-    // macOS delivers the fd only if it is queued when recv_master runs; let
-    // the keeper's poll accept and send first.
-    std::thread::sleep(Duration::from_millis(200));
-    let fd = recv_master(stream.as_raw_fd())?;
+    let fd = wait_for_master(stream.as_raw_fd())?;
     // Owned from here, so a failed adoption closes the master instead of
     // leaking it; the keeper's dup keeps the shell alive either way.
     let master = unsafe { File::from_raw_fd(fd) };
@@ -1002,6 +1035,7 @@ mod tests {
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
             panic!("the keeper never answered");
         };
+
         assert_eq!(adopted.shell, shell);
         assert_eq!(adopted.title, "OC | Salvage\ncodebase");
         assert_eq!(

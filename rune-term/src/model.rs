@@ -39,6 +39,8 @@ pub struct Window {
     pub(crate) menu_built: Option<std::time::Instant>,
     /// The caret's vertical tab panel is open in this window.
     pub vertical_tabs_open: bool,
+    /// The panel's search field, filtering its rows by title and caption.
+    pub tab_search: rune::TextEdit,
 }
 
 impl Window {
@@ -61,6 +63,7 @@ impl Window {
             menu_shape: None,
             menu_built: None,
             vertical_tabs_open: false,
+            tab_search: rune::TextEdit::new(""),
         }
     }
 }

@@ -963,6 +963,22 @@ mod tests {
         }
     }
 
+    /// The key goes through the pane's own menu item, not the chord, so this
+    /// runs on every platform: a new local tab lands right after the active
+    /// one and takes focus.
+    #[test]
+    fn a_new_tab_lands_after_the_active_one_and_takes_focus() {
+        let mut model = host();
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        assert_eq!(model.window(0).unwrap().tabs.len(), 3);
+        assert!(crate::tabs::select(&mut model, 0, 1));
+        // The menu's New Tab item, as a pick.
+        context_action(&mut model, 0, "new-tab", &mut rune::Tx::default());
+        assert_eq!(model.window(0).unwrap().tabs.len(), 4);
+        assert_eq!(model.active(0), 2, "the new tab follows the active one");
+    }
+
     fn sized(model: &mut Model) {
         let host = model.terminal.focus_primary_mut().unwrap();
         host.cell_px = (10, 20);
