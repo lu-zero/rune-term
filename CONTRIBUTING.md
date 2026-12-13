@@ -87,6 +87,29 @@ cargo test -p rune-term --no-default-features --test headless
 `just test-headless` adds the headless snapshots;
 `cargo build --release -p rune-term` checks the full link.
 
+## Commit messages
+
+Every commit uses [Conventional Commits](https://www.conventionalcommits.org/):
+`type(scope): subject`. The subject is a sentence fragment, lowercase, with no
+trailing period, saying what the commit does; the body says why.
+
+Types in use: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`,
+`build`, `ci`, `style`, `revert`. The scope names the crate or the module the
+change is in: `chrome`, `mux`, `tabs`, `delegate`, `handover`, `link`,
+`settings`, `cli`, `docs`, `deps`, and so on.
+
+```
+fix(mux): a new window takes focus even when not marked active
+feat(chrome): offer the profiles on a right-click of +
+docs(status): note per-pane dots from nested records
+chore(deps): pin Rune at dev checkpoint 7327a8767
+```
+
+A commit that breaks an API or a config format says so with `!` after the
+type or scope (`refactor(el)!: ...`) and a `BREAKING CHANGE:` line in the body.
+An agent-assisted commit also carries `Assisted-by: <agent>:<model>` as its
+last trailer - see `AGENTS.md`.
+
 ## Site and generated docs
 
 `just shots` regenerates the captures in `docs/images`. `just site` stages

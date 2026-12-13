@@ -25,6 +25,9 @@ images, IME, search, selection and sprites are now implemented.
   go-ahead so more fixes and improvements can land in the same release.
 - `docs/todo/` is committed. It is the design, so nothing cites it as
   scratch and nothing gitignores it.
+- Every commit message is a Conventional Commit, `type(scope): subject`, as
+  `CONTRIBUTING.md` says; a plain `fix`, `feat`, `test`, `docs` or `chore`
+  with the crate or module as its scope.
 - A commit you assisted carries `Assisted-by: <agent>:<model>` naming the
   agent that actually did the work, e.g. `Assisted-by: Vibe:mistral-large-4`;
   never copy the example verbatim. Never add `Co-Authored-By` or a
