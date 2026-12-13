@@ -63,6 +63,58 @@ impl Via {
     }
 }
 
+/// One pane's program text: its OSC title and its OSC 7501 records, kept by
+/// the multiplexer's pane id so they survive the pane's surface being
+/// recreated, and written to the session snapshot on exit.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PaneText {
+    /// The multiplexer's pane id.
+    pub pane: u32,
+    /// The pane's OSC 0/2 title.
+    #[serde(default)]
+    pub title: String,
+    /// The pane's root OSC 7501 record.
+    #[serde(default)]
+    pub status: Option<crate::chrome::TabStatus>,
+    /// The pane's latest nested record: its id and its status.
+    #[serde(default)]
+    pub nested: Option<(String, crate::chrome::TabStatus)>,
+}
+
+/// A pane's program text, keyed by its pane id so it survives the surface.
+fn pane_text(
+    terminal: &rune_term_core::terminal::Terminal,
+    pane_status: &HashMap<SurfaceId, crate::chrome::TabStatus>,
+    pane_nested: &HashMap<SurfaceId, (String, crate::chrome::TabStatus)>,
+    pane: u32,
+    id: SurfaceId,
+) -> Option<PaneText> {
+    let title = terminal
+        .get(id)
+        .map(|host| host.title.clone())
+        .unwrap_or_default();
+    let status = pane_status.get(&id).cloned();
+    let nested = pane_nested.get(&id).cloned();
+    if title.is_empty() && status.is_none() && nested.is_none() {
+        None
+    } else {
+        Some(PaneText {
+            pane,
+            title,
+            status,
+            nested,
+        })
+    }
+}
+
+fn stash_text(mux: &mut Mux, pane: u32, text: Option<PaneText>) {
+    if let Some(text) = text {
+        mux.saved_text.insert(pane, text);
+    } else {
+        mux.saved_text.remove(&pane);
+    }
+}
+
 pub(crate) struct Mux {
     pub group: TabGroupId,
     target: Target,
@@ -81,6 +133,9 @@ pub(crate) struct Mux {
     /// Input modes saved at the last exit, replayed into each pane's fresh
     /// surface on the first listing after a reattach.
     saved_modes: HashMap<u32, (u32, u8)>,
+    /// Each pane's title and status records, keyed by the multiplexer's pane
+    /// id so they survive the pane's surface being recreated.
+    saved_text: HashMap<u32, PaneText>,
     /// The surface of each pane in a shown window.
     surfaces: HashMap<u32, SurfaceId>,
     hidden: BTreeSet<u32>,
@@ -160,6 +215,30 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                     },
                 )
                 .collect();
+            let mut texts: HashMap<u32, PaneText> = mux.saved_text.clone();
+            for (&pane, &id) in mux.surfaces.iter() {
+                let title = model
+                    .terminal
+                    .get(id)
+                    .map(|host| host.title.clone())
+                    .unwrap_or_default();
+                let status = model.pane_status.get(&id).cloned();
+                let nested = model.pane_nested.get(&id).cloned();
+                if title.is_empty() && status.is_none() && nested.is_none() {
+                    texts.remove(&pane);
+                } else {
+                    texts.insert(
+                        pane,
+                        PaneText {
+                            pane,
+                            title,
+                            status,
+                            nested,
+                        },
+                    );
+                }
+            }
+            let texts = texts.into_values().collect();
             Some(crate::session_state::SavedSession {
                 program: mux.target.program.name().to_owned(),
                 host: mux.target.host.clone(),
@@ -168,6 +247,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 transport: transport.to_owned(),
                 index,
                 modes,
+                texts,
             })
         })
         .collect()
@@ -208,6 +288,11 @@ pub(crate) fn restore_saved(model: &mut Model) {
                         .modes
                         .iter()
                         .map(|pane| (pane.pane, (pane.mode, pane.kitty)))
+                        .collect();
+                    mux.saved_text = saved
+                        .texts
+                        .iter()
+                        .map(|text| (text.pane, text.clone()))
                         .collect();
                 }
             }
@@ -602,6 +687,7 @@ fn attach_via(
         windows: Vec::new(),
         restored: false,
         saved_modes: HashMap::new(),
+        saved_text: HashMap::new(),
         surfaces: HashMap::new(),
         hidden: BTreeSet::new(),
         slot: None,
@@ -1154,6 +1240,24 @@ fn sync_tabs(model: &mut Model, index: usize) {
             }
         }
     }
+    // A rebuilt tab takes its title and status from what its panes last
+    // reported: the surfaces may be fresh ones, but open_pane restored their
+    // text by pane id.
+    let followed: Vec<SurfaceId> = model
+        .window(at)
+        .map(|window| {
+            window
+                .tabs
+                .iter()
+                .filter(|tab| tab.group == Some(group))
+                .filter_map(crate::tabs::surface_of)
+                .collect()
+        })
+        .unwrap_or_default();
+    for surface in followed {
+        crate::tabs::follow_pane(model, surface);
+        crate::tabs::refresh_status(model, surface);
+    }
     let found = selected.and_then(|(group, window, surface)| {
         model.window(at)?.tabs.iter().position(|tab| match window {
             Some(_) => tab.group == group && tab.window == window,
@@ -1268,6 +1372,7 @@ fn open_pane(
     // does not replay the escapes that set them, and a re-shown window's
     // panes kept running with theirs.
     let saved = mux.saved_modes.remove(&pane);
+    let saved_text = mux.saved_text.remove(&pane);
     model.shared.route_to_mux(id, mux.input.clone(), pane);
     let mut panes = mux.panes.lock().expect("panes");
     if let Some(early) = panes.early.remove(&pane) {
@@ -1281,6 +1386,23 @@ fn open_pane(
     panes.sizes.insert(pane, (cols, rows));
     drop(panes);
     mux.surfaces.insert(pane, id);
+    // The pane's program text comes back with its pane id: the tab it belongs
+    // to is labelled with what the program last reported.
+    if let Some(text) = saved_text {
+        if !text.title.is_empty() {
+            if let Some(host) = model.terminal.get_mut(id) {
+                host.title = text.title;
+            }
+        }
+        if let Some(status) = text.status {
+            model.pane_status.insert(id, status);
+        }
+        if let Some(nested) = text.nested {
+            model.pane_nested.insert(id, nested);
+        }
+        crate::tabs::follow_pane(model, id);
+        crate::tabs::refresh_status(model, id);
+    }
     id
 }
 
@@ -1293,6 +1415,16 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
     }
     // tmux reuses pane ids; a new pane must not inherit the dead one's modes.
     mux.saved_modes.remove(&pane);
+    // The pane's program text stays with its pane id, not the dead surface's:
+    // a re-shown window's pane comes back labelled with what it last reported.
+    let text = pane_text(
+        &model.terminal,
+        &model.pane_status,
+        &model.pane_nested,
+        pane,
+        id,
+    );
+    stash_text(mux, pane, text);
     mux.surfaces.remove(&pane);
     model.shared.forget(id);
     if model.terminal.remove(id).is_some() {
@@ -1464,6 +1596,7 @@ pub(crate) fn hide(model: &mut Model, index: usize) {
         .map(|one| tmux::panes(&one.layout))
         .unwrap_or_default();
     let mut live = mux.panes.lock().expect("panes");
+    let mut torn_down: Vec<(u32, SurfaceId)> = Vec::new();
     for pane in panes {
         // The panes keep running with their modes set; a fresh surface here
         // or after a restart starts from the saved ones.
@@ -1472,7 +1605,22 @@ pub(crate) fn hide(model: &mut Model, index: usize) {
         }
         live.live.remove(&pane);
         live.sizes.remove(&pane);
-        mux.surfaces.remove(&pane);
+        if let Some(id) = mux.surfaces.remove(&pane) {
+            torn_down.push((pane, id));
+        }
+    }
+    drop(live);
+    // The program text stays with the pane id as well: the re-shown window's
+    // tab comes back labelled with what the program last reported.
+    for (pane, id) in torn_down {
+        let text = pane_text(
+            &model.terminal,
+            &model.pane_status,
+            &model.pane_nested,
+            pane,
+            id,
+        );
+        stash_text(mux, pane, text);
     }
 }
 
@@ -2284,6 +2432,7 @@ mod tests {
             windows: Vec::new(),
             restored: false,
             saved_modes: HashMap::new(),
+            saved_text: HashMap::new(),
             surfaces: HashMap::new(),
             hidden: BTreeSet::new(),
             slot: None,
@@ -2824,6 +2973,107 @@ mod tests {
 
     /// A reattach replays the pane's saved modes into its fresh surface: the
     /// escapes that set them are not part of what tmux replays.
+    /// A pane's title and OSC 7501 records are keyed by the multiplexer's pane
+    /// id, so they survive the pane's surface being recreated — a re-shown
+    /// window's tab comes back labelled with what the program last reported.
+    #[test]
+    fn a_recreated_pane_keeps_its_title_and_status() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let pane = surface_of(&model);
+        deliver(
+            &model.muxes[0].panes,
+            &model.shared,
+            0,
+            b"\x1b]2;rerun\x07\x1b]7501;state=working:app=maki:title=cmVydW4=:msg=YnVzeQ==\x07",
+        );
+        delegate::poll(&mut model, 0.0, &mut Tx::default());
+        let at = model
+            .window(0)
+            .unwrap()
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .expect("the session's tab");
+        assert_eq!(model.window(0).unwrap().tabs[at].title, "rerun");
+        assert!(
+            model.window(0).unwrap().tabs[at].status.is_some(),
+            "the report reached the tab"
+        );
+
+        // The pane's surface is recreated, as a re-shown window does.
+        let mark = model.terminal.get(pane).unwrap().mark;
+        release(&mut model, 0, 0, pane);
+        let recreated = open_pane(&mut model, 0, 0, mark, 80, 24);
+        assert_ne!(recreated, pane, "the surface is a new one");
+        // As sync_tabs does when it rebuilds the tab around the new surface.
+        let window = model.window_mut(0).unwrap();
+        let tab = &mut window.tabs[at];
+        if let crate::chrome::Node::Leaf(leaf) = &mut tab.root {
+            leaf.surface = recreated;
+        }
+        crate::tabs::follow_pane(&mut model, recreated);
+        crate::tabs::refresh_status(&mut model, recreated);
+
+        let tab = &model.window(0).unwrap().tabs[at];
+        assert_eq!(tab.title, "rerun", "the title survived the recreation");
+        let status = tab.status.as_ref().expect("the status survived");
+        assert_eq!(status.title, "rerun");
+        assert_eq!(status.subtitle, "working · busy");
+    }
+
+    /// Hiding a window tears its panes' surfaces down too; their program text
+    /// is stashed by pane id, and the re-shown window's rebuilt tab is labelled
+    /// from it again.
+    #[test]
+    fn a_hidden_window_comes_back_with_its_tabs_text() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let pane = surface_of(&model);
+        deliver(
+            &model.muxes[0].panes,
+            &model.shared,
+            0,
+            b"\x1b]2;rerun\x07\x1b]7501;state=working:app=maki:title=cmVydW4=:msg=YnVzeQ==\x07",
+        );
+        delegate::poll(&mut model, 0.0, &mut Tx::default());
+        let at = model
+            .window(0)
+            .unwrap()
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .expect("the session's tab");
+        assert_eq!(model.window(0).unwrap().tabs[at].title, "rerun");
+        assert!(model.window(0).unwrap().tabs[at].status.is_some());
+
+        crate::tabs::close(&mut model, 0, at, &mut Tx::default());
+        let stashed = model.muxes[0]
+            .saved_text
+            .get(&0)
+            .expect("the hidden pane's text was stashed by pane id");
+        assert_eq!(stashed.title, "rerun");
+        assert!(stashed.status.is_some());
+        assert!(!model.muxes[0].surfaces.contains_key(&0));
+
+        assert!(show(&mut model, &format!("{}:0", group.0)));
+        let tab = &model.window(0).unwrap().tabs[at];
+        assert_ne!(
+            crate::tabs::surface_of(tab).unwrap(),
+            pane,
+            "the re-shown pane has a fresh surface"
+        );
+        assert_eq!(tab.title, "rerun", "the rebuilt tab got its title back");
+        let status = tab
+            .status
+            .as_ref()
+            .expect("the rebuilt tab got its status back");
+        assert_eq!(status.title, "rerun");
+        assert_eq!(status.subtitle, "working · busy");
+    }
+
     #[test]
     fn a_reattached_pane_gets_its_saved_modes() {
         let mut first = model();

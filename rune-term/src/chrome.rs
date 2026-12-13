@@ -35,6 +35,9 @@ const GROUP_LABEL_H: f32 = 18.0;
 /// A notice's width: wide enough for a shell command or a path, narrower
 /// than the smallest useful window.
 const NOTICE_WIDTH: f32 = 420.0;
+/// The vertical tab list's width: a third wider than the popover's
+/// 320 point default, so a title and its caption fit on one row.
+const VERTICAL_TABS_W: f32 = 320.0 * 4.0 / 3.0;
 /// Where the notice stack ends: clear of the window's bottom edge and of
 /// the pane below the strip.
 const NOTICE_BOTTOM: f32 = 48.0 + TITLEBAR_H;
@@ -95,17 +98,17 @@ pub(crate) fn titlebar_height(model: &Model, id: crate::model::WindowId) -> f32 
     }
 }
 
-/// The narrowest tab still fits its dots, five characters and a close button.
-const TAB_MIN: f32 = TAB_OVERHEAD + 5.0 * TAB_CHAR_W;
-/// How far the tabs may extend past the holder before they narrow again: 2x.
-const TAB_SCROLL_LIMIT: f32 = 2.0;
-/// Room a tab needs for its close button, padding and gaps, plus one text column.
-const TAB_OVERHEAD: f32 = 44.0;
+/// The fewest characters of text a tab always fits.
+const TAB_MIN_CHARS: f32 = 9.0;
+/// The narrowest tab: nine characters of text, a close button and padding.
+const TAB_MIN: f32 = TAB_OVERHEAD + TAB_MIN_CHARS * TAB_CHAR_W;
+/// Room a tab needs around its text: padding, the close button, a status dot.
+const TAB_OVERHEAD: f32 = 58.0;
 const TAB_CHAR_W: f32 = 7.4;
 /// The width a collapsed group takes: enough for a few short titles.
 const COLLAPSED_TAB_W: f32 = TAB_MIN * 1.5;
 /// Between the strip's items.
-const STRIP_GAP: f32 = 6.0;
+const STRIP_GAP: f32 = 3.0;
 /// Travel before a press on the strip becomes a drag; less is a click.
 const DRAG_START: f32 = 4.0;
 pub(crate) const TAB_PAD_X: f32 = 14.0;
@@ -160,7 +163,7 @@ fn strip_actions(
         .child(popover::fit_scroll(vertical_tabs(model, window, p)));
     let anchor = Popover::new("vertical-tabs")
         .trigger(caret)
-        .width(320.0)
+        .width(VERTICAL_TABS_W)
         .padding(12.0)
         .placement(rune_kit::Placement::BottomEnd)
         .open(true)
@@ -652,7 +655,8 @@ fn tab_strip(
     let leading = insets.leading.max(cx.titlebar_inset());
     let tab_h = tab_box_height(h);
     let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
-    let mut strip = row();
+    // One gap between every strip child, the same the width budget counts.
+    let mut strip = row().gap(STRIP_GAP);
     let held = model.window(window).expect("a window");
     let active = held.active;
     let tabs = &held.tabs;
@@ -768,7 +772,8 @@ fn grouped_tab_strip(
     let leading = insets.leading.max(cx.titlebar_inset());
     let h = band_height(insets.height);
     let bar = title_strip(h, leading, insets.trailing, theme::linear(p.tab_bg));
-    let mut strip = row();
+    // One gap between every block, the same the width budget counts.
+    let mut strip = row().gap(STRIP_GAP);
     let window = model.window(at).expect("a window");
     let tab_h = group_tab_h_in(model, window);
     let active = window.active;
@@ -1180,29 +1185,50 @@ fn dot_stack(mut dots: Vec<El>, count: usize, key: String, p: &Palette) -> El {
     stack
 }
 
-/// The width a tab's text asks for, clamped as iTerm2 clamps its desired width.
-fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
-    let title = caption_in(window, model, index).chars().count();
-    let subtitle = if matches!(
+/// Whether the tab style draws the subtitle line under the title.
+fn shows_subtitle(model: &Model) -> bool {
+    matches!(
         model.config.settings.tab_style,
         crate::settings::TabStyle::Detailed | crate::settings::TabStyle::Grouped
-    ) {
+    )
+}
+
+/// The subtitle's characters, when the style draws it.
+fn subtitle_chars(model: &Model, window: &Window, index: usize) -> usize {
+    if shows_subtitle(model) {
         window.tabs[index]
             .status
             .as_ref()
             .map_or(0, |status| status.subtitle.chars().count())
     } else {
         0
-    };
-    (title.max(subtitle) as f32 * TAB_CHAR_W + TAB_OVERHEAD).max(TAB_MIN)
+    }
 }
 
-/// The cap depends on how many tabs share the bar: an equal share, never less
-/// than twice the minimum. A strip too dense for half its tabs at twice the
-/// minimum gets a doubled allowance and scrolls instead of squeezing further.
-/// The widths the tabs take: their desired widths clamped to an equal share
-/// of what the strip holds, grown to fill the bar. `reserved` is what
-/// collapsed groups take beside the tabs, freed when they expand again.
+/// The characters a tab's text shows: the wider of its title and its subtitle
+/// when the style draws both, else the title.
+fn tab_text_chars(model: &Model, window: &Window, index: usize) -> usize {
+    caption_in(window, model, index)
+        .chars()
+        .count()
+        .max(subtitle_chars(model, window, index))
+}
+
+/// The width a tab's text asks for.
+fn tab_desired(model: &Model, window: &Window, index: usize) -> f32 {
+    tab_text_chars(model, window, index) as f32 * TAB_CHAR_W + TAB_OVERHEAD
+}
+
+/// The widths the tabs take. The minimum fits nine characters of text, or the
+/// largest subtitle any tab shows when the style draws subtitles, so the
+/// widest subtitle fits. When the bar can give every tab that minimum, each tab
+/// keeps its desired width — so a fully populated one fits — and the leftover
+/// is spread equally so the bar is filled exactly, never overflowing. When the
+/// desired widths together overflow the bar, they are clamped between the
+/// minimum and the median desired width — uniform enough that one long title
+/// does not crowd out the rest — and the scroll row carries the overflow.
+/// `reserved` is what collapsed groups take beside the tabs, freed when they
+/// expand again.
 fn tab_widths(
     model: &Model,
     window: &Window,
@@ -1210,65 +1236,94 @@ fn tab_widths(
     indices: &[usize],
     reserved: f32,
 ) -> Vec<f32> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
     // The strip row is what the tabs share: the bar has already taken the
     // chrome padding and the caret and `+` pinned after it.
     let holder = cx.layout_size("tabs").map_or(800.0, |size| size[0]);
-    let gaps = STRIP_GAP * indices.len().saturating_sub(1) as f32;
     // The group labels sit beside their tabs and take their own width, as
     // their last layout measured. The grouped style rows them above the tabs
-    // and needs none of it here.
-    let labels = if wants_grouped(model) {
-        0.0
-    } else {
-        crate::tabs::blocks(&window.tabs)
-            .iter()
-            .filter_map(|block| {
-                let group = window.tabs[block.start]
-                    .group
-                    .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))?;
-                Some(
-                    cx.layout_size(&format!("tab-group-{}", group.label))
-                        .map_or(0.0, |size| size[0])
-                        + STRIP_GAP,
-                )
-            })
-            .sum::<f32>()
-    };
-    let n = indices.len().max(1) as f32;
-    let mut available = (holder - gaps - labels - reserved).max(0.0);
-    if available < n * TAB_MIN {
-        available *= TAB_SCROLL_LIMIT;
+    // and needs none of it here. Every strip child — tab or label — is
+    // separated by the row's one gap, so budget gaps for all of them.
+    let mut label_w = 0.0;
+    let mut labels = 0usize;
+    if !wants_grouped(model) {
+        for block in crate::tabs::blocks(&window.tabs) {
+            if let Some(group) = window.tabs[block.start]
+                .group
+                .and_then(|id| window.tab_groups.iter().find(|group| group.id == id))
+            {
+                label_w += cx
+                    .layout_size(&format!("tab-group-{}", group.label))
+                    .map_or(0.0, |s| s[0]);
+                labels += 1;
+            }
+        }
     }
-    let max_tab = (available / n).max(TAB_MIN * 2.0);
+    let items = indices.len() + labels;
+    let gaps = STRIP_GAP * items.saturating_sub(1) as f32;
+    let n = indices.len() as f32;
+    let available = (holder - gaps - label_w - reserved).max(0.0);
+    let share = available / n;
     let desired: Vec<f32> = indices
         .iter()
         .map(|&index| tab_desired(model, window, index))
         .collect();
-    let mut widths: Vec<f32> = desired
+    // The minimum width fits nine characters, or the largest subtitle any tab
+    // shows when the style draws subtitles — so the widest subtitle fits.
+    let max_sub = indices
         .iter()
-        .map(|width| width.clamp(TAB_MIN, max_tab))
-        .collect();
-    let mut spare = available - widths.iter().sum::<f32>();
-    while spare > 0.5 {
-        let eligible: Vec<usize> = (0..widths.len())
-            .filter(|&index| widths[index] < max_tab)
+        .map(|&index| subtitle_chars(model, window, index))
+        .max()
+        .unwrap_or(0) as f32;
+    let min_w = TAB_OVERHEAD + TAB_MIN_CHARS.max(max_sub) * TAB_CHAR_W;
+    if share >= min_w {
+        // Room for the minimum each: keep the desired widths (capped at the
+        // share or the widest desire, whichever is larger, so a fully
+        // populated tab fits) and grow the rest equally to fill the bar.
+        let cap = share.max(desired.iter().copied().fold(0.0, f32::max));
+        let mut widths: Vec<f32> = desired
+            .iter()
+            .map(|width| width.clamp(min_w, cap))
             .collect();
-        if eligible.is_empty() {
-            break;
+        let mut spare = available - widths.iter().sum::<f32>();
+        if spare > 0.0 {
+            while spare > 0.5 {
+                let eligible: Vec<usize> = (0..widths.len())
+                    .filter(|&index| widths[index] < cap)
+                    .collect();
+                if eligible.is_empty() {
+                    break;
+                }
+                let share_spare = spare / eligible.len() as f32;
+                let mut grown = 0.0;
+                for index in eligible {
+                    let take = share_spare.min(cap - widths[index]);
+                    widths[index] += take;
+                    grown += take;
+                }
+                if grown <= 0.0 {
+                    break;
+                }
+                spare -= grown;
+            }
+            return widths;
         }
-        let share = spare / eligible.len() as f32;
-        let mut grown = 0.0;
-        for index in eligible {
-            let take = share.min(max_tab - widths[index]);
-            widths[index] += take;
-            grown += take;
-        }
-        if grown <= 0.0 {
-            break;
-        }
-        spare -= grown;
     }
-    widths
+    // Tight: the cap is the median desired width, so one long title cannot
+    // make its tab wider than the rest; the minimum floors it.
+    let mut sorted = desired.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = match sorted.len() {
+        odd if odd % 2 == 1 => sorted[odd / 2],
+        even => (sorted[even / 2 - 1] + sorted[even / 2]) / 2.0,
+    };
+    let cap = median.max(min_w);
+    desired
+        .iter()
+        .map(|width| width.clamp(min_w, cap))
+        .collect()
 }
 
 /// The width a collapsed block takes: its label with the count, above the
@@ -2094,6 +2149,185 @@ mod tests {
         assert!(
             widths.iter().sum::<f32>() <= holder + 1.0,
             "the strip does not overflow: {widths:?} in {holder}"
+        );
+    }
+
+    /// One gap between every pair of strip items — tab or group label, within
+    /// a group or across the block boundary — and the tabs fill the bar: no
+    /// dead space after the last one.
+    #[test]
+    fn tabs_have_one_uniform_gap_and_fill_the_bar() {
+        for grouped in [false, true] {
+            let mut model = host();
+            if grouped {
+                model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+            }
+            let g1 = crate::chrome::TabGroupId(7);
+            let g2 = crate::chrome::TabGroupId(8);
+            if grouped {
+                for (id, label) in [(g1, "0@thalia"), (g2, "33@thalia")] {
+                    model.window_mut(0).unwrap().tab_groups.push(crate::chrome::TabGroup {
+                        id,
+                        label: label.into(),
+                        collapsed: false,
+                        lost: false,
+                    });
+                }
+            }
+            let titles = ["rune-term", "maki", "opencode", "claude"];
+            model.window_mut(0).unwrap().tabs[0].title = titles[0].into();
+            model.window_mut(0).unwrap().tabs[0].group = Some(g1);
+            for (k, title) in titles[1..].iter().enumerate() {
+                crate::tabs::open(&mut model, 0);
+                let index = model.window(0).unwrap().tabs.len() - 1;
+                model.window_mut(0).unwrap().tabs[index].title = (*title).to_owned();
+                model.window_mut(0).unwrap().tabs[index].group = Some(if k < 2 { g1 } else { g2 });
+            }
+            let mut rt = Runtime::new(model, view, (1450.0, 500.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.0);
+            rt.frame(0.0);
+            let tabs = rt.presented("tabs").expect("the tab row").0;
+            let mut items: Vec<(f32, f32)> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|el| {
+                    let key = el.key?;
+                    let is_tab = key
+                        .strip_prefix("tab-")
+                        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()));
+                    let is_label = !grouped && key.starts_with("tab-group-");
+                    (is_tab || is_label).then_some((el.rect[0], el.rect[2]))
+                })
+                .collect();
+            items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            for pair in items.windows(2) {
+                let gap = pair[1].0 - (pair[0].0 + pair[0].1);
+                assert!(
+                    (gap - STRIP_GAP).abs() < 0.5,
+                    "grouped={grouped}: gap between strip items is {gap}, not {STRIP_GAP}"
+                );
+            }
+            let last_end = items.last().unwrap().0 + items.last().unwrap().1;
+            assert!(
+                (tabs[0] + tabs[2] - last_end).abs() < 1.5,
+                "grouped={grouped}: the tabs do not fill the bar: last item ends {last_end:.1} of {:.1}",
+                tabs[0] + tabs[2]
+            );
+        }
+    }
+
+    /// With room in the bar, a fully populated tab keeps its whole title
+    /// instead of truncating at the equal share, and the bar still fills.
+    #[test]
+    fn a_fully_populated_tab_fits_when_the_bar_has_room() {
+        let mut model = host();
+        model.window_mut(0).unwrap().tabs[0].title = "vibe-rs".into();
+        for title in ["opencode", "a-very-long-session-title-here"] {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = title.into();
+        }
+        let mut rt = Runtime::new(model, view, (700.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let tabs = rt.presented("tabs").expect("the tab row").0;
+        let label = rect(&rt, "tab-label-2");
+        assert!(
+            label[2] >= 28.0 * TAB_CHAR_W - 1.0,
+            "the long title truncates: label {:.1} of {:.1}",
+            label[2],
+            28.0 * TAB_CHAR_W
+        );
+        let last = rect(&rt, "tab-2");
+        assert!(
+            (tabs[0] + tabs[2] - (last[0] + last[2])).abs() < 1.5,
+            "the bar is not filled: last tab ends {:.1} of {:.1}",
+            last[0] + last[2],
+            tabs[0] + tabs[2]
+        );
+    }
+
+    /// In a style that draws subtitles, the minimum width fits the largest
+    /// subtitle present, so no tab truncates it.
+    #[test]
+    fn the_minimum_width_fits_the_largest_subtitle() {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Detailed;
+        model.window_mut(0).unwrap().tabs[0].title = "rune-term".into();
+        for _ in 1..10 {
+            crate::tabs::open(&mut model, 0);
+        }
+        // The widest subtitle among the tabs.
+        model.window_mut(0).unwrap().tabs[4].status = Some(crate::chrome::TabStatus {
+            subtitle: "working · opencode".into(),
+            indicator: "working".into(),
+            ..Default::default()
+        });
+        let mut rt = Runtime::new(model, view, (500.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let widths: Vec<f32> = (0..10).map(|i| rect(&rt, &format!("tab-{i}"))[2]).collect();
+        let min_needed = TAB_OVERHEAD + 18.0 * TAB_CHAR_W;
+        assert!(
+            widths.iter().all(|w| *w >= min_needed - 1.0),
+            "a tab is narrower than the largest subtitle needs: {widths:?} vs {min_needed:.1}"
+        );
+        let subtitle = rect(&rt, "tab-subtitle-4");
+        assert!(
+            subtitle[2] >= 18.0 * TAB_CHAR_W - 1.0,
+            "the subtitle truncates: {:.1}",
+            subtitle[2]
+        );
+    }
+
+    /// In a dense strip the cap is the median desired width, so every tab is
+    /// the same width and still fits the nine-character minimum; the overflow
+    /// scrolls.
+    #[test]
+    fn a_dense_strip_caps_every_tab_at_the_median() {
+        let titles = [
+            "rune-term",
+            "rune-term",
+            "claude",
+            "let's review this PR",
+            "mneme",
+            "OC | Evaluating",
+            "mneme",
+            "claude",
+            "mneme",
+            "claude",
+            "OC | PHOTON impl",
+        ];
+        let mut model = host();
+        model.window_mut(0).unwrap().tabs[0].title = titles[0].into();
+        for title in &titles[1..] {
+            crate::tabs::open(&mut model, 0);
+            let index = model.window(0).unwrap().tabs.len() - 1;
+            model.window_mut(0).unwrap().tabs[index].title = (*title).to_owned();
+        }
+        let mut rt = Runtime::new(model, view, (1100.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let widths: Vec<f32> = (0..titles.len())
+            .map(|i| rect(&rt, &format!("tab-{i}"))[2])
+            .collect();
+        let min = widths.iter().copied().fold(f32::MAX, f32::min);
+        let max = widths.iter().copied().fold(0.0, f32::max);
+        assert!(
+            min >= TAB_MIN - 0.5,
+            "a tab fits less than nine characters: {widths:?}"
+        );
+        assert!(
+            max - min < 1.5,
+            "the cap is not the median, tabs differ: {widths:?}"
+        );
+        // The minimum tab really shows nine characters.
+        let label = rect(&rt, "tab-label-3");
+        assert!(
+            label[2] >= TAB_MIN_CHARS * TAB_CHAR_W - 1.0,
+            "the minimum tab shows less than nine characters: {:.1}",
+            label[2]
         );
     }
 

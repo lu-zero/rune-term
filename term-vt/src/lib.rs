@@ -1512,7 +1512,16 @@ impl Surface {
         let mut link: Option<String> = None;
         out.push_str("\x1b[0m");
 
-        for line in -history..=last {
+        // Blank rows before the first content are nothing to restore - a
+        // cleared screen is all of them - so the replay starts at the first
+        // line that has something.
+        let first = (-history..=last)
+            .find(|&line| {
+                let row = &grid[Line(line)];
+                (0..cols).any(|col| !row[PosColumn(col)].is_empty())
+            })
+            .unwrap_or(last);
+        for line in first..=last {
             let row = &grid[Line(line)];
             let wrapped = row[PosColumn(cols - 1)]
                 .cell_flags()
