@@ -1163,16 +1163,17 @@ fn tab_el(
                     .unwrap_or_else(|| theme::linear(p.accent));
                 let current = window.tabs[index].mru == Some(surface);
                 let size = if current { 8.0 } else { 6.0 };
-                // The bell takes the dot's place at the same 8 points, so
-                // ringing it swaps what is drawn without changing the tab's
-                // width.
+                // The bell takes the dot's place in the same slot, so ringing
+                // it swaps what is drawn without changing the tab's width.
+                // The icon fills the slot: its 16 point viewBox at 8 points
+                // is a hairline.
                 let rang = model.terminal.get(surface).is_some_and(|host| host.bell);
                 let shown = if rang {
-                    icon(&crate::icons::BELL, 8.0).color(color)
+                    icon(&crate::icons::BELL, 12.0).color(color)
                 } else {
                     el().size(size, size).radius(size / 2.0).fill(color)
                 };
-                el().size(8.0, 8.0)
+                el().size(12.0, 12.0)
                     .center()
                     .child(shown.key(format!("tab-pane-{index}-{label}")).help(label))
             })
