@@ -927,10 +927,78 @@ mod tests {
         None
     }
 
+    /// Takes whatever a test left in its keepers dir when it ends, normally
+    /// or through a panic: a keeper nobody adopts holds its shell forever.
+    struct Drain {
+        dir: PathBuf,
+        root: Option<PathBuf>,
+        env: Option<Option<std::ffi::OsString>>,
+        _runtime: Option<std::sync::MutexGuard<'static, ()>>,
+    }
+
+    impl Drain {
+        /// Drain a dir the test hands keepers to directly.
+        fn dir(dir: PathBuf) -> Self {
+            Self {
+                dir,
+                root: None,
+                env: None,
+                _runtime: None,
+            }
+        }
+
+        /// Drain it while `XDG_RUNTIME_DIR` points at `root`, for `adopt()`.
+        fn isolated(root: PathBuf, dir: PathBuf) -> Self {
+            let runtime = RUNTIME_DIR.lock().unwrap_or_else(|err| err.into_inner());
+            let env = std::env::var_os("XDG_RUNTIME_DIR");
+            std::env::set_var("XDG_RUNTIME_DIR", &root);
+            Self {
+                dir,
+                root: Some(root),
+                env: Some(env),
+                _runtime: Some(runtime),
+            }
+        }
+    }
+
+    impl Drop for Drain {
+        fn drop(&mut self) {
+            if let Ok(entries) = fs::read_dir(&self.dir) {
+                let mut socks: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|sock| sock.extension().and_then(|ext| ext.to_str()) == Some("sock"))
+                    .collect();
+                socks.sort();
+                for sock in socks {
+                    // The keeper hands over the master and exits; dropping it hangs the shell up.
+                    let _ = connect_and_adopt(&sock);
+                    let _ = fs::remove_file(&sock);
+                }
+            }
+            if let Some(env) = self.env.take() {
+                match env {
+                    Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+                    None => std::env::remove_var("XDG_RUNTIME_DIR"),
+                }
+            }
+            match self.root.take() {
+                Some(root) => {
+                    let _ = fs::remove_dir_all(root);
+                }
+                // `Drain::dir` was given the whole test directory.
+                None => {
+                    let _ = fs::remove_dir_all(&self.dir);
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_large_scrollback_does_not_block_hand_over() {
         let dir = std::env::temp_dir().join(format!("rune-term-large-grid-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        let _drain = Drain::dir(dir.clone());
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
         let desc = term_vt::SurfaceDesc {
@@ -993,6 +1061,7 @@ mod tests {
     fn the_keeper_hands_the_master_back_for_adoption() {
         let dir = std::env::temp_dir().join(format!("rune-term-keepers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        let _drain = Drain::dir(dir.clone());
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
         let desc = term_vt::SurfaceDesc {
@@ -1090,7 +1159,6 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Each kept shell remembers the window it came from, so a restart
@@ -1099,11 +1167,9 @@ mod tests {
     fn kept_tabs_come_back_to_the_primary_window_until_a_second_can_open() {
         let root = std::env::temp_dir().join(format!("rune-term-windows-{}", std::process::id()));
         let dir = root.join("rune-term").join("keepers");
+        let _drain = Drain::isolated(root.clone(), dir.clone());
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&dir).expect("the keepers dir");
-        let _guard = RUNTIME_DIR.lock().unwrap();
-        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", &root);
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
         let desc = term_vt::SurfaceDesc {
@@ -1151,22 +1217,15 @@ mod tests {
         // the pinned Rune, so both kept tabs land in the primary window.
         assert_eq!(model.window_ids(), vec![0], "one window is open");
         assert_eq!(model.window(0).unwrap().tabs.len(), 2);
-        match previous {
-            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
-            None => std::env::remove_var("XDG_RUNTIME_DIR"),
-        }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn an_alt_screen_pane_restores_its_screen_and_modes() {
         let root = std::env::temp_dir().join(format!("rune-term-alt-{}", std::process::id()));
         let dir = root.join("rune-term").join("keepers");
+        let _drain = Drain::isolated(root.clone(), dir.clone());
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&dir).expect("the keepers dir");
-        let _guard = RUNTIME_DIR.lock().unwrap();
-        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", &root);
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
         let desc = term_vt::SurfaceDesc {
@@ -1235,11 +1294,6 @@ mod tests {
             0,
             "the restored pane opens on the live screen"
         );
-        match previous {
-            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
-            None => std::env::remove_var("XDG_RUNTIME_DIR"),
-        }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1294,11 +1348,9 @@ mod tests {
     fn a_split_tab_comes_back_as_one_tab_with_two_leaves() {
         let root = std::env::temp_dir().join(format!("rune-term-adopt-{}", std::process::id()));
         let dir = root.join("rune-term").join("keepers");
+        let _drain = Drain::isolated(root.clone(), dir.clone());
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&dir).expect("the keepers dir");
-        let _guard = RUNTIME_DIR.lock().unwrap();
-        let previous = std::env::var("XDG_RUNTIME_DIR").ok();
-        std::env::set_var("XDG_RUNTIME_DIR", &root);
         let shared = delegate::Shared::new();
         let engine = term_vt::Engine::new(shared.delegate());
         let desc = term_vt::SurfaceDesc {
@@ -1358,10 +1410,5 @@ mod tests {
         // active pane was saved leaf 2, walked second of the rebuilt tree.
         assert_eq!(tab.focused, LeafId(3));
         assert_eq!(tab.mru, crate::tabs::surface_of(&tab));
-        match previous {
-            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
-            None => std::env::remove_var("XDG_RUNTIME_DIR"),
-        }
-        let _ = fs::remove_dir_all(&root);
     }
 }
