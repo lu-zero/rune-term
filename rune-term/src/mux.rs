@@ -239,6 +239,12 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 }
             }
             let texts = texts.into_values().collect();
+            let collapsed = model
+                .window(window)?
+                .tab_groups
+                .iter()
+                .find(|group| group.id == mux.group)
+                .is_some_and(|group| group.collapsed);
             Some(crate::session_state::SavedSession {
                 program: mux.target.program.name().to_owned(),
                 host: mux.target.host.clone(),
@@ -246,12 +252,28 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 session: Some(session),
                 transport: transport.to_owned(),
                 index,
+                collapsed,
                 modes,
                 texts,
                 ssh: mux.target.ssh.clone(),
             })
         })
         .collect()
+}
+
+/// The strip's folded state, which the multiplexer does not report: a
+/// reattached group takes back the one it was saved with.
+#[cfg(feature = "pty")]
+fn restore_collapsed(model: &mut Model, group: TabGroupId, collapsed: bool) {
+    if !collapsed {
+        return;
+    }
+    for window in model.windows.values_mut() {
+        if let Some(found) = window.tab_groups.iter_mut().find(|g| g.id == group) {
+            found.collapsed = true;
+            break;
+        }
+    }
 }
 
 #[cfg(feature = "pty")]
@@ -297,6 +319,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
                         .map(|text| (text.pane, text.clone()))
                         .collect();
                 }
+                restore_collapsed(model, group, saved.collapsed);
             }
             Err(err) => {
                 let title = format!(
@@ -2451,6 +2474,50 @@ mod tests {
             new_window_pending: false,
         });
         (group, rx)
+    }
+
+    /// A collapsed group comes back collapsed, since the strip's state is
+    /// saved with the session, not rebuilt from tmux.
+    #[cfg(feature = "pty")]
+    #[test]
+    fn a_collapsed_group_is_saved_with_its_session() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
+            mux.session = Some("work".to_owned());
+        }
+        assert_eq!(snapshot(&model).first().map(|s| s.collapsed), Some(false));
+        model
+            .window_mut(0)
+            .unwrap()
+            .tab_groups
+            .iter_mut()
+            .find(|g| g.id == group)
+            .unwrap()
+            .collapsed = true;
+        assert_eq!(snapshot(&model).first().map(|s| s.collapsed), Some(true));
+    }
+
+    /// The restore half: a group that comes back takes its saved fold.
+    #[cfg(feature = "pty")]
+    #[test]
+    fn a_reattached_group_takes_back_its_folded_state() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        let folded = |model: &Model| {
+            model
+                .window(0)
+                .unwrap()
+                .tab_groups
+                .iter()
+                .find(|g| g.id == group)
+                .unwrap()
+                .collapsed
+        };
+        restore_collapsed(&mut model, group, false);
+        assert!(!folded(&model), "an unfolded save leaves the strip alone");
+        restore_collapsed(&mut model, group, true);
+        assert!(folded(&model));
     }
 
     /// One window holding one pane of the given size.

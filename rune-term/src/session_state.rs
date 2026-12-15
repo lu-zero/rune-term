@@ -34,6 +34,9 @@ pub(crate) struct SavedSession {
     pub transport: String,
     /// The tab's position when the app closed.
     pub index: usize,
+    /// Whether the group's block in the strip was collapsed.
+    #[serde(default)]
+    pub collapsed: bool,
     /// Each live pane's input modes when the app closed.
     #[serde(default)]
     pub modes: Vec<SavedPaneModes>,
@@ -83,6 +86,7 @@ mod tests {
         let saved: SavedSession = serde_json::from_str(old).expect("the old format reads");
         assert!(saved.modes.is_empty());
         assert!(saved.texts.is_empty());
+        assert!(!saved.collapsed);
     }
 
     #[test]
@@ -101,6 +105,7 @@ mod tests {
             session: Some("s".into()),
             transport: "ssh".into(),
             index: 0,
+            collapsed: true,
             modes: Vec::new(),
             texts: vec![crate::mux::PaneText {
                 pane: 3,
