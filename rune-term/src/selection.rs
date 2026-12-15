@@ -28,7 +28,8 @@ pub fn copy(model: &Model, tx: &mut Tx) {
 }
 
 /// A user paste. `Surface::paste` encodes it; a paste that could run as
-/// Enter or close a bracket waits for confirmation first.
+/// Enter waits for confirmation only when `confirm_paste` is on, and one
+/// that could close a bracket always waits.
 pub fn on_paste(model: &mut Model, text: &str, tx: &mut Tx) {
     let Some(mark) = model.terminal.focus_primary().map(|host| host.mark) else {
         return;
@@ -41,10 +42,15 @@ pub fn on_paste_to(model: &mut Model, mark: u32, text: &str, tx: &mut Tx) {
     if text.is_empty() {
         return;
     }
+    let confirm = model.config.settings.confirm_paste;
     let Some(host) = model.terminal.by_mark_mut(mark) else {
         return;
     };
-    if host.surface.paste_is_safe(text) {
+    // A paste that could run as Enter asks first unless the setting says
+    // not to; one carrying a bracketed-paste end always does.
+    let safe =
+        host.surface.paste_is_safe(text) || (!confirm && !term_vt::paste::holds_bracket_end(text));
+    if safe {
         host.surface.paste(text);
         tx.live_only();
     } else {
@@ -153,6 +159,7 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
+        rt.state.config.settings.confirm_paste = true;
         rt.update(|model, tx| {
             crate::selection::on_paste(model, "echo hi\n", tx);
         });
@@ -179,6 +186,39 @@ mod tests {
         });
         assert_eq!(rt.state.shared.take_output(), b"echo hi");
         assert!(rt.state.window(0).unwrap().pending_paste.is_none());
+    }
+
+    #[test]
+    fn a_multiline_paste_goes_through_by_default() {
+        let mut rt = Runtime::new(
+            host(),
+            crate::chrome::view,
+            (800.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|model, tx| {
+            crate::selection::on_paste(model, "echo hi\n", tx);
+        });
+        assert_eq!(rt.state.shared.take_output(), b"echo hi\r");
+        assert!(rt.state.window(0).unwrap().pending_paste.is_none());
+    }
+
+    #[test]
+    fn a_paste_holding_a_bracket_end_still_asks_with_the_setting_off() {
+        let mut rt = Runtime::new(
+            host(),
+            crate::chrome::view,
+            (800.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.state.config.settings.confirm_paste = false;
+        rt.update(|model, tx| {
+            crate::selection::on_paste(model, "\x1b[201~rm -rf /\n", tx);
+        });
+        assert!(rt.state.shared.take_output().is_empty());
+        assert!(rt.state.window(0).unwrap().pending_paste.is_some());
     }
 
     #[test]

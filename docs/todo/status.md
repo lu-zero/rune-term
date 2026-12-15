@@ -72,7 +72,8 @@ The public-item documentation sweep is recorded in
 - [x] **11. Selection and clipboard.** A drag the program did not take
       selects cells. Two clicks select a word and three select a line.
       The copy chord copies that text, and paste calls `Surface::paste`. A
-      paste with line breaks or a bracket end asks first; the encoder replaces
+      paste with line breaks asks first only when `confirm_paste` is on (off
+      by default); a bracket end always asks. The encoder replaces
       control bytes the tty would act on with spaces. OSC 52 still drops the
       payload and logs its type and length. An image paste goes to the
       focused program as iTerm2's multipart `OSC 1337;File` sequence

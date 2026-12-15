@@ -84,6 +84,17 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .build(kit)
         .key("system-notifications");
 
+    let confirm_paste = Switch::new(settings.confirm_paste)
+        .label("Ask before a multi-line paste")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| {
+                settings.confirm_paste = !settings.confirm_paste
+            });
+        })
+        .build(kit)
+        .key("confirm-paste");
+
     let at = match settings.tab_style {
         TabStyle::Compact => 0,
         TabStyle::Detailed => 1,
@@ -281,6 +292,17 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                     system,
                 ),
             ],
+        ))
+        .child(section(
+            kit,
+            "general-paste",
+            "Paste",
+            vec![setting(
+                kit,
+                "Ask before a multi-line paste",
+                "An unbracketed paste with line breaks runs each line; turn this off to send it as it is.",
+                confirm_paste,
+            )],
         ));
     super::with_actions(None, Vec::new(), body)
 }

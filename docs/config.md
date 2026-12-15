@@ -42,6 +42,7 @@ light = "Flexoki Light"
 - `font_size`: default size in points.
 - `theme`: theme used when a profile does not name one and the appearance pair is not in use.
 - `confirm_close`: default `true`. Closing a tab or the window asks first while a program runs in it; a shell at its prompt closes without asking.
+- `confirm_paste`: default `false`. A paste that could run as Enter is sent as it is, so a pasted script runs; set `true` to ask first. A paste carrying a bracketed-paste end always asks.
 - `on_close`: `"kill"`, the default, or `"detach"`. Closing a session tab kills its tmux or rmux window, or detaches it, which hides the tab and leaves the window running. A session profile's `on_close` wins.
 - `report_right_click`: default `false`. A right-click opens the pane's menu, as in iTerm2, even while a program such as vim or opencode takes the mouse. With `true` that program gets the click, and Shift+right-click opens the menu.
 - `hint_fallback`: default `true`. Autohint glyphs from fallback faces. Set `false` for a faster first render when the installed faces already look right; the profile's own face is always hinted.
@@ -130,7 +131,7 @@ A field stays in the draft while it is typed and is written when the field is fi
 
 ![General: what the app does, not a profile.](images/settings-general.png)
 
-The window opens here. The settings are `confirm_close`, `on_close` and `report_right_click` from `config.toml`, saved as they change.
+The window opens here. The settings that are the app's, not a profile's or a theme's, are here, saved as they change.
 
 ### Profiles
 

@@ -1456,11 +1456,13 @@ mod tests {
         rt.frame(0.0);
         press(&mut rt, "in-app-notifications");
         press(&mut rt, "system-notifications");
+        press(&mut rt, "confirm-paste");
         let written = ConfigFile::open(&rt.state.config.dir()).unwrap();
         assert!(!written.settings.confirm_close);
         assert!(written.settings.report_right_click);
         assert!(!written.settings.in_app_notifications);
         assert!(!written.settings.system_notifications);
+        assert!(written.settings.confirm_paste);
         assert_eq!(written.settings.on_close, OnClose::Detach);
         assert_eq!(
             written.on_close("Default"),

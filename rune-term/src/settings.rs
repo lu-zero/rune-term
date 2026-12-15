@@ -95,6 +95,8 @@ pub struct Settings {
     pub adaptive_theme: Option<AdaptiveTheme>,
     /// Ask before a close ends a program other than a shell at its prompt.
     pub confirm_close: bool,
+    /// Ask before a paste that could run as Enter.
+    pub confirm_paste: bool,
     /// What closing a session's tab or last pane does, unless its profile says.
     pub on_close: OnClose,
     /// A right-click goes to a program that reports the mouse instead of opening the menu.
@@ -125,6 +127,7 @@ impl Default for Settings {
             theme: DEFAULT_THEME.to_owned(),
             adaptive_theme: None,
             confirm_close: true,
+            confirm_paste: false,
             on_close: OnClose::Kill,
             report_right_click: false,
             inherit_cwd: true,

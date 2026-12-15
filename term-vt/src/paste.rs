@@ -165,7 +165,7 @@ pub fn is_replaced(c: char) -> bool {
 
 /// Whether `text` holds the end of a bracketed paste. [`encode`] defuses
 /// it, but text carrying it was most likely made to escape the bracket.
-fn holds_bracket_end(text: &str) -> bool {
+pub fn holds_bracket_end(text: &str) -> bool {
     text.contains("\x1b[201~")
 }
 
