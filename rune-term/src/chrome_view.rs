@@ -2,6 +2,7 @@
 //! A split gives each leaf an explicit size from the cell tree.
 
 use std::mem;
+use std::path::{Path, PathBuf};
 
 use rune::{col, effect, row, Cx, Drag, El, Phase, Tx};
 use rune_term_core::hyperlink::HoverLink;
@@ -436,6 +437,42 @@ fn wire(pane: El, mark: u32, scale: f32) -> El {
     .on_pointer_move_local(move |model, point, tx| {
         pane_input::on_pointer_move_mark(model, mark, point, scale, tx)
     })
+    .on_drop_files(move |model, files, tx| dropped(model, mark, files, tx))
+}
+
+/// Files dropped from another app go in as their paths, pasted at the pane
+/// they landed on, as iTerm2 does.
+fn dropped(model: &mut Model, mark: u32, files: &[PathBuf], tx: &mut Tx) {
+    // The lone pane is wired with the shown-pane sentinel; paste wants its mark.
+    let mark = if mark == scrollback::SHOWN_PANE {
+        model.terminal.focus_primary().map_or(mark, |host| host.mark)
+    } else {
+        mark
+    };
+    let text = files
+        .iter()
+        .map(|path| shell_word(path))
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::selection::on_paste_to(model, mark, &text, tx);
+}
+
+/// A path as one shell word: bare when it is plain, quoted when it is not.
+fn shell_word(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let safe = |ch: char| {
+        ch.is_alphanumeric() || matches!(ch, '/' | '.' | '-' | '_' | ':' | '+' | '@')
+    };
+    if text.chars().all(safe) {
+        return text.into_owned();
+    }
+    // Double quotes are the one form cmd and PowerShell share: PowerShell
+    // still reads $ and ` inside them, cmd %NAME%, and no escape suits both.
+    if cfg!(windows) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// One cell between two children, drawn as a hairline down its middle. The
@@ -1143,5 +1180,71 @@ mod tests {
                 .collect();
             assert!(leaving.is_empty(), "after {tab}, still drawn: {leaving:?}");
         }
+    }
+
+    #[test]
+    fn a_path_is_one_shell_word() {
+        assert_eq!(shell_word(Path::new("src/main.rs")), "src/main.rs");
+        let spaced = shell_word(Path::new("/tmp/a b.txt"));
+        let quoted = shell_word(Path::new("it's here.txt"));
+        if cfg!(windows) {
+            assert_eq!(spaced, "\"/tmp/a b.txt\"");
+            assert_eq!(quoted, "\"it's here.txt\"");
+        } else {
+            assert_eq!(spaced, "'/tmp/a b.txt'");
+            assert_eq!(quoted, r"'it'\''s here.txt'");
+        }
+    }
+
+    /// The lone pane is wired with a sentinel mark, which a paste must resolve.
+    #[test]
+    fn a_drop_on_a_lone_pane_reaches_it() {
+        let mut rt = rune::Runtime::new(
+            host(),
+            crate::chrome::view,
+            (800.0, 500.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let surface = rt.state.terminal.focus_primary().unwrap().surface.id();
+        let (x, y) = rt.find(SINGLE_PANE).expect("the pane");
+        let files = vec![PathBuf::from("notes.txt")];
+        rt.drag_files(files.clone(), Some((x, y)));
+        rt.drop_files(files, Some((x, y)));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.shared.take_output(), b"notes.txt");
+        assert_eq!(rt.state.shared.take_output_surface(), Some(surface));
+    }
+
+    /// The files go into the pane they were dropped on, not the focused one.
+    #[test]
+    fn a_drop_pastes_the_paths_into_the_pane_under_it() {
+        let mut model = host();
+        assert!(split_focused(&mut model, 0, Axis::Horizontal));
+        let focused = model.window(0).unwrap().tabs[0].focused;
+        let other = leaves(&model.window(0).unwrap().tabs[0].root)
+            .into_iter()
+            .find(|leaf| leaf.id != focused)
+            .expect("the other pane");
+        let (mark, surface) = (other.mark, other.surface);
+        let mut rt = rune::Runtime::new(
+            model,
+            crate::chrome::view,
+            (800.0, 500.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let (x, y) = rt.find(&format!("pane-{mark}")).expect("the other pane");
+        let files = vec![PathBuf::from("notes.txt"), PathBuf::from("a b.txt")];
+        rt.drag_files(files.clone(), Some((x, y)));
+        rt.drop_files(files, Some((x, y)));
+        rt.frame(1.0 / 60.0);
+        let pasted = if cfg!(windows) {
+            "notes.txt \"a b.txt\""
+        } else {
+            "notes.txt 'a b.txt'"
+        };
+        assert_eq!(rt.state.shared.take_output(), pasted.as_bytes());
+        assert_eq!(rt.state.shared.take_output_surface(), Some(surface));
     }
 }

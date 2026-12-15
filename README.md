@@ -9,6 +9,7 @@ host layer over [Rio](https://github.com/raphamorim/rio)'s VT and grid;
 
 - [Tabs](./docs/images/terminal-tabs.png) and [split panes](./docs/images/terminal-split.png), with whole-cell dividers and per-tab profiles.
 - [Search](./docs/images/terminal-search.png), [selection](./docs/images/terminal-selection.png) and [scrollback](./docs/images/terminal-scrollback.png).
+- Dropping files from Finder, Explorer or a file manager pastes their paths into the pane they landed on, as one shell-quoted word each.
 - [OSC 8 and plain-URL links](./docs/images/terminal-link.png), with the address shown on hover and Cmd-click to open.
 - [Multilingual text](./docs/images/terminal-multilingual.png) using the bundled font fallback tiers.
 - Monochrome emoji out of the box: the bundled Noto Emoji fallback covers every emoji up to Unicode 15, and flags, ZWJ sequences and keycaps shape into one glyph. When the system has a color emoji face (Apple Color Emoji, Noto Color Emoji, Segoe UI Emoji), emoji are picked from there in color instead; without one the bundled face keeps prompts such as starship readable on hosts that ship no fonts at all.

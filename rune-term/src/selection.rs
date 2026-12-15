@@ -30,17 +30,24 @@ pub fn copy(model: &Model, tx: &mut Tx) {
 /// A user paste. `Surface::paste` encodes it; a paste that could run as
 /// Enter or close a bracket waits for confirmation first.
 pub fn on_paste(model: &mut Model, text: &str, tx: &mut Tx) {
+    let Some(mark) = model.terminal.focus_primary().map(|host| host.mark) else {
+        return;
+    };
+    on_paste_to(model, mark, text, tx);
+}
+
+/// The same paste, into the pane at `mark` rather than the focused one.
+pub fn on_paste_to(model: &mut Model, mark: u32, text: &str, tx: &mut Tx) {
     if text.is_empty() {
         return;
     }
-    let Some(host) = model.terminal.focus_primary_mut() else {
+    let Some(host) = model.terminal.by_mark_mut(mark) else {
         return;
     };
     if host.surface.paste_is_safe(text) {
         host.surface.paste(text);
         tx.live_only();
     } else {
-        let mark = host.mark;
         let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
         if let Some(w) = model.window_mut(window) {
             w.pending_paste = Some((mark, text.to_owned()));
