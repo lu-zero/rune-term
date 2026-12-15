@@ -1141,6 +1141,9 @@ mod tests {
         assert!(!shows(&rt, "Backend") && !shows(&rt, "Shell program"));
         press(&mut rt, "profile-tab-session");
         assert_eq!(rt.state.profile_tab, profiles::ProfileTab::Session);
+        // The General rows fly out; they take input where they land.
+        rt.frame(0.3);
+        rt.frame(0.3);
         assert!(shows(&rt, "Backend") && shows(&rt, "Shell program"));
         assert!(!shows(&rt, "Font family"));
         press(&mut rt, "profile-tab-general");
@@ -1418,6 +1421,19 @@ mod tests {
             "the segment keeps its fixed width, got {}",
             group.rect[2]
         );
+    }
+
+    #[test]
+    fn the_advanced_ssh_section_opens_onto_its_fields() {
+        let mut rt = runtime(model("ssh-section"));
+        rt.frame(0.0);
+        press(&mut rt, "profile-tab-session");
+        press(&mut rt, "profile-backend-trigger");
+        press(&mut rt, "option2");
+        assert!(!shows(&rt, "ssh arguments"), "closed until asked");
+        press(&mut rt, "trigger");
+        assert!(shows(&rt, "ssh arguments") && shows(&rt, "Jump host"));
+        assert!(shows(&rt, "Local forwards (-L)") && shows(&rt, "SOCKS port (-D)"));
     }
 
     #[test]

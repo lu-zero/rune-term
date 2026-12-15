@@ -58,6 +58,8 @@ pub struct ProfileDraft {
     pub session: TextEdit,
     /// Tab group field.
     pub group: TextEdit,
+    /// Whether the ssh section is open.
+    pub ssh_open: bool,
     /// Close behavior override.
     pub on_close: Option<settings::OnClose>,
     /// Session transport override.
@@ -127,6 +129,7 @@ impl ProfileDraft {
             server: TextEdit::new(profile.server.clone().unwrap_or_default()),
             session: TextEdit::new(profile.session.clone().unwrap_or_default()),
             group: TextEdit::new(profile.group.clone().unwrap_or_default()),
+            ssh_open: !profile.ssh.is_empty(),
             on_close: profile.on_close,
             transport: profile.transport,
             option_as_alt: profile.option_as_alt,
@@ -350,6 +353,7 @@ fn general_editor(
         })
         .child(
             row()
+                .key("profile-general-identity")
                 .w_full()
                 .gap(12.0)
                 .child(
@@ -380,6 +384,7 @@ fn general_editor(
         )
         .child(
             row()
+                .key("profile-general-font")
                 .w_full()
                 .gap(12.0)
                 .child(
@@ -410,6 +415,7 @@ fn general_editor(
         )
         .child(
             row()
+                .key("profile-general-behavior")
                 .w_full()
                 .gap(12.0)
                 .child(half(
@@ -463,6 +469,7 @@ fn session_editor(
     let body = if attaches {
         body.child(
             row()
+                .key("profile-backend-target")
                 .w_full()
                 .gap(12.0)
                 .child(backend)
@@ -477,6 +484,7 @@ fn session_editor(
         )
         .child(
             row()
+                .key("profile-backend-host")
                 .w_full()
                 .gap(12.0)
                 .child(half(text_field(
@@ -497,8 +505,10 @@ fn session_editor(
                 ))),
         )
         // Heavy only for those who need it: closed unless the profile uses it.
-        .child(
-            Collapsible::new("Advanced ssh", !model.profile.saved.ssh.is_empty())
+        .child(el().key("profile-ssh").w_full().child(
+            Collapsible::new("Advanced ssh", model.profile.ssh_open)
+                .arrow_always()
+                .on_toggle(|m: &mut SettingsModel| m.profile.ssh_open = !m.profile.ssh_open)
                 .child(
                     row()
                         .w_full()
@@ -550,9 +560,10 @@ fn session_editor(
                     reflect_ssh,
                 )))
                 .build(kit),
-        )
+        ))
         .child(
             row()
+                .key("profile-backend-close")
                 .w_full()
                 .gap(12.0)
                 .child(half(
@@ -571,6 +582,7 @@ fn session_editor(
     } else {
         body.child(
             row()
+                .key("profile-local-target")
                 .w_full()
                 .gap(12.0)
                 .child(backend)
@@ -593,6 +605,7 @@ fn session_editor(
         )
         .child(
             row()
+                .key("profile-local-shell")
                 .w_full()
                 .gap(12.0)
                 .child(half(text_field(
