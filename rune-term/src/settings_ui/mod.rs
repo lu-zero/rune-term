@@ -89,6 +89,8 @@ pub struct SettingsModel {
     pub tab: Tab,
     /// The row the editor shows, as an index into the current tab's list.
     pub selected: usize,
+    /// Which section of the profile editor is shown.
+    pub profile_tab: profiles::ProfileTab,
     /// Draft profile in the editor.
     pub profile: profiles::ProfileDraft,
     /// Draft theme in the editor.
@@ -132,6 +134,7 @@ impl SettingsModel {
             config,
             tab: Tab::default(),
             selected,
+            profile_tab: profiles::ProfileTab::default(),
             status: None,
             previewed: None,
             terminal,
@@ -345,15 +348,20 @@ pub fn view(model: &SettingsModel, cx: &mut Cx<SettingsModel>) -> El {
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if model.tab != Tab::General {
         main = main
-            .child(sidebar(&kit, model))
-            .child(el().w(1.0).h_full().fill(kit.c.border_muted));
+            .child(sidebar(&kit, model).key("settings-sidebar"))
+            .child(
+                el().key("settings-divider")
+                    .w(1.0)
+                    .h_full()
+                    .fill(kit.c.border_muted),
+            );
     }
     let body = col()
         .w_full()
         .h_full()
         .fill(kit.c.page)
         .child(toolbar(&kit, model, cx))
-        .child(main.child(editor(&kit, model, &mut overlays, cx)));
+        .child(main.child(editor(&kit, model, &mut overlays, cx).key("settings-editor")));
     rune_kit::root(body, overlays)
 }
 
@@ -1125,6 +1133,35 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_editor_groups_common_and_backend_fields_into_tabs() {
+        let mut rt = runtime(model("profile-tabs"));
+        rt.frame(0.0);
+        assert_eq!(rt.state.profile_tab, profiles::ProfileTab::General);
+        assert!(shows(&rt, "Name") && shows(&rt, "Font family"));
+        assert!(!shows(&rt, "Backend") && !shows(&rt, "Shell program"));
+        press(&mut rt, "profile-tab-session");
+        assert_eq!(rt.state.profile_tab, profiles::ProfileTab::Session);
+        assert!(shows(&rt, "Backend") && shows(&rt, "Shell program"));
+        assert!(!shows(&rt, "Font family"));
+        press(&mut rt, "profile-tab-general");
+        assert_eq!(rt.state.profile_tab, profiles::ProfileTab::General);
+        assert!(shows(&rt, "Font family"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn option_as_alt_sits_with_the_general_fields() {
+        let mut rt = runtime(model("option-general"));
+        rt.frame(0.0);
+        assert!(shows(&rt, "Option as Alt"));
+        press(&mut rt, "profile-tab-session");
+        assert_eq!(rt.state.profile_tab, profiles::ProfileTab::Session);
+        rt.frame(0.3);
+        rt.frame(0.3);
+        assert!(!shows(&rt, "Option as Alt"));
+    }
+
+    #[test]
     fn a_clean_draft_keeps_revert_disabled() {
         let mut rt = runtime(model("clean"));
         rt.frame(0.0);
@@ -1337,6 +1374,7 @@ mod tests {
     fn a_session_backend_swaps_the_shell_fields_for_its_host() {
         let mut rt = runtime(model("backend"));
         rt.frame(0.0);
+        press(&mut rt, "profile-tab-session");
         assert!(shows(&rt, "Shell program") && !shows(&rt, "Host"));
         press(&mut rt, "profile-backend-trigger");
         press(&mut rt, "option2");

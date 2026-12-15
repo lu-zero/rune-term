@@ -3,7 +3,7 @@
 //! A half-typed value stays in the draft.
 
 use font_picker::FontPicker;
-use rune::{col, el, row, Cx, El, ScrollSpec, TextEdit};
+use rune::{col, el, row, text, Cx, El, ScrollSpec, TextEdit};
 use rune_kit::{
     Collapsible, ComboboxState, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch,
     TextInput,
@@ -261,6 +261,16 @@ fn format_size(size: f32) -> String {
     }
 }
 
+/// Which section of the profile editor is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileTab {
+    /// What every profile has: its name, theme and font.
+    #[default]
+    General,
+    /// The backend, and the fields that follow from it.
+    Session,
+}
+
 /// Build the profile editor.
 pub fn editor(
     kit: &Kit,
@@ -268,8 +278,65 @@ pub fn editor(
     overlays: &mut Vec<El>,
     cx: &Cx<SettingsModel>,
 ) -> El {
+    let body = match model.profile_tab {
+        ProfileTab::General => general_editor(kit, model, overlays, cx),
+        ProfileTab::Session => session_editor(kit, model, overlays, cx),
+    };
+    super::with_actions(Some(sections(kit, model)), actions(kit, model), body)
+}
+
+/// The two sections, on the left of the profile actions.
+fn sections(kit: &Kit, model: &SettingsModel) -> El {
+    row()
+        .key("profile-sections")
+        .gap(2.0)
+        .child(section(
+            kit,
+            model,
+            ProfileTab::General,
+            "General",
+            "profile-tab-general",
+        ))
+        .child(section(
+            kit,
+            model,
+            ProfileTab::Session,
+            "Session",
+            "profile-tab-session",
+        ))
+}
+
+fn section(kit: &Kit, model: &SettingsModel, tab: ProfileTab, label: &str, key: &str) -> El {
+    let on = model.profile_tab == tab;
+    let mut chip = row()
+        .key(key)
+        .h(24.0)
+        .px(10.0)
+        .center_y()
+        .radius(kit.radius.sm)
+        .hover(kit.c.hover)
+        .on_press(move |m: &mut SettingsModel| m.profile_tab = tab)
+        .child(text(label).font(kit.ty.ui).color(if on {
+            kit.c.text_base
+        } else {
+            kit.c.text_muted
+        }));
+    if on {
+        chip = chip
+            .fill(kit.c.surface_raised)
+            .border(1.0, kit.c.border_muted);
+    }
+    chip
+}
+
+/// The fields every profile has.
+fn general_editor(
+    kit: &Kit,
+    model: &SettingsModel,
+    overlays: &mut Vec<El>,
+    cx: &Cx<SettingsModel>,
+) -> El {
     let draft = &model.profile;
-    let attaches = draft.backend != "local";
     let body = col()
         .w_full()
         .grow(1.0)
@@ -340,13 +407,59 @@ pub fn editor(
                         .grow(1.0)
                         .min_w(0.0),
                 ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(half(
+                    Field::new()
+                        .label("Open links via terminal")
+                        .control(browse_switch(kit, model.profile.browse))
+                        .build(kit),
+                ))
+                .child(half(option_field(kit, model))),
         );
+    body
+}
+
+/// Option as Alt, on the platforms that read it.
+fn option_field(kit: &Kit, model: &SettingsModel) -> El {
+    if !cfg!(target_os = "macos") {
+        return el();
+    }
+    Field::new()
+        .label("Option as Alt")
+        .control(option_as_alt(kit, model.profile.option_as_alt))
+        .build(kit)
+}
+
+/// The backend, and the fields it brings.
+fn session_editor(
+    kit: &Kit,
+    model: &SettingsModel,
+    overlays: &mut Vec<El>,
+    cx: &Cx<SettingsModel>,
+) -> El {
+    let draft = &model.profile;
+    let attaches = draft.backend != "local";
     let backend = Field::new()
         .label("Backend")
         .control(backend_select(kit, model, overlays, cx))
         .build(kit)
         .grow(1.0)
         .min_w(0.0);
+    let body = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(20.0)
+        .pt(8.0)
+        .pb(16.0)
+        .gap(14.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
     let body = if attaches {
         body.child(
             row()
@@ -385,61 +498,58 @@ pub fn editor(
         )
         // Heavy only for those who need it: closed unless the profile uses it.
         .child(
-            Collapsible::new(
-                "Advanced ssh",
-                !model.profile.saved.ssh.is_empty(),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(half(text_field(
-                        kit,
-                        "ssh arguments",
-                        &draft.ssh_args,
-                        "-A, -p 2222, -o Foo=bar",
-                        |m| &mut m.profile.ssh_args,
-                        reflect_ssh,
-                    )))
-                    .child(half(text_field(
-                        kit,
-                        "Jump host",
-                        &draft.ssh_jump,
-                        "None",
-                        |m| &mut m.profile.ssh_jump,
-                        reflect_ssh,
-                    ))),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(12.0)
-                    .child(half(text_field(
-                        kit,
-                        "Local forwards (-L)",
-                        &draft.ssh_forward,
-                        "8080:localhost:8080",
-                        |m| &mut m.profile.ssh_forward,
-                        reflect_ssh,
-                    )))
-                    .child(half(text_field(
-                        kit,
-                        "Remote forwards (-R)",
-                        &draft.ssh_remote,
-                        "9000:localhost:9000",
-                        |m| &mut m.profile.ssh_remote,
-                        reflect_ssh,
-                    ))),
-            )
-            .child(half(text_field(
-                kit,
-                "SOCKS port (-D)",
-                &draft.ssh_dynamic,
-                "None",
-                |m| &mut m.profile.ssh_dynamic,
-                reflect_ssh,
-            )))
-            .build(kit),
+            Collapsible::new("Advanced ssh", !model.profile.saved.ssh.is_empty())
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(half(text_field(
+                            kit,
+                            "ssh arguments",
+                            &draft.ssh_args,
+                            "-A, -p 2222, -o Foo=bar",
+                            |m| &mut m.profile.ssh_args,
+                            reflect_ssh,
+                        )))
+                        .child(half(text_field(
+                            kit,
+                            "Jump host",
+                            &draft.ssh_jump,
+                            "None",
+                            |m| &mut m.profile.ssh_jump,
+                            reflect_ssh,
+                        ))),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(half(text_field(
+                            kit,
+                            "Local forwards (-L)",
+                            &draft.ssh_forward,
+                            "8080:localhost:8080",
+                            |m| &mut m.profile.ssh_forward,
+                            reflect_ssh,
+                        )))
+                        .child(half(text_field(
+                            kit,
+                            "Remote forwards (-R)",
+                            &draft.ssh_remote,
+                            "9000:localhost:9000",
+                            |m| &mut m.profile.ssh_remote,
+                            reflect_ssh,
+                        ))),
+                )
+                .child(half(text_field(
+                    kit,
+                    "SOCKS port (-D)",
+                    &draft.ssh_dynamic,
+                    "None",
+                    |m| &mut m.profile.ssh_dynamic,
+                    reflect_ssh,
+                )))
+                .build(kit),
         )
         .child(
             row()
@@ -503,34 +613,7 @@ pub fn editor(
                 ))),
         )
     };
-    let body = body.child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(half(
-                Field::new()
-                    .label("Open links via terminal")
-                    .control(browse_switch(kit, model.profile.browse))
-                    .build(kit),
-            ))
-            .child(half(el())),
-    );
-    let body = match cfg!(target_os = "macos") {
-        true => body.child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .child(half(
-                    Field::new()
-                        .label("Option as Alt")
-                        .control(option_as_alt(kit, model.profile.option_as_alt))
-                        .build(kit),
-                ))
-                .child(half(el())),
-        ),
-        false => body,
-    };
-    super::with_actions(None, actions(kit, model), body)
+    body
 }
 
 fn text_field(

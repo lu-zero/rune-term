@@ -120,7 +120,9 @@ The public-item documentation sweep is recorded in
       in the terminal's own palette. It has a profiles list and a themes list
       that behave the same: apply, save, revert, duplicate, delete and create,
       with the theme on screen the one the editor is showing. The app menu's
-      Settings… (⌘,) opens it. A General tab, first and where the window
+      Settings… (⌘,) opens it. The profile editor splits into General, the
+      fields every profile has, and Session, the backend and the fields it
+      brings. A General tab, first and where the window
       opens, with no list, holds what is the app's: asking before a close ends
       a program, what closing a session tab does, and whether a right-click
       reaches a program using the mouse; by default it opens the pane's menu,

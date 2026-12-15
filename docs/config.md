@@ -136,6 +136,8 @@ The window opens here. The settings are `confirm_close`, `on_close` and `report_
 
 ![Profiles. The theme is empty, so the profile inherits the desktop appearance. This desktop was light, so the window uses the light scheme.](images/settings-profiles.png)
 
+The editor has two tabs. General holds what every profile has: its name, theme, font family and size, the link helper, and, on macOS, which Option keys are Alt. Session holds the backend and the fields that follow from it: a shell, working directory and tab group for a local one; host, server, session, ssh options, transport and close behavior for a tmux or rmux one.
+
 ![The theme menu, the same width as its field.](images/settings-theme-menu.png)
 
 ### Themes
