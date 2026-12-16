@@ -904,7 +904,7 @@ pub(crate) fn open_adopted(
     // Modes before the grid: a program on the alternate screen hands its
     // cells over on that screen, so the switch must happen before the
     // replay, or ?1049h clears what was just written.
-    crate::handover::restore_mode(&surface, ad.mode);
+    surface.restore_modes(ad.mode);
     surface.inject_output(&ad.scrollback);
     surface.inject_output(&ad.blob);
     surface.scroll(ad.offset as i32);

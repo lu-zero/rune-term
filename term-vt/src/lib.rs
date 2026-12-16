@@ -773,6 +773,63 @@ fn spawn_pty(desc: &SurfaceDesc) -> std::io::Result<teletypewriter::Pty> {
     )
 }
 
+/// The escape that turns each mode a program may leave set back on, in replay
+/// order. Keyed by `Mode`, never a raw bit position, so an upstream reorder
+/// follows the names instead of silently replaying another mode. The mouse
+/// protocols come last, most informative last.
+const MODE_REPLAY: &[(Mode, &str)] = &[
+    (Mode::SHOW_CURSOR, "\x1b[?25h"),
+    (Mode::APP_CURSOR, "\x1b[?1h"),
+    (Mode::APP_KEYPAD, "\x1b="),
+    (Mode::BRACKETED_PASTE, "\x1b[?2004h"),
+    (Mode::SGR_MOUSE, "\x1b[?1006h"),
+    (Mode::UTF8_MOUSE, "\x1b[?1005h"),
+    (Mode::ALTERNATE_SCROLL, "\x1b[?1007h"),
+    (Mode::LINE_WRAP, "\x1b[?7h"),
+    (Mode::LINE_FEED_NEW_LINE, "\x1b[20h"),
+    (Mode::ORIGIN, "\x1b[?6h"),
+    (Mode::INSERT, "\x1b[4h"),
+    (Mode::FOCUS_IN_OUT, "\x1b[?1004h"),
+    (Mode::ALT_SCREEN, "\x1b[?1049h"),
+    (Mode::URGENCY_HINTS, "\x1b[?1042h"),
+    (Mode::GRAPHEME_CLUSTER, "\x1b[?2027h"),
+    (Mode::SIXEL_DISPLAY, "\x1b[?80h"),
+    (Mode::MOUSE_REPORT_CLICK, "\x1b[?1000h"),
+    (Mode::MOUSE_DRAG, "\x1b[?1002h"),
+    (Mode::MOUSE_MOTION, "\x1b[?1003h"),
+];
+
+/// The kitty keyboard flags `mode` carries. `Mode` mirrors `KeyboardModes`
+/// bit for bit but not at a fixed position, so each is matched by name.
+fn mode_kitty_flags(mode: Mode) -> u8 {
+    use rio_vt::ansi::KeyboardModes;
+    let mut flags = KeyboardModes::NO_MODE;
+    for (flag, bit) in [
+        (
+            KeyboardModes::DISAMBIGUATE_ESC_CODES,
+            Mode::DISAMBIGUATE_ESC_CODES,
+        ),
+        (KeyboardModes::REPORT_EVENT_TYPES, Mode::REPORT_EVENT_TYPES),
+        (
+            KeyboardModes::REPORT_ALTERNATE_KEYS,
+            Mode::REPORT_ALTERNATE_KEYS,
+        ),
+        (
+            KeyboardModes::REPORT_ALL_KEYS_AS_ESC,
+            Mode::REPORT_ALL_KEYS_AS_ESC,
+        ),
+        (
+            KeyboardModes::REPORT_ASSOCIATED_TEXT,
+            Mode::REPORT_ASSOCIATED_TEXT,
+        ),
+    ] {
+        if mode.contains(bit) {
+            flags |= flag;
+        }
+    }
+    flags.bits()
+}
+
 impl Surface {
     /// A surface over `pty`, which this crate reads and writes on its own
     /// threads: [`Engine::create_surface`] spawns it and
@@ -1051,32 +1108,41 @@ impl Surface {
         (terminal.mode().bits(), terminal.keyboard_mode().bits())
     }
 
+    /// Re-enable the modes a program had set before a handover: the replayed
+    /// bytes alone do not carry them, and mouse and scroll routing depend on
+    /// them. Focus events (DECSET 1004) become CSI I / CSI O.
+    pub fn restore_modes(&self, mode: u32) {
+        let mode = Mode::from_bits_truncate(mode);
+        let mut out = String::new();
+        for (bit, sequence) in MODE_REPLAY {
+            if mode.contains(*bit) {
+                out.push_str(sequence);
+            }
+        }
+        let kitty = mode_kitty_flags(mode);
+        if kitty != 0 {
+            out.push_str(&format!("\x1b[={kitty}u"));
+        }
+        if !out.is_empty() {
+            self.inject_output(out.as_bytes());
+        }
+    }
+
     /// Replay modes saved by [`Self::input_modes`] into a fresh surface.
     pub fn restore_input_modes(&self, mode: u32, kitty: u8) {
         let mode = Mode::from_bits_truncate(mode);
-        let mut seq = Vec::new();
-        for (set, bytes) in [
-            (Mode::MOUSE_REPORT_X10, &b"\x1b[?9h"[..]),
-            (Mode::MOUSE_REPORT_CLICK, b"\x1b[?1000h"),
-            (Mode::MOUSE_DRAG, b"\x1b[?1002h"),
-            (Mode::MOUSE_MOTION, b"\x1b[?1003h"),
-            (Mode::UTF8_MOUSE, b"\x1b[?1005h"),
-            (Mode::SGR_MOUSE, b"\x1b[?1006h"),
-            (Mode::FOCUS_IN_OUT, b"\x1b[?1004h"),
-            (Mode::BRACKETED_PASTE, b"\x1b[?2004h"),
-            (Mode::APP_CURSOR, b"\x1b[?1h"),
-            (Mode::APP_KEYPAD, b"\x1b[?66h"),
-            (Mode::ALT_SCREEN, b"\x1b[?1049h"),
-        ] {
-            if mode.intersects(set) {
-                seq.extend_from_slice(bytes);
-            }
+        // The table's kitty form is the handover's `CSI = u`; a reattach
+        // pushes with `CSI > u`, so a later pop finds the entry.
+        self.restore_modes((mode - Mode::KITTY_KEYBOARD_PROTOCOL).bits());
+        let mut extra = String::new();
+        if mode.contains(Mode::MOUSE_REPORT_X10) {
+            extra.push_str("\x1b[?9h");
         }
         if kitty != 0 {
-            seq.extend_from_slice(format!("\x1b[>{kitty}u").as_bytes());
+            extra.push_str(&format!("\x1b[>{kitty}u"));
         }
-        if !seq.is_empty() {
-            self.inject_output(&seq);
+        if !extra.is_empty() {
+            self.inject_output(extra.as_bytes());
         }
     }
 
@@ -1819,5 +1885,31 @@ impl Drop for Surface {
         // child was reaped, so no stale PID is ever signaled.
         #[cfg(not(target_os = "windows"))]
         let _ = self.child_terminator.hangup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Quiet;
+
+    impl SurfaceDelegate for Quiet {
+        fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    #[test]
+    fn every_replayed_sequence_sets_the_mode_it_names() {
+        let engine = Engine::new(Arc::new(Quiet));
+        for (bit, sequence) in MODE_REPLAY {
+            let surface = engine
+                .create_surface(&SurfaceDesc::default())
+                .expect("create surface");
+            surface.inject_output(sequence.as_bytes());
+            assert!(
+                Mode::from_bits_truncate(surface.full_mode()).contains(*bit),
+                "{sequence:?} does not set {bit:?}"
+            );
+        }
     }
 }

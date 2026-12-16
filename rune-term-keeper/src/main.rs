@@ -232,7 +232,7 @@ fn serve_connection(
     let _ = stream.write_all(scrollback);
     let _ = stream.write_all(
         format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\nwindow={window}\noffset={offset}\nleaf={leaf}\ntree={tree}\n",
+            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\nwindow={window}\noffset={offset}\nleaf={leaf}\ntree={tree}\n\n",
             profile.clone().unwrap_or_default(),
             u8::from(active)
         )

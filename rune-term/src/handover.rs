@@ -6,7 +6,7 @@
 //! at startup; `hand_over_fd` spawns the keeper at exit.
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -161,6 +161,10 @@ type Winsize = (u16, u16, u16, u16);
 
 /// How long an adoption waits for the keeper to answer.
 const ADOPT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the fields wait for more after their first line. An old keeper
+/// sends no terminator and then waits for the ack, so silence ends it.
+const FIELD_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// The CLI asked for the handover (`--handover` or `rune-term-ctl handover`);
 /// default off.
@@ -550,6 +554,137 @@ fn wait_for_master(sock: RawFd) -> Option<RawFd> {
     }
 }
 
+/// The text fields at the end of a keeper's answer, keyed: `key=value` per
+/// line. A missing key reads as the default the old positional reader gave
+/// it, and a key this version does not know is ignored, so either side may
+/// be older.
+#[derive(Default)]
+struct Fields(std::collections::BTreeMap<String, String>);
+
+impl Fields {
+    /// Read to the blank line that ends the section, or to EOF. An old
+    /// keeper sends no terminator and waits for the ack, so a quiet stream
+    /// ends it too, once the fields every keeper sends have arrived.
+    fn read(reader: &mut BufReader<UnixStream>) -> Self {
+        let deadline = std::time::Instant::now() + ADOPT_TIMEOUT;
+        let mut text = String::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if line.trim_end_matches(['\r', '\n']).is_empty() {
+                        break;
+                    }
+                    text.push_str(&line);
+                    let _ = reader.get_ref().set_read_timeout(Some(FIELD_TIMEOUT));
+                }
+                Err(err) => {
+                    // A timeout can cut a line short; its bytes still belong
+                    // to the field they started.
+                    text.push_str(&line);
+                    if Self::parse(&text).shell().is_some() || std::time::Instant::now() >= deadline
+                    {
+                        break;
+                    }
+                    if !matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+                        break;
+                    }
+                }
+            }
+        }
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Self {
+        Self(
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect(),
+        )
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    fn shell(&self) -> Option<u32> {
+        self.get("shell")?.trim().parse().ok()
+    }
+
+    fn profile(&self) -> Option<String> {
+        self.get("profile")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn title(&self) -> String {
+        self.get("title")
+            .map(str::trim_end)
+            .map(unescape)
+            .unwrap_or_default()
+    }
+
+    fn status(&self) -> Option<TabStatus> {
+        // The status is JSON now; a keeper from before it wrote plain text,
+        // which stays the subtitle alone.
+        self.get("subtitle")
+            .map(str::trim_end)
+            .map(unescape)
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                serde_json::from_str(&text).unwrap_or_else(|_| TabStatus {
+                    subtitle: text,
+                    ..TabStatus::default()
+                })
+            })
+    }
+
+    fn mode(&self) -> u32 {
+        self.get("mode")
+            .map(str::trim)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default()
+    }
+
+    fn active(&self) -> bool {
+        self.get("active").is_some_and(|value| value.trim() == "1")
+    }
+
+    fn index(&self) -> usize {
+        self.get("index")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(usize::MAX)
+    }
+
+    fn window(&self) -> usize {
+        self.get("window")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_default()
+    }
+
+    fn offset(&self) -> usize {
+        self.get("offset")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_default()
+    }
+
+    fn leaf(&self) -> u32 {
+        self.get("leaf")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_default()
+    }
+
+    fn tree(&self) -> String {
+        self.get("tree")
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    }
+}
+
 fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     let stream = UnixStream::connect(sock).ok()?;
     stream.set_read_timeout(Some(ADOPT_TIMEOUT)).ok()?;
@@ -560,164 +695,29 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
     let mut reader = BufReader::new(stream);
     let blob = read_capped(&mut reader)?;
     let scrollback = read_capped(&mut reader)?;
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let shell = line.strip_prefix("shell=")?.trim().parse().ok()?;
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let profile = line
-        .strip_prefix("profile=")
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let title = line
-        .strip_prefix("title=")
-        .map(str::trim_end)
-        .map(unescape)
-        .unwrap_or_default();
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    // The status is JSON now; a keeper from before it wrote plain text, which
-    // stays the subtitle alone.
-    let status = line
-        .strip_prefix("subtitle=")
-        .map(str::trim_end)
-        .map(unescape)
-        .filter(|text| !text.is_empty())
-        .map(|text| {
-            serde_json::from_str(&text).unwrap_or_else(|_| TabStatus {
-                subtitle: text,
-                ..TabStatus::default()
-            })
-        });
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let mode = line
-        .strip_prefix("mode=")
-        .map(str::trim)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let active = line
-        .strip_prefix("active=")
-        .is_some_and(|value| value.trim() == "1");
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let index = line
-        .strip_prefix("index=")
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(usize::MAX);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let window = line
-        .strip_prefix("window=")
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(0);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let offset = line
-        .strip_prefix("offset=")
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or_default();
-    // A pane of an unsplit tab: a bare leaf and no tree. Older keepers
-    // send neither.
-    let mut leaf = 0;
-    let mut tree = String::new();
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    if let Some(value) = line.strip_prefix("leaf=") {
-        leaf = value.trim().parse().unwrap_or_default();
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        tree = line
-            .strip_prefix("tree=")
-            .map(|value| value.trim().to_owned())
-            .unwrap_or_default();
-    }
+    let fields = Fields::read(&mut reader);
+    let Some(shell) = fields.shell() else {
+        eprintln!("rune-term: the keeper's answer has no shell field; not adopting it");
+        return None;
+    };
     reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: master,
         shell,
-        profile,
-        title,
-        status,
-        mode,
-        active,
-        index,
-        window,
-        leaf,
-        tree,
+        profile: fields.profile(),
+        title: fields.title(),
+        status: fields.status(),
+        mode: fields.mode(),
+        active: fields.active(),
+        index: fields.index(),
+        window: fields.window(),
+        leaf: fields.leaf(),
+        tree: fields.tree(),
         scrollback,
-        offset,
+        offset: fields.offset(),
         winsize: crate::link::winsize_of(fd),
         blob,
     })
-}
-
-/// Re-enable the modes the program had set before the handover. Mouse and
-/// scroll routing depends on these; the replayed bytes alone do not carry them.
-/// Focus events (DECSET 1004): the pane gets CSI I / CSI O.
-pub(crate) const FOCUS_IN_OUT: u32 = 1 << 11;
-
-/// The alternate screen (DECSET 1049): a full-screen program owns it.
-pub(crate) const ALT_SCREEN: u32 = 1 << 12;
-
-pub(crate) fn restore_mode(surface: &term_vt::Surface, mode: u32) {
-    const SHOW_CURSOR: u32 = 1 << 0;
-    const APP_CURSOR: u32 = 1 << 1;
-    const APP_KEYPAD: u32 = 1 << 2;
-    const MOUSE_CLICK: u32 = 1 << 3;
-    const BRACKETED_PASTE: u32 = 1 << 4;
-    const SGR_MOUSE: u32 = 1 << 5;
-    const MOUSE_MOTION: u32 = 1 << 6;
-    const LINE_WRAP: u32 = 1 << 7;
-    const LINE_FEED_NEW_LINE: u32 = 1 << 8;
-    const ORIGIN: u32 = 1 << 9;
-    const INSERT: u32 = 1 << 10;
-    const MOUSE_DRAG: u32 = 1 << 13;
-    const UTF8_MOUSE: u32 = 1 << 14;
-    const ALTERNATE_SCROLL: u32 = 1 << 15;
-    const URGENCY_HINTS: u32 = 1 << 17;
-    const GRAPHEME_CLUSTER: u32 = 1 << 24;
-    const SIXEL_DISPLAY: u32 = 1 << 28;
-
-    let mut out = String::new();
-    let mut set = |bits: u32, sequence: &str| {
-        if mode & bits != 0 {
-            out.push_str(sequence);
-        }
-    };
-    set(SHOW_CURSOR, "\x1b[?25h");
-    set(APP_CURSOR, "\x1b[?1h");
-    set(APP_KEYPAD, "\x1b[?66h");
-    set(BRACKETED_PASTE, "\x1b[?2004h");
-    set(SGR_MOUSE, "\x1b[?1006h");
-    set(UTF8_MOUSE, "\x1b[?1015h");
-    set(ALTERNATE_SCROLL, "\x1b[?1007h");
-    set(LINE_WRAP, "\x1b[?7h");
-    set(LINE_FEED_NEW_LINE, "\x1b[20h");
-    set(ORIGIN, "\x1b[?6h");
-    set(INSERT, "\x1b[4h");
-    set(FOCUS_IN_OUT, "\x1b[?1004h");
-    set(ALT_SCREEN, "\x1b[?1049h");
-    set(URGENCY_HINTS, "\x1b[?1043h");
-    set(GRAPHEME_CLUSTER, "\x1b[?2027h");
-    set(SIXEL_DISPLAY, "\x1b[?80h");
-    // Mouse protocols are mutually exclusive; keep the most informative one.
-    set(MOUSE_CLICK, "\x1b[?1000h");
-    set(MOUSE_DRAG, "\x1b[?1002h");
-    set(MOUSE_MOTION, "\x1b[?1003h");
-    // Kitty keyboard flags are one `CSI = flags u`, not DECSET pairs.
-    let kitty = (mode >> 18) & 0b1_1111;
-    if kitty != 0 {
-        out.push_str(&format!("\x1b[={kitty}u"));
-    }
-    if !out.is_empty() {
-        surface.inject_output(out.as_bytes());
-    }
 }
 
 /// Spawn the keeper for `master` at exit: the keeper holds the master while no
@@ -1048,13 +1048,65 @@ mod tests {
         let surface = engine
             .create_surface(&term_vt::SurfaceDesc::default())
             .expect("create surface");
-        let want = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15) | (1 << 18);
-        restore_mode(&surface, want);
+        let want = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 15) | (0b1_1111 << 18);
+        surface.restore_modes(want);
         assert_eq!(
             surface.full_mode() & want,
             want,
             "mouse, SGR, alternate-scroll and kitty modes came back"
         );
+    }
+
+    #[test]
+    fn an_old_keeper_stream_reads_by_key() {
+        let (mut writer, reader) = UnixStream::pair().expect("socketpair");
+        writer
+            .write_all(
+                b"shell=42\nprofile=\ntitle=kept\nsubtitle=\nmode=8\nactive=1\nindex=3\nwindow=0\n",
+            )
+            .expect("write the old stream");
+        // An old keeper waits for the ack instead of ending the section, so
+        // the writer stays open: only the quiet timeout ends the read.
+        let started = std::time::Instant::now();
+        let fields = Fields::read(&mut BufReader::new(reader));
+        assert!(
+            started.elapsed() >= FIELD_TIMEOUT,
+            "the read ended on the quiet stream, not EOF"
+        );
+        assert_eq!(fields.shell(), Some(42));
+        assert_eq!(fields.title(), "kept");
+        assert_eq!(fields.index(), 3);
+        assert!(fields.active());
+        assert_eq!(fields.leaf(), 0, "an old keeper has no leaf");
+        assert_eq!(fields.tree(), "", "and no tree");
+        assert_eq!(fields.offset(), 0, "and no offset");
+        drop(writer);
+    }
+
+    #[test]
+    fn a_missing_keeper_key_does_not_shift_the_rest() {
+        let (mut writer, reader) = UnixStream::pair().expect("socketpair");
+        writer
+            .write_all(b"shell=1\ntitle=t\nindex=4\n")
+            .expect("write the stream");
+        drop(writer);
+        let fields = Fields::read(&mut BufReader::new(reader));
+        assert_eq!(fields.shell(), Some(1));
+        assert_eq!(fields.title(), "t");
+        assert_eq!(fields.index(), 4, "index keeps its own value");
+    }
+
+    #[test]
+    fn an_unknown_keeper_key_is_ignored() {
+        let (mut writer, reader) = UnixStream::pair().expect("socketpair");
+        writer
+            .write_all(b"shell=7\nfuture=1\nleaf=2\ntree=H(2)\n\n")
+            .expect("write the stream");
+        drop(writer);
+        let fields = Fields::read(&mut BufReader::new(reader));
+        assert_eq!(fields.shell(), Some(7));
+        assert_eq!(fields.leaf(), 2);
+        assert_eq!(fields.tree(), "H(2)");
     }
 
     #[test]
