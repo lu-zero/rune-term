@@ -120,6 +120,34 @@ Combinations follow from the link: tmux control mode runs over ssh because it is
 2. App creates a backend session/pane and rebinds the workflow as defined.
 - **Expectation:** unless true PTY migration exists, promotion likely starts a fresh process/command; UX must state this clearly.
 
+## Hosts with several programs
+
+One host can run tmux and rmux, more than one server of each, and be reached
+by ssh or by the agent. Today a target is `(program, host, server)` and the
+Session menu is program-first: such a host appears once under tmux and once
+under rmux, is listed twice (one ssh per program), and its groups are
+labelled `session@host` with no program, so two `work` sessions read alike.
+
+The direction:
+
+- **Host first.** The Session menu groups by host (local as "This machine"),
+  with each installed program's section inside one host entry. The leaves are
+  the same; the host is named, and asked, once.
+- **One listing per host.** Ask every installed program in one ssh command
+  and cache by `(host, ssh options)`, with a per-program key only when a
+  server (`-L`) is named. A host with both programs costs one round trip, not
+  two, per refresh.
+- **Unambiguous labels.** A group label carries the program when the same
+  session name exists in more than one program on that host.
+- **Transport per host.** Remember the transport that last reached a host
+  (ssh or agent), list over it, and offer the other when it answers.
+- **Hosts as a unit.** `Connect to Host…` adds one host, not one target per
+  program; a `rune-term hosts` query and per-host defaults (last
+  program/server) can follow.
+
+Order: the host-first menu and single listing first (contained in the mux
+menu and listing cache), then transport memory, then the CLI/query surface.
+
 ## Pane/tab state model
 
 ```text
