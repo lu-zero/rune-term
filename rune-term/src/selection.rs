@@ -94,19 +94,31 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
     on_paste(model, content.text(), tx);
 }
 
-/// Send a pasted image to one pane. Through tmux the sequence needs the DCS
-/// wrapper so the outer terminal can draw it if the program echoes it back.
+/// Send a pasted image to one pane. A program that asked for bracketed
+/// paste reads it as a paste, which is where a TUI looks for an image;
+/// otherwise the sequence goes as typed keys.
 pub(crate) fn send_image(model: &Model, surface: term_vt::SurfaceId, png: &[u8]) {
     let Some(host) = model.terminal.get(surface) else {
         return;
     };
+    let bracketed = host.surface.bracketed_paste();
+    host.surface.write(image_input(png, bracketed));
+}
+
+/// The image sequence as the program reads it: iTerm2's multipart OSC 1337,
+/// between bracketed-paste markers when `bracketed`.
+fn image_input(png: &[u8], bracketed: bool) -> Vec<u8> {
     let bytes = image_paste_bytes(png);
-    let bytes = if model.shared.is_mux(surface) {
-        term_mux::tmux::passthrough(&bytes)
-    } else {
-        bytes
-    };
-    host.surface.write(bytes);
+    if !bracketed {
+        return bytes;
+    }
+    let mut framed = Vec::with_capacity(
+        bytes.len() + term_vt::paste::BRACKETED_START.len() + term_vt::paste::BRACKETED_END.len(),
+    );
+    framed.extend_from_slice(term_vt::paste::BRACKETED_START);
+    framed.extend_from_slice(&bytes);
+    framed.extend_from_slice(term_vt::paste::BRACKETED_END);
+    framed
 }
 
 /// `OSC 1337;File` in iTerm2's multipart form, so tmux's small OSC limit is
@@ -190,6 +202,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_image_follows_the_panes_bracketed_paste() {
+        let mut model = host();
+        let surface = model
+            .terminal
+            .focus_primary()
+            .expect("shown shell")
+            .surface
+            .id();
+        send_image(&model, surface, b"\x89PNG\r\n\x1a\nIHDR0000");
+        let bare = model.shared.take_output();
+        assert!(
+            bare.starts_with(b"\x1b]1337;MultipartFile=inline=1\x07"),
+            "{bare:?}"
+        );
+        model
+            .terminal
+            .get_mut(surface)
+            .expect("the shell")
+            .surface
+            .inject_output(b"\x1b[?2004h");
+        send_image(&model, surface, b"\x89PNG\r\n\x1a\nIHDR0000");
+        let framed = model.shared.take_output();
+        assert!(framed.starts_with(b"\x1b[200~"), "{framed:?}");
+        assert!(framed.ends_with(b"\x1b[201~"), "{framed:?}");
+    }
+
+    #[test]
     fn a_multiline_paste_goes_through_by_default() {
         let mut rt = Runtime::new(
             host(),
@@ -262,5 +301,17 @@ mod image_paste_tests {
         assert_eq!(text.matches("\x1b]1337;FilePart=").count(), 1);
         assert!(text.ends_with("\x1b]1337;FileEnd\x07"));
         assert!(text.contains(&base64::engine::general_purpose::STANDARD.encode(png)));
+    }
+
+    #[test]
+    fn an_image_is_one_paste_when_the_program_asked_for_bracketed_paste() {
+        let png = b"\x89PNG\r\n\x1a\nIHDR0000";
+        let bare = image_input(png, false);
+        let framed = image_input(png, true);
+        assert!(framed.starts_with(term_vt::paste::BRACKETED_START));
+        assert!(framed.ends_with(term_vt::paste::BRACKETED_END));
+        let inner = &framed
+            [term_vt::paste::BRACKETED_START.len()..framed.len() - term_vt::paste::BRACKETED_END.len()];
+        assert_eq!(inner, &bare[..]);
     }
 }

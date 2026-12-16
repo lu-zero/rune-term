@@ -1095,6 +1095,12 @@ impl Surface {
         paste::is_safe_with(text, bracketed)
     }
 
+    /// Whether the program asked for bracketed paste, so pasted text arrives
+    /// as one paste rather than as keys.
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.lock().mode().contains(Mode::BRACKETED_PASTE)
+    }
+
     /// All terminal mode bits, for a host that has to restore a session later.
     pub fn full_mode(&self) -> u32 {
         self.terminal.lock().mode().bits()
