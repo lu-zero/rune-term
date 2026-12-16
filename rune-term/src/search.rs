@@ -16,6 +16,13 @@ pub struct SearchUi {
     pub query: TextEdit,
 }
 
+impl SearchUi {
+    /// Whether the field is open and focused, so it shows and takes keys.
+    pub fn showing(&self) -> bool {
+        self.open && self.query.focused
+    }
+}
+
 impl Default for SearchUi {
     fn default() -> Self {
         Self {
@@ -29,7 +36,7 @@ pub fn shown(model: &Model, window: crate::model::WindowId) -> String {
     let Some(search) = model.window(window).map(|w| &w.search) else {
         return String::new();
     };
-    if search.open && search.query.focused {
+    if search.showing() {
         search.query.text.clone()
     } else {
         String::new()
@@ -51,7 +58,7 @@ pub fn close(model: &mut Model, window: crate::model::WindowId) {
 }
 
 pub fn toggle(model: &mut Model, window: crate::model::WindowId) {
-    let was_open = model.window(window).is_some_and(|w| w.search.open);
+    let was_open = model.window(window).is_some_and(|w| w.search.showing());
     if was_open {
         close(model, window);
     } else {
@@ -78,7 +85,7 @@ pub fn is_chord(key: &Key, mods: Mods) -> bool {
 pub fn mount(model: &Model, window: crate::model::WindowId, pane: El) -> El {
     let mut stack = col().w_full().grow(1.0).min_h(0.0).min_w(0.0).child(pane);
     if let Some(search) = model.window(window).map(|w| &w.search) {
-        if search.open && search.query.focused {
+        if search.showing() {
             stack = stack.child(field(&search.query, window, model.palette.clone()));
         }
     }
@@ -155,6 +162,30 @@ mod tests {
         assert!(model.window(0).unwrap().search.open);
         assert!(model.window(0).unwrap().search.query.focused);
         assert!(model.shared.take_output().is_empty());
+    }
+
+    #[test]
+    fn the_search_action_reopens_a_field_that_lost_focus() {
+        let mut model = host();
+        open(&mut model, 0);
+        model.window_mut(0).unwrap().search.query.focused = false;
+        toggle(&mut model, 0);
+        let search = &model.window(0).unwrap().search;
+        assert!(search.open, "the search closed instead of reopening");
+        assert!(
+            search.query.focused,
+            "the reopened field did not take focus"
+        );
+    }
+
+    #[test]
+    fn the_search_action_closes_a_focused_field() {
+        let mut model = host();
+        open(&mut model, 0);
+        toggle(&mut model, 0);
+        let search = &model.window(0).unwrap().search;
+        assert!(!search.open, "the focused search stayed open");
+        assert!(!search.query.focused, "the closed field kept focus");
     }
 
     #[test]
