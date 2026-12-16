@@ -59,16 +59,6 @@ impl Target {
         }
     }
 
-    /// The submenu of a target other than this machine's default server.
-    pub fn place(&self) -> String {
-        match (&self.host, &self.socket) {
-            (Some(host), Some(server)) => format!("{host} ({server})"),
-            (Some(host), None) => host.clone(),
-            (None, Some(server)) => format!("Server {server}"),
-            (None, None) => "This machine".to_owned(),
-        }
-    }
-
     /// The multiplexer with `args`. On a host, ssh joins its arguments into one
     /// line for the remote shell, so each is quoted. BatchMode keeps ssh from
     /// waiting on a password prompt nobody can see, and the timeout on a host that is down.

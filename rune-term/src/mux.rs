@@ -2181,22 +2181,145 @@ impl MenuTree {
     }
 }
 
-/// The sections the Session menus hold: the hidden windows, then each
-/// program with its sessions here and on the hosts a profile or an open
-/// group names. `live` asks a local program synchronously, as the popup may;
-/// the menu bar reads what each target answered last, so it never waits.
+/// The sections the Session menus hold: the hidden windows, then this
+/// machine and each host it names with their programs, then vibe. `live` asks
+/// a local program synchronously, as the popup may; the menu bar reads what
+/// each target answered last, so it never waits.
 pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     let mut sections = Vec::new();
     if let Some(hidden) = hidden_section(model) {
         sections.push(hidden);
     }
-    for program in [Program::Tmux, Program::Rmux] {
-        if let Some(section) = program_section(model, &Target::local(program), live) {
-            sections.push(section);
-        }
+    if let Some(machine) = local_host(model, live) {
+        sections.push(machine);
+    }
+    for (host, targets) in remote_hosts(model) {
+        sections.push(remote_host(model, &host, &targets, live));
     }
     sections.push(vibe_section(model));
     sections
+}
+
+/// This machine's programs, under one entry.
+fn local_host(model: &Model, live: bool) -> Option<MenuTree> {
+    let items: Vec<MenuTree> = [Program::Tmux, Program::Rmux]
+        .into_iter()
+        .filter_map(|program| local_program(model, program, live))
+        .collect();
+    (!items.is_empty()).then(|| MenuTree::Submenu {
+        label: "This machine".to_owned(),
+        enabled: true,
+        items,
+    })
+}
+
+/// A local program's submenu. Its ids are the program's name, a dash, and the
+/// action. A program that is not installed here still shows when a host names
+/// it, as before, so Connect to Host stays reachable.
+fn local_program(model: &Model, program: Program, live: bool) -> Option<MenuTree> {
+    let name = program.name();
+    let target = Target::local(program);
+    let named = remote_targets(model)
+        .iter()
+        .any(|remote| remote.program == program);
+    let sessions = match sessions_of(&target, live) {
+        None if !named => return None,
+        None => Vec::new(),
+        Some(sessions) => sessions,
+    };
+    let attach: Vec<MenuTree> = sessions
+        .iter()
+        .filter(|session| !attached_here(model, &target, session))
+        .map(|session| MenuTree::Item {
+            id: format!("{name}-attach:{session}"),
+            label: session.clone(),
+            enabled: true,
+        })
+        .collect();
+    let open = !attach.is_empty();
+    let mut items = vec![
+        MenuTree::Item {
+            id: format!("{name}-new"),
+            label: "New Session".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Item {
+            id: format!("{name}-named"),
+            label: "New Named Session…".to_owned(),
+            enabled: true,
+        },
+        MenuTree::Separator,
+        MenuTree::Submenu {
+            label: "Attach Session".to_owned(),
+            enabled: open,
+            items: attach,
+        },
+    ];
+    // Other servers here stay under their program; the ones on a host are
+    // under that host.
+    let servers: Vec<Target> = remote_targets(model)
+        .into_iter()
+        .filter(|remote| remote.program == program && remote.host.is_none())
+        .collect();
+    if !servers.is_empty() {
+        items.push(MenuTree::Separator);
+        items.extend(
+            servers
+                .iter()
+                .map(|server| host_section(model, server, live)),
+        );
+    }
+    items.push(MenuTree::Separator);
+    items.push(MenuTree::Item {
+        id: format!("{name}-host"),
+        label: "Connect to Host…".to_owned(),
+        enabled: true,
+    });
+    Some(MenuTree::Submenu {
+        label: name.to_owned(),
+        enabled: true,
+        items,
+    })
+}
+
+/// Each host a profile, an open group or a connect names, with the targets
+/// (program and server) on it, in host order.
+fn remote_hosts(model: &Model) -> Vec<(String, Vec<Target>)> {
+    let mut hosts: std::collections::BTreeMap<String, Vec<Target>> =
+        std::collections::BTreeMap::new();
+    for target in remote_targets(model) {
+        if let Some(host) = &target.host {
+            hosts.entry(host.clone()).or_default().push(target);
+        }
+    }
+    for targets in hosts.values_mut() {
+        // tmux first, then rmux; the default server before named ones.
+        targets.sort_by(|a, b| {
+            program_rank(a.program)
+                .cmp(&program_rank(b.program))
+                .then_with(|| a.socket.cmp(&b.socket))
+        });
+    }
+    hosts.into_iter().collect()
+}
+
+fn program_rank(program: Program) -> u8 {
+    match program {
+        Program::Tmux => 0,
+        Program::Rmux => 1,
+    }
+}
+
+/// One host's entry: each program and server it runs, as its own section.
+fn remote_host(model: &Model, host: &str, targets: &[Target], live: bool) -> MenuTree {
+    MenuTree::Submenu {
+        label: host.to_owned(),
+        enabled: true,
+        items: targets
+            .iter()
+            .map(|target| host_section(model, target, live))
+            .collect(),
+    }
 }
 
 /// The vibe submenu: a fresh session, then the logged ones grouped by
@@ -2308,10 +2431,14 @@ fn remote_targets(model: &Model) -> Vec<Target> {
     targets
 }
 
-/// A host's or server's entry in its program's submenu: a new session there,
-/// and the sessions it last listed.
+/// A host's entry for one program and server: a new session there, and the
+/// sessions it last listed.
 fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
-    let place = target.place();
+    // Under its host's entry, the program is what the section names.
+    let place = match &target.socket {
+        Some(server) => format!("{} ({server})", target.program.name()),
+        None => target.program.name().to_owned(),
+    };
     let id = |action: &str| {
         let server = target
             .socket
@@ -2378,68 +2505,6 @@ fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
         enabled: true,
         items,
     }
-}
-
-/// A program's submenu, when it is installed here or a host names it. Its ids
-/// are the program's name, a dash, and the action.
-fn program_section(model: &Model, target: &Target, live: bool) -> Option<MenuTree> {
-    let name = target.program.name();
-    let remote: Vec<Target> = remote_targets(model)
-        .into_iter()
-        .filter(|remote| remote.program == target.program)
-        .collect();
-    let sessions = match sessions_of(target, live) {
-        None if remote.is_empty() => return None,
-        None => Vec::new(),
-        Some(sessions) => sessions,
-    };
-    let attach: Vec<MenuTree> = sessions
-        .iter()
-        .filter(|session| !attached_here(model, target, session))
-        .map(|session| MenuTree::Item {
-            id: format!("{name}-attach:{session}"),
-            label: session.clone(),
-            enabled: true,
-        })
-        .collect();
-    let open = !attach.is_empty();
-    let mut submenu = vec![
-        MenuTree::Item {
-            id: format!("{name}-new"),
-            label: "New Session".to_owned(),
-            enabled: true,
-        },
-        MenuTree::Item {
-            id: format!("{name}-named"),
-            label: "New Named Session…".to_owned(),
-            enabled: true,
-        },
-        MenuTree::Separator,
-        MenuTree::Submenu {
-            label: "Attach Session".to_owned(),
-            enabled: open,
-            items: attach,
-        },
-    ];
-    if !remote.is_empty() {
-        submenu.push(MenuTree::Separator);
-        submenu.extend(
-            remote
-                .iter()
-                .map(|remote| host_section(model, remote, live)),
-        );
-    }
-    submenu.push(MenuTree::Separator);
-    submenu.push(MenuTree::Item {
-        id: format!("{name}-host"),
-        label: "Connect to Host…".to_owned(),
-        enabled: true,
-    });
-    Some(MenuTree::Submenu {
-        label: name.to_owned(),
-        enabled: true,
-        items: submenu,
-    })
 }
 
 /// The sessions a target offers. A local program is asked synchronously for
@@ -3651,6 +3716,45 @@ mod tests {
             "the open session was offered again: {ids:?}"
         );
         assert!(ids.contains(&attach("play")));
+    }
+
+    /// One remote host is one entry, however many programs it runs.
+    #[test]
+    fn a_host_with_two_programs_is_listed_once() {
+        let mut model = crate::model::init();
+        let host = "rune-term-test.invalid";
+        let target = |program| Target {
+            program,
+            host: Some(host.to_owned()),
+            socket: None,
+            ssh: Vec::new(),
+        };
+        model
+            .hosts
+            .extend([target(Program::Tmux), target(Program::Rmux)]);
+        let tree = session_tree(&model);
+        let hosts: Vec<&MenuTree> = tree
+            .iter()
+            .filter(|entry| {
+                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
+            })
+            .collect();
+        assert_eq!(hosts.len(), 1, "one entry for the host");
+        let MenuTree::Submenu { items, .. } = hosts[0] else {
+            panic!("a submenu");
+        };
+        let programs: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                MenuTree::Submenu { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(programs, ["tmux", "rmux"]);
+        let mut ids = Vec::new();
+        collect_ids(&tree, &mut ids);
+        assert!(ids.contains(&format!("tmux-new@{host}")));
+        assert!(ids.contains(&format!("rmux-new@{host}")));
     }
 
     fn collect_ids(tree: &[MenuTree], ids: &mut Vec<String>) {
