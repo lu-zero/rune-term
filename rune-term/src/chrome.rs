@@ -13,7 +13,7 @@ use rune_kit::{
 
 use crate::chrome_view;
 use crate::model::{Model, Window};
-use crate::tabs::StripDrag;
+use crate::tabs::{StripDrag, StripGesture};
 use crate::theme::{self, Palette};
 
 pub const PANE_MARK: u32 = 1;
@@ -759,7 +759,7 @@ fn tab_strip(
             .find(|(known, _)| *known == id)
             .map(|(_, group)| group)
     };
-    let drag = model.window(window).and_then(|w| w.strip_drag.as_ref());
+    let drag = model.window(window).and_then(|w| w.strip.drag());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| widths.get(drag.from))
@@ -881,7 +881,7 @@ fn grouped_tab_strip(
             }
         })
         .collect();
-    let drag = model.window(at).and_then(|w| w.strip_drag.as_ref());
+    let drag = model.window(at).and_then(|w| w.strip.drag());
     let moved = drag
         .filter(|drag| drag.group.is_none())
         .and_then(|drag| block_widths.get(drag.from))
@@ -973,7 +973,7 @@ fn grouped_tab_strip(
                     .preserve_focus_on_press(true)
                     .on_drag(on_block.clone())
                     .on_press(move |model: &mut Model, tx: &mut Tx| {
-                        if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
+                        if take_drop(model, at, tx) {
                             return;
                         }
                         if let Some(group) = model.window_mut(at).and_then(|window| {
@@ -1006,7 +1006,7 @@ fn grouped_tab_strip(
                             .hover(hover_overlay(p))
                             .preserve_focus_on_press(true)
                             .on_press(move |model: &mut Model, tx: &mut Tx| {
-                                if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
+                                if take_drop(model, at, tx) {
                                     return;
                                 }
                                 let index = model.window(at).and_then(|window| {
@@ -1103,7 +1103,7 @@ fn tab_el(
         .radius(TAB_RADIUS)
         .preserve_focus_on_press(true)
         .on_press(move |model: &mut Model, tx: &mut Tx| {
-            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
+            if take_drop(model, at, tx) {
                 return;
             }
             if crate::tabs::select(model, at, index) {
@@ -1488,6 +1488,14 @@ fn follow(el: El, dx: f32, dragged: bool) -> El {
     }
 }
 
+/// Takes the press Rune runs after a drop, the one at the point it released.
+fn take_drop(model: &mut Model, window: crate::model::WindowId, tx: &Tx) -> bool {
+    let at = tx.press_point().map(|p| [p.window_x, p.window_y]);
+    model
+        .window_mut(window)
+        .is_some_and(|w| w.strip.take_drop(at))
+}
+
 /// A press and release with little travel stays a click: only a move past [`DRAG_START`] starts the drag.
 fn drag_strip(
     model: &mut Model,
@@ -1501,12 +1509,12 @@ fn drag_strip(
     match drag.phase {
         Phase::Down => {
             if let Some(w) = model.window_mut(window) {
-                w.strip_dropped = false;
+                w.strip = StripGesture::Pressed;
             }
             tx.live_only();
         }
         Phase::Move => {
-            if model.window(window).and_then(|w| w.strip_drag.as_ref()).is_none() && drag.dx.abs() < DRAG_START {
+            if model.window(window).and_then(|w| w.strip.drag()).is_none() && drag.dx.abs() < DRAG_START {
                 return;
             }
             // Held inside its lane, as a group's tab cannot leave the group.
@@ -1514,27 +1522,36 @@ fn drag_strip(
             let after: f32 = widths[from + 1..].iter().sum();
             let dx = drag.dx.clamp(-before, after);
             if let Some(w) = model.window_mut(window) {
-                w.strip_drag = Some(StripDrag {
-                group,
-                from,
-                to: crate::tabs::landing(widths, from, dx),
-                dx,
-            });
+                w.strip = StripGesture::Dragging(StripDrag {
+                    group,
+                    from,
+                    to: crate::tabs::landing(widths, from, dx),
+                    dx,
+                });
             }
         }
         Phase::Up => {
-            let Some(done) = model.window_mut(window).and_then(|w| w.strip_drag.take()) else {
+            let done = model
+                .window_mut(window)
+                .and_then(|w| match std::mem::take(&mut w.strip) {
+                    StripGesture::Dragging(done) => Some(done),
+                    _ => None,
+                });
+            let Some(done) = done else {
                 return;
             };
-            if let Some(w) = model.window_mut(window) {
-                w.strip_dropped = true;
-            }
             if drag.cancelled() {
                 return;
             }
             match done.group {
                 None => crate::tabs::move_block(model, window, done.from, done.to),
                 Some(group) => crate::tabs::move_in_group(model, window, group, done.from, done.to),
+            }
+            // Rune queues the press after a release only within CLICK_SLOP, which DRAG_START mirrors.
+            if drag.dx.abs() <= DRAG_START && drag.dy.abs() <= DRAG_START {
+                if let Some(w) = model.window_mut(window) {
+                    w.strip = StripGesture::Dropped(drag.window_point());
+                }
             }
             crate::tabs::focus_active(model, window, tx);
         }
@@ -1566,7 +1583,7 @@ fn group_label(
         .key(format!("tab-group-{label}"))
         .preserve_focus_on_press(true)
         .on_press(move |model: &mut Model, tx: &mut Tx| {
-            if model.window_mut(at).is_some_and(|w| std::mem::take(&mut w.strip_dropped)) {
+            if take_drop(model, at, tx) {
                 return;
             }
             if let Some(group) = model
@@ -3026,6 +3043,113 @@ mod tests {
         }
         rt.pointer_up(x + dx, y);
         rt.frame(0.0);
+    }
+
+    fn click(rt: &mut Runtime<Model>, key: &str) {
+        let (x, y) = rt.find(key).expect(key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    /// A strip whose collapsed group has a mux, so detaching it shows. `group_last`
+    /// puts the group after the loose tab, where dragging its card cannot reorder it.
+    fn attached_collapsed_group(group_last: bool) -> Runtime<Model> {
+        let mut model = host();
+        model.config.settings.tab_style = crate::settings::TabStyle::Grouped;
+        let (group, _rx) = crate::mux::attach_by_hand(&mut model);
+        crate::tabs::open(&mut model, 0);
+        crate::tabs::open(&mut model, 0);
+        let window = model.window_mut(0).expect("a window");
+        window
+            .tab_groups
+            .iter_mut()
+            .find(|entry| entry.id == group)
+            .expect("the group")
+            .collapsed = true;
+        for tab in &mut window.tabs[..2] {
+            tab.group = Some(group);
+            tab.window = Some(0);
+        }
+        if group_last {
+            window.tabs.rotate_left(2);
+        }
+        let mut rt = Runtime::new(model, view, (900.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt
+    }
+
+    /// The detach cross ran: it takes the group and its tabs away.
+    fn assert_detached(rt: &Runtime<Model>) {
+        let window = rt.state.window(0).expect("a window");
+        assert!(window.tab_groups.is_empty(), "the group is still there");
+        assert!(
+            window.tabs.iter().all(|tab| tab.group.is_none()),
+            "its tabs are still there"
+        );
+    }
+
+    /// A drop, then a click on detach: the click runs.
+    #[test]
+    fn a_click_after_a_tab_drop_detaches_the_group() {
+        let mut rt = attached_collapsed_group(false);
+        drag(&mut rt, "tab-2", 20.0);
+        click(&mut rt, "tab-group-detach-tmux");
+        assert_detached(&rt);
+    }
+
+    /// A cancelled drag leaves no press behind: the next click runs.
+    #[test]
+    fn a_click_after_a_cancelled_tab_drag_detaches_the_group() {
+        let mut rt = attached_collapsed_group(false);
+        let (x, y) = rt.find("tab-2").expect("tab 2");
+        rt.pointer_down(x, y);
+        for step in 1..=4 {
+            rt.pointer_move(x + 20.0 * step as f32 / 4.0, y);
+            rt.frame(0.0);
+        }
+        rt.cancel_pointer();
+        rt.frame(0.0);
+        click(&mut rt, "tab-group-detach-tmux");
+        assert_detached(&rt);
+    }
+
+    /// Releasing over a pane is no press on the strip: the next click runs.
+    #[test]
+    fn a_release_over_a_pane_does_not_swallow_the_next_tab_click() {
+        let mut rt = attached_collapsed_group(false);
+        let (x, y) = rt.find("tab-2").expect("tab 2");
+        rt.pointer_down(x, y);
+        for step in 1..=4 {
+            rt.pointer_move(x + 20.0 * step as f32 / 4.0, y);
+            rt.frame(0.0);
+        }
+        rt.pointer_up(x + 20.0, y + 200.0);
+        rt.frame(0.0);
+        click(&mut rt, "tab-group-detach-tmux");
+        assert_detached(&rt);
+    }
+
+    /// A drop on the detach cross arms no press to take: the click runs.
+    #[test]
+    fn a_drop_on_the_detach_button_does_not_swallow_its_click() {
+        let mut rt = attached_collapsed_group(true);
+        let (x, y) = rt.find("tab-group-detach-tmux").expect("detach");
+        let card = rect(&rt, "tab-group-collapsed-tmux");
+        let (cx, cy) = (card[0] + card[2] / 2.0, card[1] + card[3] / 2.0);
+        rt.pointer_down(cx, cy);
+        for step in 1..=4 {
+            rt.pointer_move(
+                cx + (x - cx) * step as f32 / 4.0,
+                cy + (y - cy) * step as f32 / 4.0,
+            );
+            rt.frame(0.0);
+        }
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        click(&mut rt, "tab-group-detach-tmux");
+        assert_detached(&rt);
     }
 
     #[test]

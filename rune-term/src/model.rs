@@ -32,9 +32,7 @@ pub struct Window {
     pub(crate) notices: Vec<crate::chrome::Notice>,
     pub(crate) closing: Option<crate::closing::PendingClose>,
     pub(crate) pending_paste: Option<(u32, String)>,
-    pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
-    /// A drop just ended on the strip. Rune runs the press its release also makes after it.
-    pub(crate) strip_dropped: bool,
+    pub(crate) strip: crate::tabs::StripGesture,
     pub(crate) menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
     pub(crate) menu_built: Option<std::time::Instant>,
     /// The caret's vertical tab panel is open in this window.
@@ -58,8 +56,7 @@ impl Window {
             notices: Vec::new(),
             closing: None,
             pending_paste: None,
-            strip_drag: None,
-            strip_dropped: false,
+            strip: crate::tabs::StripGesture::Idle,
             menu_shape: None,
             menu_built: None,
             vertical_tabs_open: false,

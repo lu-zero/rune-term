@@ -392,6 +392,37 @@ pub(crate) struct StripDrag {
     pub dx: f32,
 }
 
+/// A press on the strip, from down to the click Rune runs after a drop.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum StripGesture {
+    #[default]
+    Idle,
+    Pressed,
+    Dragging(StripDrag),
+    /// A drop's trailing press is still owed, at the point it released.
+    Dropped([f32; 2]),
+}
+
+impl StripGesture {
+    /// The drag in flight, if any.
+    pub(crate) fn drag(&self) -> Option<&StripDrag> {
+        match self {
+            Self::Dragging(drag) => Some(drag),
+            _ => None,
+        }
+    }
+
+    /// Takes the press Rune runs after a drop. Only a press at the drop's point is
+    /// that one; any other clears the drop and runs.
+    pub(crate) fn take_drop(&mut self, at: Option<[f32; 2]>) -> bool {
+        let Self::Dropped(released) = *self else {
+            return false;
+        };
+        *self = Self::Idle;
+        at.is_some_and(|at| (at[0] - released[0]).abs() < 0.5 && (at[1] - released[1]).abs() < 0.5)
+    }
+}
+
 /// What the strip moves as one: a group with its tabs, or a tab in no group.
 pub(crate) fn blocks(tabs: &[Tab]) -> Vec<Range<usize>> {
     let mut blocks: Vec<Range<usize>> = Vec::new();

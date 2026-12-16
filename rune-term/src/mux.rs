@@ -2654,55 +2654,55 @@ fn attached_here(model: &Model, target: &Target, session: &str) -> bool {
     })
 }
 
+/// A mux attached to nothing: what the group sends comes back on the receiver,
+/// and its multiplexer speaks only through the updates the test pushes.
+#[cfg(test)]
+pub(crate) fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<Vec<u8>>) {
+    let group = TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
+    let (input, rx) = mpsc::channel();
+    model.window_mut(0).unwrap().tab_groups.push(TabGroup {
+        id: group,
+        label: "tmux".to_owned(),
+        collapsed: false,
+        lost: false,
+    });
+    model.muxes.push(Mux {
+        group,
+        target: Target::local(Program::Tmux),
+        via: Via::Pipes,
+        args: Vec::new(),
+        retries: 0,
+        session: None,
+        profile: model.config.default_profile_name().to_owned(),
+        input,
+        panes: Arc::new(Mutex::new(Panes::default())),
+        windows: Vec::new(),
+        restored: false,
+        saved_modes: HashMap::new(),
+        saved_text: HashMap::new(),
+        surfaces: HashMap::new(),
+        hidden: BTreeSet::new(),
+        slot: None,
+        reported: None,
+        selected: None,
+        resized: None,
+        basis: HashMap::new(),
+        sent: HashMap::new(),
+        warned: BTreeSet::new(),
+        new_window_pending: false,
+    });
+    (group, rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
 
     /// A model with its opening tab, as a window comes up with.
     fn model() -> Model {
         let mut model = crate::model::init();
         delegate::setup(&mut model, Arc::new(|| {}));
         model
-    }
-
-    /// A mux attached to nothing: what the group sends comes back on `rx`,
-    /// and its multiplexer speaks only through the updates the test pushes.
-    fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<Vec<u8>>) {
-        let group = TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
-        let (input, rx) = channel();
-        model.window_mut(0).unwrap().tab_groups.push(TabGroup {
-            id: group,
-            label: "tmux".to_owned(),
-            collapsed: false,
-            lost: false,
-        });
-        model.muxes.push(Mux {
-            group,
-            target: Target::local(Program::Tmux),
-            via: Via::Pipes,
-            args: Vec::new(),
-            retries: 0,
-            session: None,
-            profile: model.config.default_profile_name().to_owned(),
-            input,
-            panes: Arc::new(Mutex::new(Panes::default())),
-            windows: Vec::new(),
-            restored: false,
-            saved_modes: HashMap::new(),
-            saved_text: HashMap::new(),
-            surfaces: HashMap::new(),
-            hidden: BTreeSet::new(),
-            slot: None,
-            reported: None,
-            selected: None,
-            resized: None,
-            basis: HashMap::new(),
-            sent: HashMap::new(),
-            warned: BTreeSet::new(),
-            new_window_pending: false,
-        });
-        (group, rx)
     }
 
     /// A collapsed group comes back collapsed, since the strip's state is
