@@ -504,6 +504,24 @@ fn session_editor(
                     reflect_server,
                 ))),
         )
+        .child(
+            row()
+                .key("profile-backend-close")
+                .w_full()
+                .gap(12.0)
+                .child(half(
+                    Field::new()
+                        .label("On close")
+                        .control(on_close(kit, model.profile.on_close))
+                        .build(kit),
+                ))
+                .child(half(
+                    Field::new()
+                        .label("Transport")
+                        .control(transport(kit, model.profile.transport))
+                        .build(kit),
+                )),
+        )
         // Heavy only for those who need it: closed unless the profile uses it.
         .child(el().key("profile-ssh").w_full().child(
             Collapsible::new("Advanced ssh", model.profile.ssh_open)
@@ -561,24 +579,6 @@ fn session_editor(
                 )))
                 .build(kit),
         ))
-        .child(
-            row()
-                .key("profile-backend-close")
-                .w_full()
-                .gap(12.0)
-                .child(half(
-                    Field::new()
-                        .label("On close")
-                        .control(on_close(kit, model.profile.on_close))
-                        .build(kit),
-                ))
-                .child(half(
-                    Field::new()
-                        .label("Transport")
-                        .control(transport(kit, model.profile.transport))
-                        .build(kit),
-                )),
-        )
     } else {
         body.child(
             row()

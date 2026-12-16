@@ -1431,6 +1431,10 @@ mod tests {
         press(&mut rt, "profile-backend-trigger");
         press(&mut rt, "option2");
         assert!(!shows(&rt, "ssh arguments"), "closed until asked");
+        assert!(
+            key_top(&rt, "profile-ssh") > text_top(&rt, "Transport"),
+            "the ssh section sits below the transport selector"
+        );
         press(&mut rt, "trigger");
         assert!(shows(&rt, "ssh arguments") && shows(&rt, "Jump host"));
         assert!(shows(&rt, "Local forwards (-L)") && shows(&rt, "SOCKS port (-D)"));
