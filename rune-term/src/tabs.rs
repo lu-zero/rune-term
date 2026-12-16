@@ -290,8 +290,8 @@ pub fn has_panes(model: &Model, window: crate::model::WindowId) -> bool {
 /// Close the focused pane, or the tab when it has no other.
 pub fn close_pane(model: &mut Model, window: crate::model::WindowId, tx: &mut Tx) {
     let index = model.active(window);
-    let close = if crate::mux::kills(model, index) {
-        crate::mux::pane_close(model)
+    let close = if crate::mux::kills(model, window, index) {
+        crate::mux::pane_close(model, window)
     } else if has_panes(model, window) {
         focused_surface(&model.window(window).expect("a window").tabs[index]).map(Close::Pane)
     } else {
@@ -305,8 +305,8 @@ pub fn close_pane(model: &mut Model, window: crate::model::WindowId, tx: &mut Tx
 /// The tab's close button: a session's window is killed unless its profile
 /// keeps it, hidden; any other tab closes.
 pub fn close_tab(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) {
-    let close = crate::mux::kills(model, index)
-        .then(|| crate::mux::window_close(model, index))
+    let close = crate::mux::kills(model, window, index)
+        .then(|| crate::mux::window_close(model, window, index))
         .flatten();
     if let Some(close) = close.or_else(|| closing::tab(model, window, index)) {
         closing::request(model, window, close, tx);
@@ -315,7 +315,7 @@ pub fn close_tab(model: &mut Model, window: crate::model::WindowId, index: usize
 
 /// The tab menu's Close Window: a session's window ends, whatever its profile says.
 pub fn kill_window(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) {
-    if let Some(close) = crate::mux::window_close(model, index) {
+    if let Some(close) = crate::mux::window_close(model, window, index) {
         closing::request(model, window, close, tx);
     }
 }
@@ -326,7 +326,7 @@ pub fn close(model: &mut Model, window: crate::model::WindowId, index: usize, tx
         return;
     };
     let group = tab.group;
-    crate::mux::hide(model, index);
+    crate::mux::hide(model, window, index);
     let ids = surfaces_of(&model.window(window).expect("a window").tabs[index].root);
     for id in ids {
         model.shared.forget(id);

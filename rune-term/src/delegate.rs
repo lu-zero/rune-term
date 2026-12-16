@@ -161,8 +161,10 @@ pub(crate) enum HostEvent {
         group: crate::chrome::TabGroupId,
         reason: String,
     },
-    /// The programs a session's close would end, as the multiplexer named them.
+    /// The programs a session's close would end, as the multiplexer named them,
+    /// for the window that asked.
     Running {
+        window: crate::model::WindowId,
         close: crate::closing::Close,
         running: Vec<String>,
     },
@@ -525,8 +527,17 @@ impl Shared {
         self.push(HostEvent::MuxLost { group, reason });
     }
 
-    pub(crate) fn push_running(&self, close: crate::closing::Close, running: Vec<String>) {
-        self.push(HostEvent::Running { close, running });
+    pub(crate) fn push_running(
+        &self,
+        window: crate::model::WindowId,
+        close: crate::closing::Close,
+        running: Vec<String>,
+    ) {
+        self.push(HostEvent::Running {
+            window,
+            close,
+            running,
+        });
     }
 
     #[cfg(feature = "pty")]
@@ -1058,7 +1069,7 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "pty")]
     model.shared.resize_links(&mut model.terminal);
     crate::mux::report_restored(model);
-    crate::mux::report(model);
+    crate::mux::report(model, own);
     if crate::tabs::sync_cwd_chrome(model) {
         chrome = true;
     }
@@ -1132,6 +1143,7 @@ fn route(event: &HostEvent) -> Option<crate::model::Route> {
         HostEvent::Mux { group, .. } | HostEvent::MuxLost { group, .. } => {
             Some(crate::model::Route::Group(*group))
         }
+        HostEvent::Running { window, .. } => Some(crate::model::Route::Window(*window)),
         HostEvent::Notification { surface: Some(id) } => Some(crate::model::Route::Surface(*id)),
         _ => None,
     }
@@ -1155,9 +1167,11 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
         }
         HostEvent::Mux { group, update } => crate::mux::apply(model, group, update, tx),
         HostEvent::MuxLost { group, reason } => crate::mux::lost(model, group, &reason, tx),
-        HostEvent::Running { close, running } => {
-            crate::closing::answered(model, close, running, tx)
-        }
+        HostEvent::Running {
+            window,
+            close,
+            running,
+        } => crate::closing::answered(model, window, close, running, tx),
         #[cfg(feature = "pty")]
         HostEvent::RequestUpload { surface } => {
             tx.read_clipboard(move |model: &mut Model, content, tx| {
@@ -1198,6 +1212,9 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
 
 /// The shell exited. Drop its leaf. The window closes with the last surface.
 pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool {
+    crate::closing::forget(model, |close| {
+        matches!(close, crate::closing::Close::Pane(had) | crate::closing::Close::Tab(had) if had == id)
+    });
     model.shared.forget(id);
     if model.terminal.remove(id).is_none() {
         return false;
@@ -1646,6 +1663,31 @@ mod tests {
         );
         let tab = model.active_tab(0).expect("the tab");
         assert_ne!(tab.title, "theirs");
+    }
+
+    /// An answer for a window whose group vanished is kept for that window,
+    /// not dropped with the group.
+    #[test]
+    fn a_running_answer_keeps_its_window_after_its_group_is_gone() {
+        let mut model = host();
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        model.shared.push_running(
+            other,
+            crate::closing::Close::SessionPane {
+                group: crate::chrome::TabGroupId(9),
+                pane: 1,
+            },
+            vec!["vim".to_owned()],
+        );
+        // This turn is window 0's; the answer belongs to window 1.
+        poll(&mut model, 0.0, &mut Tx::default());
+        assert_eq!(
+            model.shared.events_len(),
+            1,
+            "the answer waits for its window"
+        );
+        assert!(model.window(0).unwrap().closing.is_none());
+        assert!(model.window(other).unwrap().closing.is_none());
     }
 
     #[test]

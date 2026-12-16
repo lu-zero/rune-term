@@ -541,7 +541,7 @@ fn drag_divider(
         tx.live_only();
         return;
     }
-    if crate::mux::resize(model, surface, axis, target) {
+    if crate::mux::resize(model, window, surface, axis, target) {
         tx.live_only();
         return;
     }

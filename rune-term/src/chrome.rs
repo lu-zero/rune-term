@@ -346,9 +346,20 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         popup_menu(popup, window, &crate::settings_ui::kit(p), &mut layer);
         root = root.children(layer);
     }
-    if let Some(closing) = win.and_then(|w| w.closing.as_ref()) {
+    if let Some(crate::closing::PendingClose::Confirm {
+        window: at,
+        close,
+        running,
+    }) = win.and_then(|w| w.closing.as_ref())
+    {
         let mut layer = Vec::new();
-        confirm_close(closing, window, &crate::settings_ui::kit(p), &mut layer);
+        confirm_close(
+            *close,
+            running,
+            *at,
+            &crate::settings_ui::kit(p),
+            &mut layer,
+        );
         root = root.children(layer);
     }
     if let Some((_, text)) = win.and_then(|w| w.pending_paste.as_ref()) {
@@ -519,19 +530,21 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, window: crate::model::WindowId, 
 }
 
 /// Close ends what runs; Cancel, Escape or a click outside keeps it.
-fn confirm_close(closing: &crate::closing::Closing, window: crate::model::WindowId, k: &Kit, layer: &mut Vec<El>) {
+fn confirm_close(
+    close: crate::closing::Close,
+    running: &[String],
+    window: crate::model::WindowId,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     use crate::closing::Close;
-    let title = match closing.close {
+    let title = match close {
         Close::Pane(_) | Close::SessionPane { .. } => "Close this pane?",
         Close::Tab(_) | Close::Hide { .. } => "Close this tab?",
         Close::SessionWindow { .. } => "Close this window?",
     };
-    let names = closing.running.join(", ");
-    let verb = if closing.running.len() == 1 {
-        "is"
-    } else {
-        "are"
-    };
+    let names = running.join(", ");
+    let verb = if running.len() == 1 { "is" } else { "are" };
     let buttons = row()
         .w_full()
         .gap(8.0)
@@ -549,7 +562,9 @@ fn confirm_close(closing: &crate::closing::Closing, window: crate::model::Window
         .child(
             Button::new("Close")
                 .variant(ButtonVariant::Danger)
-                .on_press(crate::closing::confirm)
+                .on_press(move |model: &mut Model, tx: &mut Tx| {
+                    crate::closing::confirm(model, window, tx)
+                })
                 .build(k)
                 .key("confirm-close"),
         );
@@ -998,7 +1013,7 @@ fn grouped_tab_strip(
                                     window.tabs.iter().position(|tab| tab.group == Some(id))
                                 });
                                 if let Some(index) = index {
-                                    crate::mux::detach(model, index, tx);
+                                    crate::mux::detach(model, at, index, tx);
                                 }
                             })
                             .child(text("×").color(theme::linear(p.muted))),
@@ -1843,7 +1858,7 @@ fn tab_menu(
             .separator()
             .item(PopupItem::new("detach", "Detach Session"))
             .item(PopupItem::new("save-profile", "Save as Profile…"))
-    } else if crate::mux::window_of(model, index).is_some() {
+    } else if crate::mux::window_of(model, window, index).is_some() {
         PopupMenu::new()
             .item(PopupItem::new("hide", "Hide Window"))
             .item(PopupItem::new("kill", "Close Window"))
@@ -1917,8 +1932,8 @@ fn tab_action(
     match picked {
         Some("hide" | "close") => crate::tabs::close(model, window, index, tx),
         Some("kill") => crate::tabs::kill_window(model, window, index, tx),
-        Some("reconnect") => crate::mux::reconnect(model, index),
-        Some("detach") => crate::mux::detach(model, index, tx),
+        Some("reconnect") => crate::mux::reconnect(model, window, index),
+        Some("detach") => crate::mux::detach(model, window, index, tx),
         Some("save-profile") => crate::mux::ask_profile_name(model, window, index),
         _ => {}
     }
@@ -3722,7 +3737,9 @@ mod tests {
         let running = || vec!["vim".to_owned()];
         rt.update(|model, tx| {
             let close = crate::closing::tab(model, 0, 1).unwrap();
-            answered(model, close, running(), tx);
+            model.window_mut(0).unwrap().closing =
+                Some(crate::closing::PendingClose::Asking(close));
+            answered(model, 0, close, running(), tx);
         });
         rt.frame(0.0);
         assert_eq!(rt.state.window(0).unwrap().tabs.len(), 2, "it asks first");
@@ -3734,7 +3751,9 @@ mod tests {
         assert_eq!(rt.state.window(0).unwrap().tabs.len(), 2, "Cancel keeps it");
         rt.update(|model, tx| {
             let close = crate::closing::tab(model, 0, 1).unwrap();
-            answered(model, close, running(), tx);
+            model.window_mut(0).unwrap().closing =
+                Some(crate::closing::PendingClose::Asking(close));
+            answered(model, 0, close, running(), tx);
         });
         rt.frame(0.0);
         let (x, y) = rt.find("confirm-close").expect("the dialog");

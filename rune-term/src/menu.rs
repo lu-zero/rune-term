@@ -29,7 +29,7 @@ pub(crate) fn shape(model: &Model) -> Shape {
     let lost = group.is_some_and(|id| model.tab_group(0, id).is_some_and(|group| group.lost));
     Shape {
         grouped: group.is_some(),
-        window: !lost && crate::mux::window_of(model, index).is_some(),
+        window: !lost && crate::mux::window_of(model, 0, index).is_some(),
         lost,
     }
 }
@@ -108,7 +108,7 @@ fn items(shape: Shape, tree: &[MenuTree]) -> Vec<MenuItem<Model>> {
     items.push(
         session("Reconnect", move |model, _| {
             let active = model.active(at);
-            crate::mux::reconnect(model, active)
+            crate::mux::reconnect(model, at, active)
         })
         .enabled(shape.lost),
     );
@@ -116,7 +116,7 @@ fn items(shape: Shape, tree: &[MenuTree]) -> Vec<MenuItem<Model>> {
     items.push(
         session("Detach Session", move |model, tx| {
             let active = model.active(at);
-            crate::mux::detach(model, active, tx)
+            crate::mux::detach(model, at, active, tx)
         })
         .enabled(shape.grouped),
     );

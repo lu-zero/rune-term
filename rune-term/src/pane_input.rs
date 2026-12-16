@@ -201,7 +201,7 @@ pub fn on_secondary_mark(
             rune::PopupItem::new("split-down", "Split Down")
                 .key_equivalent(shortcut("cmd+shift+d")),
         );
-    if crate::tabs::has_panes(model, 0) || crate::mux::kills(model, model.active(0)) {
+    if crate::tabs::has_panes(model, 0) || crate::mux::kills(model, 0, model.active(0)) {
         menu = menu.item(
             rune::PopupItem::new("close-pane", "Close Pane").key_equivalent(shortcut("cmd+w")),
         );

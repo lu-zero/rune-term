@@ -30,7 +30,7 @@ pub struct Window {
     pub(crate) name_prompt: Option<crate::mux::NamePrompt>,
     pub(crate) popup: Option<PopupMenuRequest>,
     pub(crate) notices: Vec<crate::chrome::Notice>,
-    pub(crate) closing: Option<crate::closing::Closing>,
+    pub(crate) closing: Option<crate::closing::PendingClose>,
     pub(crate) pending_paste: Option<(u32, String)>,
     pub(crate) strip_drag: Option<crate::tabs::StripDrag>,
     /// A drop just ended on the strip. Rune runs the press its release also makes after it.
@@ -129,12 +129,13 @@ pub struct Model {
     pub(crate) hosts: Vec<crate::mux::Target>,
 }
 
-/// Which window an event is for: the one that shows `surface`, or the one
-/// attached to a multiplexer `group`.
+/// Which window an event is for: the one that shows `surface`, the one
+/// attached to a multiplexer `group`, or the one an answer names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Surface(term_vt::SurfaceId),
     Group(crate::chrome::TabGroupId),
+    Window(WindowId),
 }
 
 impl Model {
@@ -201,6 +202,7 @@ impl Model {
         match route {
             Route::Surface(surface) => self.window_of_surface(surface),
             Route::Group(group) => self.window_of_group(group),
+            Route::Window(window) => self.windows.contains_key(&window).then_some(window),
         }
     }
 
