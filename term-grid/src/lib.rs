@@ -4,7 +4,6 @@
 mod cell;
 pub mod images;
 mod renderer;
-mod sixel;
 mod solid;
 
 pub use cell::{CellSample, CursorSample, GridSource};

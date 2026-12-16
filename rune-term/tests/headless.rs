@@ -279,6 +279,54 @@ fn count_lighter(
     n
 }
 
+fn is_red(px: [u8; 4]) -> bool {
+    px[0] >= 220 && px[1] <= 40 && px[2] <= 40 && px[3] >= 250
+}
+
+fn is_green(px: [u8; 4]) -> bool {
+    px[1] >= 220 && px[0] <= 40 && px[2] <= 40 && px[3] >= 250
+}
+
+fn count(pixels: &[u8], keep: impl Fn([u8; 4]) -> bool) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| keep(**px))
+        .count()
+}
+
+/// Inclusive bounds of the pixels `keep` accepts.
+fn bbox(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    keep: impl Fn([u8; 4]) -> bool,
+) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..height {
+        for x in 0..width {
+            if keep(at(pixels, width, x, y)) {
+                found = Some(match found {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Top-left of the cell grid: below the tab strip, inset by the 2 point
+/// content margin at scale 1.
+fn image_origin(pixels: &[u8], width: u32, height: u32) -> (u32, u32) {
+    let strip = at(pixels, width, 0, 0);
+    let top = (0..height)
+        .find(|&y| at(pixels, width, 0, y) != strip)
+        .expect("a pane below the tab strip");
+    (2, top + 2)
+}
+
 fn at(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * width + x) * 4) as usize;
     [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
@@ -336,6 +384,187 @@ fn kitty_image_pixels_appear() {
     assert!(
         red > 20,
         "expected kitty image pixels, got {red} red pixels ({})",
+        path.display()
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn sixel_image_pixels_appear() {
+    let _guard = LOCK.lock().expect("headless lock");
+    let path = std::env::temp_dir().join(format!("rune-term-sixel-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    // Red on a transparent background: 16 sixel columns over two six-row bands.
+    let mut seq = b"\x1bP1;1q#1;2;100;0;0#1".to_vec();
+    seq.extend(std::iter::repeat_n(b'~', 16));
+    seq.push(b'-');
+    seq.extend(std::iter::repeat_n(b'~', 16));
+    seq.extend_from_slice(b"\x1b\\");
+    // Park the cursor off the image so its block does not cover it.
+    seq.extend_from_slice(b"\x1b[10;10H");
+    rune_term::queue_inject(&seq);
+    rune_term::app()
+        .args([
+            "--snap".to_string(),
+            path.display().to_string(),
+            "--scale".to_string(),
+            "1".to_string(),
+            "--frames".to_string(),
+            "1".to_string(),
+            "--size".to_string(),
+            "800x500".to_string(),
+        ])
+        .run();
+
+    let (width, height, pixels) = read_png(&path);
+    assert_eq!((width, height), (800, 500));
+    let origin = image_origin(&pixels, width, height);
+    assert!(
+        is_red(at(&pixels, width, origin.0, origin.1)),
+        "no sixel red at {origin:?} ({})",
+        path.display()
+    );
+    let (x0, y0, x1, y1) = bbox(&pixels, width, height, is_red).expect("sixel pixels");
+    assert_eq!(
+        (x0, y0),
+        origin,
+        "sixel at the first cell ({})",
+        path.display()
+    );
+    assert_eq!(
+        count(&pixels, is_red),
+        ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize,
+        "the sixel quad is not filled ({})",
+        path.display()
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn iterm2_image_pixels_appear() {
+    use base64::Engine as _;
+
+    let _guard = LOCK.lock().expect("headless lock");
+    let path = std::env::temp_dir().join(format!("rune-term-iterm2-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    // 16x12 solid red RGBA PNG, in iTerm2's inline file envelope.
+    let png = {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 16, 12);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            let pixels: Vec<u8> = (0..16 * 12).flat_map(|_| [255, 0, 0, 255]).collect();
+            writer.write_image_data(&pixels).expect("png data");
+        }
+        out
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+    rune_term::queue_inject(format!("\x1b]1337;File=inline=1:{encoded}\x07\x1b[10;10H").as_bytes());
+    rune_term::app()
+        .args([
+            "--snap".to_string(),
+            path.display().to_string(),
+            "--scale".to_string(),
+            "1".to_string(),
+            "--frames".to_string(),
+            "1".to_string(),
+            "--size".to_string(),
+            "800x500".to_string(),
+        ])
+        .run();
+
+    let (width, height, pixels) = read_png(&path);
+    assert_eq!((width, height), (800, 500));
+    let origin = image_origin(&pixels, width, height);
+    assert!(
+        is_red(at(&pixels, width, origin.0, origin.1)),
+        "no iTerm2 red at {origin:?} ({})",
+        path.display()
+    );
+    let (x0, y0, x1, y1) = bbox(&pixels, width, height, is_red).expect("iTerm2 pixels");
+    assert_eq!(
+        (x0, y0),
+        origin,
+        "iTerm2 image at the first cell ({})",
+        path.display()
+    );
+    assert_eq!(
+        count(&pixels, is_red),
+        ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize,
+        "the iTerm2 quad is not filled ({})",
+        path.display()
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn inline_under_and_kitty_over_draw_from_their_own_buckets() {
+    let _guard = LOCK.lock().expect("headless lock");
+    let path = std::env::temp_dir().join(format!("rune-term-buckets-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    // A red sixel under the text at the first cell...
+    let mut seq = b"\x1bP1;1q#1;2;100;0;0#1".to_vec();
+    seq.extend(std::iter::repeat_n(b'~', 16));
+    seq.push(b'-');
+    seq.extend(std::iter::repeat_n(b'~', 16));
+    seq.extend_from_slice(b"\x1b\\");
+    // ...and a green kitty overlay at cell (5, 5), then park the cursor.
+    seq.extend_from_slice(b"\x1b[6;6H");
+    seq.extend_from_slice(b"\x1b_Ga=T,f=32,s=2,v=2,c=4,r=2,i=1,q=2;AP8A/wD/AP8A/wD/AP8A/w==\x1b\\");
+    seq.extend_from_slice(b"\x1b[20;1H");
+    rune_term::queue_inject(&seq);
+    rune_term::app()
+        .args([
+            "--snap".to_string(),
+            path.display().to_string(),
+            "--scale".to_string(),
+            "1".to_string(),
+            "--frames".to_string(),
+            "1".to_string(),
+            "--size".to_string(),
+            "800x500".to_string(),
+        ])
+        .run();
+
+    let (width, height, pixels) = read_png(&path);
+    assert_eq!((width, height), (800, 500));
+    let origin = image_origin(&pixels, width, height);
+    assert!(
+        is_red(at(&pixels, width, origin.0, origin.1)),
+        "no sixel red at {origin:?} ({})",
+        path.display()
+    );
+    let (x0, y0, x1, y1) = bbox(&pixels, width, height, is_red).expect("sixel pixels");
+    assert_eq!(
+        (x0, y0),
+        origin,
+        "the under-text sixel keeps its cell ({})",
+        path.display()
+    );
+    assert_eq!(
+        count(&pixels, is_red),
+        ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize,
+        "the sixel quad is not filled ({})",
+        path.display()
+    );
+    let (gx0, gy0, gx1, gy1) = bbox(&pixels, width, height, is_green).expect("kitty pixels");
+    assert_eq!(
+        count(&pixels, is_green),
+        ((gx1 - gx0 + 1) * (gy1 - gy0 + 1)) as usize,
+        "the kitty quad is not filled ({})",
+        path.display()
+    );
+    // The kitty image is four columns by two rows at cell (5, 5).
+    let (cw, ch) = ((gx1 - gx0 + 1) / 4, (gy1 - gy0 + 1) / 2);
+    assert_eq!(
+        (gx0, gy0),
+        (x0 + 5 * cw, y0 + 5 * ch),
+        "the over-text kitty image ({})",
         path.display()
     );
     let _ = std::fs::remove_file(&path);

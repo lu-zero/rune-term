@@ -1,7 +1,9 @@
-//! Kitty image rendering.
+//! Terminal image rendering.
 
-use term_grid::images::{ImageBucket, ImageInfo, ImagePass, ImagePlacement, ImageProvider};
-use term_vt::RenderState;
+use term_grid::images::{
+    ImageBucket, ImageInfo, ImageKey, ImagePass, ImagePlacement, ImageProtocol, ImageProvider,
+};
+use term_vt::{ImageProtocol as VtImageProtocol, RenderState, SurfaceId};
 use wgpu::{Device, Queue, RenderPass, TextureFormat};
 
 /// Decoded terminal images by stamp.
@@ -24,26 +26,32 @@ impl Images {
         &mut self,
         device: &Device,
         queue: &Queue,
+        route: SurfaceId,
         render: &RenderState,
         cell_px: (u16, u16),
     ) {
         self.placements.clear();
         let (cw, ch) = (f32::from(cell_px.0), f32::from(cell_px.1));
         if cw <= 0.0 || ch <= 0.0 {
+            self.pass.clear();
             return;
         }
-        for index in 0..render.kitty_count() {
-            let Some((image_id, z_index, geometry)) = render.kitty_geometry(index, cw, ch) else {
+        for index in 0..render.image_count() {
+            let Some(placement) = render.image_placement(index, cw, ch) else {
                 continue;
             };
             self.placements.push(ImagePlacement {
-                image_id,
-                z_index,
-                x: geometry.x,
-                y: geometry.y,
-                width: geometry.width,
-                height: geometry.height,
-                source_rect: geometry.source_rect,
+                image: ImageKey {
+                    route: route as u64,
+                    protocol: grid_protocol(placement.protocol),
+                    id: placement.image_id,
+                },
+                z_index: placement.z_index,
+                x: placement.geometry.x,
+                y: placement.geometry.y,
+                width: placement.geometry.width,
+                height: placement.geometry.height,
+                source_rect: placement.geometry.source_rect,
             });
         }
         let provider = RenderProvider { render };
@@ -53,6 +61,7 @@ impl Images {
     /// Drop all cached images.
     pub fn clear(&mut self) {
         self.placements.clear();
+        self.pass.clear();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -87,8 +96,10 @@ struct RenderProvider<'a> {
 }
 
 impl ImageProvider for RenderProvider<'_> {
-    fn image_info(&self, image_id: u32) -> Option<ImageInfo> {
-        let (width, height, stamp) = self.render.kitty_image_info(image_id)?;
+    fn image_info(&self, image: ImageKey) -> Option<ImageInfo> {
+        let (width, height, stamp) = self
+            .render
+            .image_info(vt_protocol(image.protocol), image.id)?;
         Some(ImageInfo {
             width,
             height,
@@ -96,7 +107,22 @@ impl ImageProvider for RenderProvider<'_> {
         })
     }
 
-    fn image_rgba(&self, image_id: u32, buf: &mut [u8]) -> usize {
-        self.render.kitty_image_rgba(image_id, buf)
+    fn image_rgba(&self, image: ImageKey, buf: &mut [u8]) -> usize {
+        self.render
+            .image_rgba(vt_protocol(image.protocol), image.id, buf)
+    }
+}
+
+fn grid_protocol(protocol: VtImageProtocol) -> ImageProtocol {
+    match protocol {
+        VtImageProtocol::Kitty => ImageProtocol::Kitty,
+        VtImageProtocol::Inline => ImageProtocol::Inline,
+    }
+}
+
+fn vt_protocol(protocol: ImageProtocol) -> VtImageProtocol {
+    match protocol {
+        ImageProtocol::Kitty => VtImageProtocol::Kitty,
+        ImageProtocol::Inline => VtImageProtocol::Inline,
     }
 }

@@ -86,7 +86,7 @@ pub fn sync_active_host(
         resized || flagged || force_upload,
     );
     if let Some(images) = images {
-        images.sync(device, queue, &host.render, host.cell_px);
+        images.sync(device, queue, host.surface.id(), &host.render, host.cell_px);
     }
     SyncResult {
         drew: true,

@@ -109,7 +109,7 @@ The public-item documentation sweep is recorded in
 - [x] **15. Kitty images.** Kitty placements are read from `RenderState`,
       uploaded/cached by image stamp, and drawn in z-buckets (under-text and
       over-text) around the grid pass. Headless `graphics` test injects a small
-      kitty image and verifies pixels. Sixel/iTerm2 remain item 18.
+      kitty image and verifies pixels. Sixel/iTerm2 share that snapshot (item 18).
 - [~] **16. Settings.** Config loads from and saves to
       `$XDG_CONFIG_HOME/rune-term/` (`config.toml`, `profiles/<name>.toml`,
       `themes/<name>.toml` in WezTerm's color-scheme shape). An unreadable
@@ -159,7 +159,11 @@ The public-item documentation sweep is recorded in
       the gray atlas and cached like glyphs, matching the Rio/sugarloaf sprite
       families this tree targets. Other symbols still come from the face or
       cascade.
-- [ ] **18. Sixel and iTerm2.**
+- [x] **18. Sixel and iTerm2.** Inline placements come from the same
+      `RenderState` snapshot as kitty, cached by protocol, id and stamp, and
+      drawn in the same z-buckets, inline under kitty at equal z. Headless
+      `graphics` tests inject a tiny sixel and a tiny iTerm2 image and verify
+      their pixels.
 - [x] **19. Hyperlinks and URL opening.** OSC 8 links come from term-vt's
       render state and plain URLs from `Surface::url_at`; OSC 8 wins. The
       hovered link is underlined in the theme's accent, and with Cmd (Ctrl

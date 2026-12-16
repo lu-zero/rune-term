@@ -43,7 +43,7 @@ Sugarloaf's grid (`sugarloaf/src/grid/cell.rs`, `shaders/grid.wgsl`, `grid/webgp
 - PTY winsize in exact cell pixels, `cols * cell_px` by `rows * cell_px`, at most the effect slot. Leftover device pixels are padding inside the slot, outside the reported grid.
 - Physical keys mapped onto `term_input::KeyEvent` from the platform text and `consumed_mods` Rune pairs onto `PhysicalInput::Key`, app chords returned to Rune, mouse hit-testing in cells, scrollback through `Surface::scroll`.
 - Headless inject-and-snapshot tests on Rune's headless GPU.
-- Later milestones, specified here so the seams exist: selection and clipboard, scrollback viewport, search overlay, IME preedit drawn by the grid, kitty images from the existing `RenderState` getters, sixel and iTerm2 only after `term-vt` grows a placement snapshot, settings and palette, CPU-rasterized box-drawing and braille.
+- Later milestones, specified here so the seams exist: selection and clipboard, scrollback viewport, search overlay, IME preedit drawn by the grid, kitty, sixel and iTerm2 images from `RenderState`'s placement snapshot, settings and palette, CPU-rasterized box-drawing and braille.
 
 ### Non-goals
 
@@ -813,7 +813,7 @@ fn perform_resize(tx: &mut Tx, host: &HostSurface, effect: ResizeEffect) {
 | `delegate.rs` | `HostEvent` queue, damage atomic, `Waker` | stays; selection PR logs the queued clipboard length |
 | `selection.rs` `tint` | identity wrapper | selection PR |
 | `search.rs` `tint` | identity wrapper | search PR |
-| `images.rs` `draw` | no-op | kitty PR; sixel is `sixel.rs` |
+| `images.rs` `draw` | no-op | kitty PR; sixel and iTerm2 from the placement snapshot |
 | `ime.rs` `mount_caret` | returns the pane unchanged | IME PR, after multi-pane |
 | `metrics.rs` | constant cell points, public field on `Model` | live face writes the field; this file stays |
 
@@ -837,7 +837,7 @@ impl RenderState {
 
 Scrollbar range is `Surface::history_size()` (ring length, "does not count eviction", `librio/src/lib.rs`) together with `RenderState::display_offset()`. The private `RenderState.history_size` field is `lines_evicted + history_size` and exists so kitty `dest_row` stays in absolute row space. It is not a getter and it is not the scrollback length.
 
-Kitty draws from `kitty_count`, `kitty_geometry`, and `kitty_image_rgba`. `update` sorts that private list by z: under-background (`z < i32::MIN / 2`), then under-text (`z < 0`), then over-text (`render_state.rs`). Virtual placements use `VIRTUAL_Z_INDEX` (`-1`). Sixel and iTerm2 atlas placements are remapped inside `Crosswords::resize` and are not on `RenderState`. An image PR that only calls the kitty getters cannot draw them. That snapshot is a later librio method, not a field that already exists.
+Images draw from `RenderState`'s placement snapshot: `image_count` and `image_placement` list kitty, sixel and iTerm2 placements in draw order, and `image_info` / `image_rgba` serve their pixels by protocol and id. `update` sorts the list by z: under-background (`z < i32::MIN / 2`), then under-text (`z < 0`), then over-text, inline before kitty at the same z (`render_state.rs`). Virtual placements use `VIRTUAL_Z_INDEX` (`-1`); sixel and iTerm2 use `INLINE_Z_INDEX`. Sixel and iTerm2 atlas placements are remapped inside `Crosswords::resize`.
 
 `Surface::search` returns `(start_line, start_col, end_line, end_col)` with lines relative to the top of the scrollback ring (`librio/src/lib.rs`: ring line = grid line + `history_size()`). Viewport row 0 is grid line `-display_offset` (`visible_line_bounds`), whose ring line is `history_size - display_offset`. Viewport row `v = ring_line - (history_size - display_offset)`. A match is visible when `history_size - display_offset <= ring_line < history_size - display_offset + rows`. Drop the rest. `history_size` here is `Surface::history_size()`, and the offset is `RenderState::display_offset()`. The search PR tints through its `GridSource` wrapper. It does not add a field to `CellSample`.
 
@@ -959,13 +959,13 @@ The manual macOS marked-text check in the IME PR is a test obligation, not a sec
 
 9. **OSC 52 does not write the clipboard.** User copy and paste do, once the selection PR lands. The delegate no-ops until then.
 
-10. **Two crates plus the app, so the parallel PRs do not share files.** `term-grid` knows `GridSource`, not librio. `term-input` knows `KeyEvent`, not the window. The app owns the `Surface` and the compositor hook. The foundation freezes `resize::apply(ResizeRequest) -> ResizeEffect` and `perform_resize` in `app.rs`. `apply` does not take `Tx`. The `pane_input` handlers and `grid_pass::paint` over `surfaces.iter_mut()` are frozen the same way. `CellSample` and `Atlas::insert` do not gain selection or search fields; those tints are `GridSource` wrappers in rune-term. IME depends on multi-pane. Kitty images and box-drawing are different files. Sixel waits on a new librio snapshot.
+10. **Two crates plus the app, so the parallel PRs do not share files.** `term-grid` knows `GridSource`, not librio. `term-input` knows `KeyEvent`, not the window. The app owns the `Surface` and the compositor hook. The foundation freezes `resize::apply(ResizeRequest) -> ResizeEffect` and `perform_resize` in `app.rs`. `apply` does not take `Tx`. The `pane_input` handlers and `grid_pass::paint` over `surfaces.iter_mut()` are frozen the same way. `CellSample` and `Atlas::insert` do not gain selection or search fields; those tints are `GridSource` wrappers in rune-term. IME depends on multi-pane. Kitty and inline images share one placement snapshot; box-drawing is a different file.
 
 11. **The delegate does not touch `Model`.** It runs on the PTY thread under the terminal lock, and on the UI thread from `inject_output`. Chrome, close, and clipboard lengths are a mutex queue drained at the start of `poll`. `action`, `close_surface`, and `clipboard_write` wake on every call and do not set the damage flag. `wakeup` sets that flag and wakes only on the false→true edge. Grid damage is an atomic cleared by `update_rearm` before that lock drops.
 
 ## PR Plan
 
-The Rune paired-text PR depends on nothing in rune-term. It can run beside the foundation, the term-grid pipeline, the rio-vt reflow, and the split model. The term-input tables depend on the foundation and on that Rune PR. The reflow PR does not depend on the foundation. Its Rio files are `rio-vt/.../resize.rs`, the grid tests, `librio/src/lib.rs` (the preserve setter), and `crosswords/mod.rs` (the flag). The foundation's only Rio edit is `librio/src/render_state.rs` (`update_rearm`). Those files do not overlap, so the two PRs stay parallel. The term-grid pipeline, the rio-vt reflow, and the split model touch disjoint trees and can run together with the Rune PR. Integration PRs 7–10 each replace one frozen body and do not edit each other's files. IME depends on wire input and on multi-pane. Kitty images and box-drawing are different term-grid files. Sixel is a follow-on after kitty; today's `RenderState` does not snapshot those placements. Do not widen a PR into a sibling's files.
+The Rune paired-text PR depends on nothing in rune-term. It can run beside the foundation, the term-grid pipeline, the rio-vt reflow, and the split model. The term-input tables depend on the foundation and on that Rune PR. The reflow PR does not depend on the foundation. Its Rio files are `rio-vt/.../resize.rs`, the grid tests, `librio/src/lib.rs` (the preserve setter), and `crosswords/mod.rs` (the flag). The foundation's only Rio edit is `librio/src/render_state.rs` (`update_rearm`). Those files do not overlap, so the two PRs stay parallel. The term-grid pipeline, the rio-vt reflow, and the split model touch disjoint trees and can run together with the Rune PR. Integration PRs 7–10 each replace one frozen body and do not edit each other's files. IME depends on wire input and on multi-pane. Kitty and inline images are one placement snapshot in term-grid, and box-drawing is a different file. Do not widen a PR into a sibling's files.
 
 ```mermaid
 flowchart TD
@@ -1115,9 +1115,9 @@ flowchart TD
 
 ### 15. Kitty images
 
-- **Files:** `term-grid/src/images.rs` (new), an empty `term-grid/src/sixel.rs`, and `rune-term/src/images.rs` (replace the no-op `draw`). `grid_pass` already calls `images::draw` beside the text pass, so this PR does not edit `grid_pass.rs` or `CellSample`. Not `sprite.rs`.
+- **Files:** `term-grid/src/images.rs` (new) and `rune-term/src/images.rs` (replace the no-op `draw`). `grid_pass` already calls `images::draw` beside the text pass, so this PR does not edit `grid_pass.rs` or `CellSample`. Not `sprite.rs`.
 - **Depends on:** wire grid.
-- **Description:** Kitty only. Upload placement textures from `kitty_image_rgba` and draw from `kitty_count` / `kitty_geometry`. Bucket by the z cuts `update` already sorts: under-background (`z < i32::MIN / 2`), under-text (`z < 0`, which includes `VIRTUAL_Z_INDEX` of `-1`), then over-text. `images::draw` calls `sixel::draw`, and this PR adds `term-grid/src/sixel.rs` as an empty function so the sixel PR replaces that file and does not edit `images.rs`. `Surface::resize` cell-pixel changes already rescale kitty placements inside rio-vt. Tests: `inject_output` of a small kitty image, with the `graphics` feature and without `pty`, and the PNG contains those pixels. Sixel and iTerm2 are not on `RenderState`. This PR does not draw them.
+- **Description:** Kitty only. Upload placement textures from `kitty_image_rgba` and draw from `kitty_count` / `kitty_geometry`. Bucket by the z cuts `update` already sorts: under-background (`z < i32::MIN / 2`), under-text (`z < 0`, which includes `VIRTUAL_Z_INDEX` of `-1`), then over-text. `Surface::resize` cell-pixel changes already rescale kitty placements inside rio-vt. Tests: `inject_output` of a small kitty image, with the `graphics` feature and without `pty`, and the PNG contains those pixels. Sixel and iTerm2 use the same placement snapshot and quad pipeline.
 - **Parallel with siblings:** yes, with PRs 11–14 and 16–17. Not with PR 18. Box-drawing stays in `sprite.rs`.
 
 ### 16. Settings and palette
@@ -1136,9 +1136,9 @@ flowchart TD
 
 ### 18. Sixel and iTerm2 snapshot
 
-- **Files:** a new placement-and-pixels snapshot on `RenderState` in `librio/src/render_state.rs` (the kitty getters are not that snapshot), `term-grid/src/sixel.rs` (replace the empty function PR 15 added), and `rune-term/src/sixel.rs`. Does not edit `images.rs`: `images::draw` already calls `sixel::draw`. Do not fold the pixels into `CellSample`.
+- **Files:** the unified placement-and-pixels snapshot on `RenderState` in `term-vt/src/render_state.rs` (`image_count`, `image_placement`, `image_info`, and `image_rgba` serve every protocol) and `term-host/src/images.rs` (serve both protocols). There is no `term-grid/src/sixel.rs` or `rune-term/src/sixel.rs`: `images.rs` draws every protocol from the snapshot. Do not fold the pixels into `CellSample`.
 - **Depends on:** kitty images.
-- **Description:** librio copies sixel and iTerm2 atlas placements and their pixels the way `update` already copies kitty direct placements and virtual runs. The draw uses the same under-text / over-text buckets. `Crosswords::resize` already remaps or destroys those placements; this PR only snapshots what survived. Tests inject a tiny sixel and a tiny iTerm2 image and check the PNG. Until this method exists, the kitty PR must not read a placement list that is not on `RenderState`.
+- **Description:** librio copies sixel and iTerm2 atlas placements and their pixels the way `update` already copies kitty direct placements and virtual runs. The draw uses the same under-text / over-text buckets. `Crosswords::resize` already remaps or destroys those placements; this PR only snapshots what survived. Tests inject a tiny sixel and a tiny iTerm2 image and check the PNG. The kitty and inline draws read the same placement list.
 - **Parallel with siblings:** yes, with PRs 11–14 and 16–17, after PR 15.
 
 ### 19. Hyperlinks and URL opening

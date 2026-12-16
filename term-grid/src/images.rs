@@ -1,18 +1,37 @@
-//! Kitty image quads. The caller provides the terminal state.
+//! Terminal image quads. The caller provides the terminal state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::sixel;
-
 const IMAGE_SHADER: &str = include_str!("image.wgsl");
+
+/// Which protocol an image came from. Ids are only unique within one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageProtocol {
+    /// Kitty graphics.
+    Kitty,
+    /// Sixel and iTerm2 inline images, which share one store.
+    Inline,
+}
+
+/// Identity of one image: its surface, protocol and id within it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageKey {
+    /// Surface (route) the image belongs to; ids restart per terminal.
+    pub route: u64,
+    /// Protocol the image came from.
+    pub protocol: ImageProtocol,
+    /// Image id within that protocol.
+    pub id: u64,
+}
 
 #[derive(Clone, Copy, Debug)]
 /// Where one image quad goes.
 pub struct ImagePlacement {
     /// Image identity.
-    pub image_id: u32,
+    pub image: ImageKey,
     /// Draw order; negative is under text.
     pub z_index: i32,
     /// Left edge in cell pixels.
@@ -41,9 +60,9 @@ pub struct ImageInfo {
 /// Supplies image pixels to the compositor.
 pub trait ImageProvider {
     /// Placement and size metadata for an image.
-    fn image_info(&self, image_id: u32) -> Option<ImageInfo>;
+    fn image_info(&self, image: ImageKey) -> Option<ImageInfo>;
     /// Copy an image's RGBA pixels into `buf`; returns the byte count.
-    fn image_rgba(&self, image_id: u32, buf: &mut [u8]) -> usize;
+    fn image_rgba(&self, image: ImageKey, buf: &mut [u8]) -> usize;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,8 +105,12 @@ pub struct ImagePass {
     uniform_bind: wgpu::BindGroup,
     vertex: wgpu::Buffer,
     vertex_cap: u64,
-    images: HashMap<u32, CachedImage>,
+    images: HashMap<ImageKey, CachedImage>,
     quads: Vec<Quad>,
+    draw_ids: Vec<ImageKey>,
+    under: Range<u32>,
+    over: Range<u32>,
+    prepared: bool,
 }
 
 impl ImagePass {
@@ -218,6 +241,10 @@ impl ImagePass {
             vertex_cap,
             images: HashMap::new(),
             quads: Vec::new(),
+            draw_ids: Vec::new(),
+            under: 0..0,
+            over: 0..0,
+            prepared: false,
         }
     }
 
@@ -230,19 +257,19 @@ impl ImagePass {
         provider: &impl ImageProvider,
     ) {
         for placement in placements {
-            let Some(info) = provider.image_info(placement.image_id) else {
+            let Some(info) = provider.image_info(placement.image) else {
                 continue;
             };
             let fresh = self
                 .images
-                .get(&placement.image_id)
+                .get(&placement.image)
                 .is_none_or(|cached| cached.stamp != info.stamp);
             if !fresh {
                 continue;
             }
             let expected = info.width.saturating_mul(info.height).saturating_mul(4);
             let mut rgba = vec![0u8; expected];
-            let written = provider.image_rgba(placement.image_id, &mut rgba);
+            let written = provider.image_rgba(placement.image, &mut rgba);
             if written < expected || info.width == 0 || info.height == 0 {
                 continue;
             }
@@ -286,7 +313,7 @@ impl ImagePass {
                 ],
             });
             self.images.insert(
-                placement.image_id,
+                placement.image,
                 CachedImage {
                     stamp: info.stamp,
                     _texture: texture,
@@ -294,11 +321,19 @@ impl ImagePass {
                 },
             );
         }
-        let _ = sixel::draw;
+        let live: HashSet<ImageKey> = placements.iter().map(|placement| placement.image).collect();
+        self.images.retain(|key, _| live.contains(key));
+        self.prepared = false;
+    }
+
+    /// Drop every cached image.
+    pub fn clear(&mut self) {
+        self.images.clear();
+        self.prepared = false;
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// Draw all uploaded image quads into the pass.
+    /// Draw one z-bucket of image quads into the pass.
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -314,23 +349,72 @@ impl ImagePass {
         if target[0] == 0 || target[1] == 0 {
             return;
         }
-        self.quads.clear();
-        let mut draw_ids: Vec<u32> = Vec::new();
-        for placement in placements {
-            let is_under = placement.z_index < 0;
-            match bucket {
-                ImageBucket::UnderText if !is_under => continue,
-                ImageBucket::OverText if is_under => continue,
-                _ => {}
+        if !self.prepared {
+            // Both bucket draws of a frame share one preparation.
+            self.prepare(
+                device,
+                queue,
+                placements,
+                origin,
+                pass_origin,
+                target,
+                srgb_blend,
+            );
+        }
+        let range = match bucket {
+            ImageBucket::UnderText => self.under.clone(),
+            ImageBucket::OverText => self.over.clone(),
+        };
+        if range.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.uniform_bind, &[]);
+        pass.set_vertex_buffer(0, self.vertex.slice(..));
+        for qi in range {
+            if let Some(cached) = self.images.get(&self.draw_ids[qi as usize]) {
+                pass.set_bind_group(1, &cached.bind, &[]);
+                pass.draw(0..4, qi..qi + 1);
             }
-            if self.images.contains_key(&placement.image_id) {
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        placements: &[ImagePlacement],
+        origin: [f32; 2],
+        pass_origin: [f32; 2],
+        target: [u32; 2],
+        srgb_blend: bool,
+    ) {
+        self.prepared = true;
+        self.quads.clear();
+        self.draw_ids.clear();
+        for bucket in [ImageBucket::UnderText, ImageBucket::OverText] {
+            let start = self.quads.len() as u32;
+            for placement in placements {
+                let is_under = placement.z_index < 0;
+                if (bucket == ImageBucket::UnderText) != is_under {
+                    continue;
+                }
+                if !self.images.contains_key(&placement.image) {
+                    continue;
+                }
                 let x = placement.x + origin[0] - pass_origin[0];
                 let y = placement.y + origin[1] - pass_origin[1];
                 self.quads.push(Quad {
                     rect: [x, y, placement.width, placement.height],
                     uv: placement.source_rect,
                 });
-                draw_ids.push(placement.image_id);
+                self.draw_ids.push(placement.image);
+            }
+            let end = self.quads.len() as u32;
+            match bucket {
+                ImageBucket::UnderText => self.under = start..end,
+                ImageBucket::OverText => self.over = start..end,
             }
         }
         if self.quads.is_empty() {
@@ -354,17 +438,6 @@ impl ImagePass {
             _pad: [0; 3],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniforms));
-
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.uniform_bind, &[]);
-        pass.set_vertex_buffer(0, self.vertex.slice(..));
-        for (qi, image_id) in draw_ids.iter().enumerate() {
-            if let Some(cached) = self.images.get(image_id) {
-                pass.set_bind_group(1, &cached.bind, &[]);
-                pass.draw(0..4, qi as u32..qi as u32 + 1);
-            }
-        }
-        let _ = sixel::draw;
     }
 }
 

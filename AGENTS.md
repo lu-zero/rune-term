@@ -11,9 +11,9 @@ change.
 ## Slop warning
 
 This tree was largely written with an agent. Be skeptical of existing code,
-comments, and docs: a pattern being there does not make it correct.
-`term-grid/src/sixel.rs` is empty on purpose; the earlier empty seams for
-images, IME, search, selection and sprites are now implemented.
+comments, and docs: a pattern being there does not make it correct. The
+earlier empty seams for images, IME, search, selection and sprites are now
+implemented.
 
 ## Working here
 
@@ -58,7 +58,6 @@ images, IME, search, selection and sprites are now implemented.
   guarantees rule out.
 - `#[allow(dead_code)]` does not keep something "just in case": delete it.
 - An empty seam stays empty until the work it stands for is asked for.
-  `term-grid/src/sixel.rs` is the one left; filling it in passing is that work.
 
 **Dependencies**
 - Every dependency, external or in-tree, is declared once in the root
