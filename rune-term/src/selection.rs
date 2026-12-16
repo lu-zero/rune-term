@@ -71,7 +71,7 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
             let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
             if let Some(w) = model.window_mut(window) {
                 w.notices.push(Notice {
-                title: "Image too large to paste".to_owned(),
+                    title: "Image too large to paste".to_owned(),
                     detail: format!(
                         "{} KiB; the limit is {} KiB",
                         png.len() / 1024,
@@ -79,6 +79,7 @@ pub fn on_paste_content(model: &mut Model, content: &ClipboardContent, tx: &mut 
                     ),
                     source: None,
                     group: None,
+                    retry: None,
                 });
             }
             tx.live_only();

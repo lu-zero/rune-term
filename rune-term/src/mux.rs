@@ -61,6 +61,14 @@ impl Via {
             crate::settings::Transport::Agent => Via::Agent(agent::Shared::default()),
         }
     }
+
+    /// The transport this link speaks.
+    pub fn transport(&self) -> crate::settings::Transport {
+        match self {
+            Via::Pipes => crate::settings::Transport::Ssh,
+            Via::Agent(_) => crate::settings::Transport::Agent,
+        }
+    }
 }
 
 /// One pane's program text: its OSC title and its OSC 7501 records, kept by
@@ -119,6 +127,8 @@ pub(crate) struct Mux {
     pub group: TabGroupId,
     target: Target,
     via: Via,
+    /// The multiplexer arguments the group was opened with, for a retry.
+    args: Vec<String>,
     /// Reconnections tried since the link was last lost; each waits longer.
     retries: u32,
     /// The session's name once the multiplexer reports it.
@@ -367,25 +377,50 @@ pub(crate) fn start_queued_profile(model: &mut Model) {
 
 /// Logged, and shown in the window until closed.
 fn notify(model: &mut Model, window: crate::model::WindowId, title: String, detail: String) {
-    eprintln!("rune-term: {title}: {detail}");
-    let Some(w) = model.window_mut(window) else {
-        return;
-    };
-    w.notices.push(crate::chrome::Notice {
-        title,
-        detail,
-        source: None,
-        group: None,
-    });
+    note(
+        model,
+        window,
+        crate::chrome::Notice {
+            title,
+            detail,
+            source: None,
+            group: None,
+            retry: None,
+        },
+    );
+}
+
+/// A notice the caller shaped: logged, and shown in the window until closed.
+fn note(model: &mut Model, window: crate::model::WindowId, notice: crate::chrome::Notice) {
+    eprintln!("rune-term: {}: {}", notice.title, notice.detail);
+    if let Some(w) = model.window_mut(window) {
+        w.notices.push(notice);
+    }
 }
 
 pub(crate) fn attach_queued(model: &mut Model) {
     let window = 0;
     match QUEUED.lock().expect("tmux").take() {
         Some(Queued::Session(target, via, args)) => {
+            let transport = via.transport();
             if let Err(err) = attach_via(model, &target, via, &args) {
                 let title = format!("Could not start {}", target.program.name());
-                notify(model, window, title, err.to_string());
+                note(
+                    model,
+                    window,
+                    crate::chrome::Notice {
+                        title,
+                        detail: err.to_string(),
+                        source: None,
+                        group: None,
+                        retry: Some(crate::chrome::Retry {
+                            target,
+                            args,
+                            profile: None,
+                            transport,
+                        }),
+                    },
+                );
             }
         }
         Some(Queued::Profile(name)) => {
@@ -509,6 +544,7 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         return false;
     };
     let via = Via::of(profile.transport);
+    let transport = profile.transport;
     let Some((target, session)) = profile_target(profile) else {
         return false;
     };
@@ -516,7 +552,8 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         Some(session) => Session::Named(session),
         None => Session::New,
     };
-    match attach_via(model, &target, via, &session_args(session)) {
+    let args = session_args(session);
+    match attach_via(model, &target, via, &args) {
         Ok(group) => {
             if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                 mux.profile = name.to_owned();
@@ -524,7 +561,22 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         }
         Err(err) => {
             let title = format!("Could not start {}", target.program.name());
-            notify(model, window, title, err.to_string());
+            note(
+                model,
+                window,
+                crate::chrome::Notice {
+                    title,
+                    detail: err.to_string(),
+                    source: None,
+                    group: None,
+                    retry: Some(crate::chrome::Retry {
+                        target,
+                        args,
+                        profile: Some(name.to_owned()),
+                        transport,
+                    }),
+                },
+            );
         }
     }
     true
@@ -533,9 +585,25 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
 /// From the menu. The session's windows arrive as tabs once tmux lists them.
 pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session) {
     let window = 0;
-    if let Err(err) = attach(model, target, &session_args(session)) {
+    let args = session_args(session);
+    if let Err(err) = attach(model, target, &args) {
         let title = format!("Could not start {}", target.program.name());
-        notify(model, window, title, err.to_string());
+        note(
+            model,
+            window,
+            crate::chrome::Notice {
+                title,
+                detail: err.to_string(),
+                source: None,
+                group: None,
+                retry: Some(crate::chrome::Retry {
+                    target: target.clone(),
+                    args,
+                    profile: None,
+                    transport: crate::settings::Transport::Ssh,
+                }),
+            },
+        );
     }
 }
 
@@ -707,6 +775,7 @@ fn attach_via(
         group,
         target: target.clone(),
         via,
+        args: args.to_vec(),
         retries: 0,
         session: None,
         profile: model.config.default_profile_name().to_owned(),
@@ -1479,12 +1548,21 @@ pub(crate) fn lost(model: &mut Model, group: TabGroupId, reason: &str, tx: &mut 
     let roams = matches!(mux.via, Via::Agent(_));
     let retries = mux.retries;
     if retries == 0 {
+        // A remote that never opened has no group to reconnect to, but the
+        // try can be made again with what it used.
+        let retry = (!reached).then(|| crate::chrome::Retry {
+            target: mux.target.clone(),
+            args: mux.args.clone(),
+            profile: Some(mux.profile.clone()),
+            transport: mux.via.transport(),
+        });
         if let Some(w) = model.window_mut(window) {
             w.notices.push(crate::chrome::Notice {
                 title,
                 detail: reason.to_owned(),
                 source: None,
                 group: reached.then_some(group),
+                retry,
             });
         }
     }
@@ -1524,6 +1602,34 @@ pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
     }
 }
 
+/// The failed-open toast's try again: opens the remote with what it used.
+pub(crate) fn retry(model: &mut Model, retry: &crate::chrome::Retry) {
+    let via = Via::of(retry.transport);
+    match attach_via(model, &retry.target, via, &retry.args) {
+        Ok(group) => {
+            if let Some(profile) = &retry.profile {
+                if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
+                    mux.profile = profile.clone();
+                }
+            }
+        }
+        Err(err) => {
+            let title = format!("Could not start {}", retry.target.program.name());
+            note(
+                model,
+                0,
+                crate::chrome::Notice {
+                    title,
+                    detail: err.to_string(),
+                    source: None,
+                    group: None,
+                    retry: Some(retry.clone()),
+                },
+            );
+        }
+    }
+}
+
 /// A new link for the group's session, after `delay`. False when none could start.
 fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
     let window = model.window_of_group(model.muxes[at].group).unwrap_or(0);
@@ -1545,7 +1651,18 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
         Ok(input) => input,
         Err(err) => {
             let title = format!("Could not reconnect {}", mux.target.program.name());
-            notify(model, window, title, err.to_string());
+            let group = mux.group;
+            note(
+                model,
+                window,
+                crate::chrome::Notice {
+                    title,
+                    detail: err.to_string(),
+                    source: None,
+                    group: Some(group),
+                    retry: None,
+                },
+            );
             return false;
         }
     };
@@ -2453,6 +2570,7 @@ mod tests {
             group,
             target: Target::local(Program::Tmux),
             via: Via::Pipes,
+            args: Vec::new(),
             retries: 0,
             session: None,
             profile: model.config.default_profile_name().to_owned(),
@@ -2960,6 +3078,14 @@ mod tests {
             .iter()
             .all(|entry| entry.id != gone));
         assert!(!model.muxes.iter().any(|mux| mux.group == gone));
+        let failed = model
+            .window(0)
+            .unwrap()
+            .notices
+            .last()
+            .expect("the failed open notice");
+        assert_eq!(failed.group, None, "nothing to reconnect to");
+        assert!(failed.retry.is_some(), "but the try can be made again");
     }
 
     /// Keys reach a pane in the form its own modes ask for: legacy bytes by

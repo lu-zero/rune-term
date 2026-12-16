@@ -51,6 +51,7 @@ pub(crate) fn post(model: &mut Model, window: crate::model::WindowId, surface: S
                 detail: notice_detail,
                 source: Some(surface),
                 group: None,
+                retry: None,
             });
         }
     }

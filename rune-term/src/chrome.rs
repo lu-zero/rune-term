@@ -291,6 +291,19 @@ pub struct Tab {
     pub mru: Option<term_vt::SurfaceId>,
 }
 
+/// What a failed attempt to open a remote used, so the notice can try again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retry {
+    /// The multiplexer, its host and its server.
+    pub target: crate::mux::Target,
+    /// The arguments the attempt ran the multiplexer with.
+    pub args: Vec<String>,
+    /// The profile the group would take, when a profile opened it.
+    pub profile: Option<String>,
+    /// How the host was reached.
+    pub transport: crate::settings::Transport,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
@@ -299,6 +312,8 @@ pub struct Notice {
     pub source: Option<term_vt::SurfaceId>,
     /// The multiplexer group a reconnect act would bring back.
     pub group: Option<TabGroupId>,
+    /// How to open the remote again, for a notice that reports a failed try.
+    pub retry: Option<Retry>,
 }
 
 pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
@@ -363,8 +378,8 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
             } else {
                 base.description(notice.detail.as_str())
             };
-            let toast = match notice.group {
-                Some(group) => base.action(
+            let toast = match (notice.group, notice.retry.clone()) {
+                (Some(group), _) => base.action(
                     &k,
                     "Reconnect",
                     true,
@@ -372,7 +387,18 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                         crate::mux::reconnect_group(model, group);
                     },
                 ),
-                None => base,
+                (None, Some(retry)) => base.action(
+                    &k,
+                    "Try again",
+                    true,
+                    move |model: &mut Model, _: &mut rune::Tx| {
+                        if let Some(w) = model.window_mut(window) {
+                            w.notices.remove(i);
+                        }
+                        crate::mux::retry(model, &retry);
+                    },
+                ),
+                (None, None) => base,
             }
             .build(&k);
             let toast = if let Some(surface) = notice.source {
@@ -3529,6 +3555,7 @@ mod tests {
             detail: "ssh: Could not resolve hostname thalia".to_owned(),
             source: None,
             group: None,
+            retry: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -3548,6 +3575,7 @@ mod tests {
             detail: "client_loop: send disconnect: Broken pipe".to_owned(),
             source: None,
             group: Some(TabGroupId(7)),
+            retry: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -3559,6 +3587,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_open_notice_offers_try_again() {
+        let mut model = host();
+        model.window_mut(0).unwrap().notices.push(Notice {
+            title: "Could not open tmux on thalia".to_owned(),
+            detail: "ssh: connect to host thalia port 22: Connection refused".to_owned(),
+            source: None,
+            group: None,
+            retry: Some(Retry {
+                target: crate::mux::Target::local(crate::mux::Program::Tmux),
+                args: vec!["-C".to_owned(), "new-session".to_owned()],
+                profile: None,
+                transport: crate::settings::Transport::Ssh,
+            }),
+        });
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("actions").is_some(), "the act row is there");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Try again")),
+            "the act says what it does"
+        );
+    }
+
+    #[test]
     fn an_ordinary_notice_offers_no_reconnect() {
         let mut model = host();
         model.window_mut(0).unwrap().notices.push(Notice {
@@ -3566,6 +3620,7 @@ mod tests {
             detail: "detail".to_owned(),
             source: None,
             group: None,
+            retry: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -3585,6 +3640,7 @@ mod tests {
                 title: title.to_owned(),
                 detail: "detail".to_owned(),
                 group: None,
+                retry: None,
                 source: None,
             });
         }
@@ -3612,6 +3668,7 @@ mod tests {
             detail: "detail".to_owned(),
             source: Some(surface),
             group: None,
+            retry: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -3640,6 +3697,7 @@ mod tests {
             detail: "detail".to_owned(),
             source: Some(surface),
             group: None,
+            retry: None,
         });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
