@@ -23,7 +23,7 @@ use term_vt::{Surface, SurfaceDesc, SurfaceId};
 use crate::chrome::{Leaf, LeafId, Node, Tab, TabGroup, TabGroupId};
 use crate::closing::Close;
 use crate::delegate::{self, Shared};
-use crate::model::Model;
+use crate::model::{Model, PaneProgram};
 use crate::split::Axis;
 pub(crate) use target::{Program, Target};
 
@@ -92,8 +92,7 @@ pub(crate) struct PaneText {
 /// A pane's program text, keyed by its pane id so it survives the surface.
 fn pane_text(
     terminal: &rune_term_core::terminal::Terminal,
-    pane_status: &HashMap<SurfaceId, crate::chrome::TabStatus>,
-    pane_nested: &HashMap<SurfaceId, (String, crate::chrome::TabStatus)>,
+    programs: &HashMap<SurfaceId, PaneProgram>,
     pane: u32,
     id: SurfaceId,
 ) -> Option<PaneText> {
@@ -101,17 +100,33 @@ fn pane_text(
         .get(id)
         .map(|host| host.title.clone())
         .unwrap_or_default();
-    let status = pane_status.get(&id).cloned();
-    let nested = pane_nested.get(&id).cloned();
-    if title.is_empty() && status.is_none() && nested.is_none() {
-        None
-    } else {
-        Some(PaneText {
+    PaneText::new(pane, title, programs.get(&id))
+}
+
+impl PaneText {
+    /// The text to keep for `pane`: its title and what `program` reported, or
+    /// None when there is nothing to show.
+    fn new(pane: u32, title: String, program: Option<&PaneProgram>) -> Option<Self> {
+        let status = program.and_then(|program| program.status.clone());
+        let nested = program.and_then(|program| program.nested.clone());
+        if title.is_empty() && status.is_none() && nested.is_none() {
+            return None;
+        }
+        Some(Self {
             pane,
             title,
             status,
             nested,
         })
+    }
+
+    /// The program records to replay into a recreated surface.
+    fn into_program(self) -> PaneProgram {
+        PaneProgram {
+            status: self.status,
+            nested: self.nested,
+            ..PaneProgram::default()
+        }
     }
 }
 
@@ -232,20 +247,13 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                     .get(id)
                     .map(|host| host.title.clone())
                     .unwrap_or_default();
-                let status = model.pane_status.get(&id).cloned();
-                let nested = model.pane_nested.get(&id).cloned();
-                if title.is_empty() && status.is_none() && nested.is_none() {
-                    texts.remove(&pane);
-                } else {
-                    texts.insert(
-                        pane,
-                        PaneText {
-                            pane,
-                            title,
-                            status,
-                            nested,
-                        },
-                    );
+                match PaneText::new(pane, title, model.pane_program.get(&id)) {
+                    Some(text) => {
+                        texts.insert(pane, text);
+                    }
+                    None => {
+                        texts.remove(&pane);
+                    }
                 }
             }
             let texts = texts.into_values().collect();
@@ -1493,16 +1501,15 @@ fn open_pane(
     // The pane's program text comes back with its pane id: the tab it belongs
     // to is labelled with what the program last reported.
     if let Some(text) = saved_text {
-        if !text.title.is_empty() {
+        let title = text.title.clone();
+        if !title.is_empty() {
             if let Some(host) = model.terminal.get_mut(id) {
-                host.title = text.title;
+                host.title = title;
             }
         }
-        if let Some(status) = text.status {
-            model.pane_status.insert(id, status);
-        }
-        if let Some(nested) = text.nested {
-            model.pane_nested.insert(id, nested);
+        let program = text.into_program();
+        if program.status.is_some() || program.nested.is_some() {
+            model.pane_program.insert(id, program);
         }
         crate::tabs::follow_pane(model, id);
         crate::tabs::refresh_status(model, id);
@@ -1524,13 +1531,7 @@ fn release(model: &mut Model, index: usize, pane: u32, id: SurfaceId) {
     mux.saved_modes.remove(&pane);
     // The pane's program text stays with its pane id, not the dead surface's:
     // a re-shown window's pane comes back labelled with what it last reported.
-    let text = pane_text(
-        &model.terminal,
-        &model.pane_status,
-        &model.pane_nested,
-        pane,
-        id,
-    );
+    let text = pane_text(&model.terminal, &model.pane_program, pane, id);
     stash_text(mux, pane, text);
     mux.surfaces.remove(&pane);
     model.shared.forget(id);
@@ -1769,13 +1770,7 @@ pub(crate) fn hide(model: &mut Model, at: crate::model::WindowId, index: usize) 
     // The program text stays with the pane id as well: the re-shown window's
     // tab comes back labelled with what the program last reported.
     for (pane, id) in torn_down {
-        let text = pane_text(
-            &model.terminal,
-            &model.pane_status,
-            &model.pane_nested,
-            pane,
-            id,
-        );
+        let text = pane_text(&model.terminal, &model.pane_program, pane, id);
         stash_text(mux, pane, text);
     }
 }

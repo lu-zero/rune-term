@@ -173,8 +173,9 @@ pub(crate) fn open(model: &mut Model, args: &[String], cwd: Option<&str>) {
 /// 7577 records, so the menu does not offer to reopen a live session.
 pub(crate) fn open_here(model: &Model) -> Vec<String> {
     model
-        .pane_resume
+        .pane_program
         .values()
+        .filter_map(|program| program.resume.as_ref())
         .filter_map(|record| {
             record
                 .argv

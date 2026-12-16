@@ -82,6 +82,149 @@ pub type WindowId = usize;
 /// The key Rune gives the primary window, and the prefix of every other.
 pub const MAIN_WINDOW: &str = "main";
 
+/// What one pane's program reported about itself: its OSC 7501 records, its
+/// OSC 7577 resume record, and whether it exited. One per surface, so a
+/// pane's program state is answered in one place.
+#[derive(Default)]
+pub(crate) struct PaneProgram {
+    /// The pane's root OSC 7501 record.
+    pub(crate) status: Option<crate::chrome::TabStatus>,
+    /// The latest nested record (its id and status), shown while no root exists.
+    pub(crate) nested: Option<(String, crate::chrome::TabStatus)>,
+    /// The latest OSC 7577 program resume record.
+    pub(crate) resume: Option<term_vt::ProgramResume>,
+    /// A 7577 `clear` (user exit) came: later 7501 reports are stale until a
+    /// prompt or a new record.
+    pub(crate) exited: bool,
+}
+
+/// What an OSC 7577 record did to a pane's program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeChange {
+    /// The record was already the one kept.
+    Same,
+    /// A new record is kept; the program's text stays.
+    Kept,
+    /// The program ended or was replaced: its text records are gone.
+    Gone,
+}
+
+impl PaneProgram {
+    /// Fold one OSC 7501 report into the records. A report after the program's
+    /// 7577 clear is stale: it is dropped and this returns false.
+    pub(crate) fn report(&mut self, report: &term_vt::ProgramStatus) -> bool {
+        if self.exited {
+            return false;
+        }
+        if report.state == term_vt::ProgramState::Clear {
+            match &report.id {
+                None => {
+                    self.status = None;
+                    self.nested = None;
+                }
+                Some(record) => {
+                    if self
+                        .nested
+                        .as_ref()
+                        .is_some_and(|(nested, _)| beneath(nested, record))
+                    {
+                        self.nested = None;
+                    }
+                }
+            }
+        } else if let Some(record) = &report.id {
+            self.nested = Some((record.clone(), tab_status(report)));
+        } else {
+            self.status = Some(tab_status(report));
+        }
+        true
+    }
+
+    /// A new prompt: the program that reported is gone, so its text goes and
+    /// a 7577 exit mark no longer hides what runs next.
+    pub(crate) fn prompt_start(&mut self) -> bool {
+        self.exited = false;
+        self.reset()
+    }
+
+    /// Drop the reported text, keeping the resume record and exit mark.
+    pub(crate) fn reset(&mut self) -> bool {
+        let had = self.status.is_some() || self.nested.is_some();
+        self.status = None;
+        self.nested = None;
+        had
+    }
+
+    /// Fold one OSC 7577 record in, and say what it did to the pane.
+    pub(crate) fn resume(&mut self, record: term_vt::ProgramResume) -> ResumeChange {
+        let replaced = self
+            .resume
+            .as_ref()
+            .is_some_and(|old| !old.clear && old.pid != record.pid);
+        if record.clear || replaced {
+            // The program that owned the status record is gone: a user exit
+            // clears it, and a record from another pid means it was replaced.
+            self.resume = None;
+            self.exited = record.clear;
+            self.reset();
+            return ResumeChange::Gone;
+        }
+        if self.resume.as_ref() == Some(&record) {
+            return ResumeChange::Same;
+        }
+        self.resume = Some(record);
+        ResumeChange::Kept
+    }
+
+    /// The status the pane shows: its root record, or the latest nested one
+    /// while no root exists.
+    pub(crate) fn shown_status(&self) -> Option<crate::chrome::TabStatus> {
+        self.status
+            .clone()
+            .or_else(|| self.nested.as_ref().map(|(_, status)| status.clone()))
+    }
+}
+
+/// Whether `nested` is `record` or one of its descendants.
+fn beneath(nested: &str, record: &str) -> bool {
+    nested == record
+        || nested
+            .strip_prefix(record)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Map a root OSC 7501 report to what the tab strip draws.
+fn tab_status(report: &term_vt::ProgramStatus) -> crate::chrome::TabStatus {
+    let (indicator, color) = match report.state {
+        term_vt::ProgramState::Idle => ("idle", 0x00_D7_5F),
+        term_vt::ProgramState::Working => ("working", 0xFF_95_00),
+        term_vt::ProgramState::Done => ("done", 0x00_D7_5F),
+        term_vt::ProgramState::Blocked => ("blocked", 0x5F_87_FF),
+        term_vt::ProgramState::Error => ("error", 0xFF_3B_30),
+        term_vt::ProgramState::Clear => ("", 0),
+    };
+    let title = report.title.clone().unwrap_or_default();
+    // The program's `title` is the tab's name when it sends one, so the
+    // subtitle would repeat it; it carries the message instead. Either way the
+    // message stays the tooltip's detail.
+    let short = match report.app.as_deref().filter(|app| !app.is_empty()) {
+        Some(app) => format!("{indicator} · {app}"),
+        None => indicator.to_owned(),
+    };
+    let subtitle = match report.msg.as_deref().filter(|msg| !msg.is_empty()) {
+        Some(msg) if !title.is_empty() => format!("{indicator} · {msg}"),
+        _ => short,
+    };
+    let detail = report.msg.clone().unwrap_or_default();
+    crate::chrome::TabStatus {
+        title,
+        subtitle,
+        indicator: indicator.to_owned(),
+        color: Some(color),
+        detail,
+    }
+}
+
 pub struct Model {
     pub engine: Engine,
     /// Every open window's state, by id. Rune runs them as shared windows over
@@ -102,17 +245,8 @@ pub struct Model {
     pub palette: Arc<Palette>,
     /// The last notification each pane sent, keyed by surface, so it stays with its tab.
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
-    /// The last status each pane reported, keyed by surface.
-    pub(crate) pane_status: HashMap<term_vt::SurfaceId, crate::chrome::TabStatus>,
-    /// The latest nested record of a pane with no root record, keyed by
-    /// surface: a program that reports only details still has a status.
-    pub(crate) pane_nested: HashMap<term_vt::SurfaceId, (String, crate::chrome::TabStatus)>,
-    /// The latest OSC 7577 program resume record each pane reported,
-    /// keyed by surface; a `clear=1` report removes the entry.
-    pub(crate) pane_resume: HashMap<term_vt::SurfaceId, term_vt::ProgramResume>,
-    /// Panes whose program sent a 7577 `clear` (user exit): their later 7501
-    /// reports are stale and ignored until a prompt or a new record.
-    pub(crate) pane_exited: std::collections::HashSet<term_vt::SurfaceId>,
+    /// What each pane's program reported about itself, keyed by surface.
+    pub(crate) pane_program: HashMap<term_vt::SurfaceId, PaneProgram>,
     /// The cwd last shown in a tab's caption, so a change redraws the strip.
     pub(crate) cwd_seen: HashMap<term_vt::SurfaceId, String>,
     /// The settings window. It is the terminal's to open.
@@ -302,10 +436,7 @@ pub fn init() -> Model {
         face,
         palette,
         notifications: HashMap::new(),
-        pane_status: HashMap::new(),
-        pane_nested: HashMap::new(),
-        pane_resume: HashMap::new(),
-        pane_exited: std::collections::HashSet::new(),
+        pane_program: HashMap::new(),
         cwd_seen: HashMap::new(),
         settings: None,
         terminal_handle: None,
@@ -372,6 +503,49 @@ mod tests {
         model.windows.remove(&other);
         assert!(model.window(other).is_none(), "no fallback to window 0");
         assert!(model.window_mut(other).is_none());
+    }
+
+    /// One pane's program records move together: a report shows, a 7577 clear
+    /// ends it and silences the late report, and a prompt reopens it.
+    #[test]
+    fn a_panes_program_records_follow_its_reports() {
+        use term_vt::{ProgramResume, ProgramState, ProgramStatus};
+
+        fn working() -> ProgramStatus {
+            ProgramStatus {
+                state: ProgramState::Working,
+                kind: None,
+                app: Some("maki".to_owned()),
+                msg: None,
+                title: None,
+                progress: None,
+                id: None,
+            }
+        }
+
+        let mut program = PaneProgram::default();
+        assert!(program.report(&working()));
+        assert_eq!(program.shown_status().unwrap().indicator, "working");
+
+        let clear = ProgramResume {
+            pid: Some(1),
+            time: None,
+            argv: vec![],
+            cwd: None,
+            mac: None,
+            clear: true,
+        };
+        assert_eq!(program.resume(clear), ResumeChange::Gone);
+        assert!(program.shown_status().is_none());
+        assert!(
+            !program.report(&working()),
+            "a late report after the clear is stale"
+        );
+        assert!(program.shown_status().is_none());
+
+        assert!(!program.prompt_start(), "the clear left no text to drop");
+        assert!(program.report(&working()));
+        assert_eq!(program.shown_status().unwrap().indicator, "working");
     }
 
     /// Each window shows its own surface; the focus-reporting window is the

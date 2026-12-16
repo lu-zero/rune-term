@@ -657,10 +657,9 @@ pub fn focus_surface(model: &mut Model, surface: SurfaceId, tx: &mut rune::Tx) -
 /// no root exists.
 pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
     model
-        .pane_status
+        .pane_program
         .get(&surface)
-        .or_else(|| model.pane_nested.get(&surface).map(|(_, status)| status))
-        .cloned()
+        .and_then(crate::model::PaneProgram::shown_status)
 }
 
 /// Recompute the status the tab that owns `surface` shows from all its panes,
@@ -726,8 +725,6 @@ pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
         tab.title = title;
         changed = true;
     }
-    if changed {
-        }
     changed
 }
 
@@ -736,8 +733,10 @@ pub fn follow_pane(model: &mut Model, surface: SurfaceId) -> bool {
 /// each means the program that reported is gone, so the root goes with its
 /// nested records and the title falls back to the shell's.
 pub fn reset_program_text(model: &mut Model, surface: SurfaceId) -> bool {
-    let records =
-        model.pane_status.remove(&surface).is_some() | model.pane_nested.remove(&surface).is_some();
+    let records = model
+        .pane_program
+        .get_mut(&surface)
+        .is_some_and(crate::model::PaneProgram::reset);
     let title = match model.terminal.get_mut(surface) {
         Some(host) if !host.title.is_empty() => {
             host.title.clear();
@@ -746,8 +745,6 @@ pub fn reset_program_text(model: &mut Model, surface: SurfaceId) -> bool {
         _ => false,
     };
     let followed = follow_pane(model, surface);
-    if records || title {
-        }
     records || title || followed
 }
 

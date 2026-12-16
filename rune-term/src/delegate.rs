@@ -10,8 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use rune::{Tx, Waker};
 use term_vt::{
-    Action, ClipboardType, ProgramState, ProgramStatus, ProgramStatusEvent, RenderState,
-    SurfaceDelegate, SurfaceDesc, SurfaceId,
+    Action, ClipboardType, ProgramStatusEvent, RenderState, SurfaceDelegate, SurfaceDesc, SurfaceId,
 };
 
 use crate::chrome::PANE_MARK;
@@ -916,7 +915,7 @@ pub(crate) fn open_adopted(
     let title = ad.title;
     let status = ad.status;
     if let Some(status) = status.filter(|status| *status != crate::chrome::TabStatus::default()) {
-        model.pane_status.insert(id, status);
+        model.pane_program.entry(id).or_default().status = Some(status);
     }
     if !title.is_empty() {
         if let Some(host) = model.terminal.get_mut(id) {
@@ -1235,10 +1234,7 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
 /// Drop everything kept per surface: a later surface may reuse the id, and
 /// it must not start with the dead pane's records.
 pub(crate) fn forget_pane(model: &mut Model, surface: SurfaceId) {
-    model.pane_status.remove(&surface);
-    model.pane_nested.remove(&surface);
-    model.pane_resume.remove(&surface);
-    model.pane_exited.remove(&surface);
+    model.pane_program.remove(&surface);
     model.cwd_seen.remove(&surface);
 }
 
@@ -1337,13 +1333,10 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
         Action::ProgramStatus(event) => {
             let changed = match event {
                 ProgramStatusEvent::Report(report) => {
-                    // A program that exited (7577 clear) may still send a final
-                    // report after the clear; it is stale.
-                    if model.pane_exited.contains(&id) {
+                    let before = crate::tabs::shown_status(model, id);
+                    if !model.pane_program.entry(id).or_default().report(&report) {
                         return false;
                     }
-                    let before = crate::tabs::shown_status(model, id);
-                    apply_report(model, id, &report);
                     let pane_changed = crate::tabs::shown_status(model, id) != before;
                     let followed = crate::tabs::follow_pane(model, id);
                     crate::tabs::refresh_status(model, id) || followed || pane_changed
@@ -1352,9 +1345,9 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
                 // record it left goes, done and error included, and the title
                 // it set goes back to the fallback (the shell now running).
                 ProgramStatusEvent::PromptStart => {
-                    model.pane_exited.remove(&id);
+                    let dropped = model.pane_program.entry(id).or_default().prompt_start();
                     let text = crate::tabs::reset_program_text(model, id);
-                    crate::tabs::refresh_status(model, id) || text
+                    crate::tabs::refresh_status(model, id) || dropped || text
                 }
                 ProgramStatusEvent::Reset => {
                     let text = crate::tabs::reset_program_text(model, id);
@@ -1367,102 +1360,18 @@ fn apply_action(model: &mut Model, id: SurfaceId, action: Action) -> bool {
         }
         Action::CommandFinished { .. } => false,
         Action::ProgramResume(record) => {
-            let replaced = model
-                .pane_resume
-                .get(&id)
-                .is_some_and(|old| !old.clear && old.pid != record.pid);
-            if record.clear || replaced {
-                // The program that owned the status record is gone: a
-                // user-initiated exit clears it, and a record from another
-                // pid means that program replaced it. A clear also silences
-                // the final 7501 report the program sends after exiting.
-                model.pane_resume.remove(&id);
-                if record.clear {
-                    model.pane_exited.insert(id);
-                } else {
-                    model.pane_exited.remove(&id);
-                }
-                crate::tabs::reset_program_text(model, id);
-                crate::tabs::refresh_status(model, id);
-                #[cfg(feature = "pty")]
-                model.shared.note_tab_text(id, model);
-                return true;
-            }
-            let changed = model.pane_resume.get(&id) != Some(&record);
-            if changed {
-                model.pane_resume.insert(id, record);
-            }
-            changed
-        }
-    }
-}
-
-/// Fold one OSC 7501 report into the records a pane keeps. The root record is
-/// the tab summary; a nested one is shown only while the root is absent, so a
-/// program that reports nothing else still has a status.
-fn apply_report(model: &mut Model, surface: SurfaceId, report: &ProgramStatus) {
-    if report.state == ProgramState::Clear {
-        match &report.id {
-            None => {
-                model.pane_status.remove(&surface);
-                model.pane_nested.remove(&surface);
-            }
-            Some(record) => {
-                let cleared = model
-                    .pane_nested
-                    .get(&surface)
-                    .is_some_and(|(nested, _)| beneath(nested, record));
-                if cleared {
-                    model.pane_nested.remove(&surface);
+            match model.pane_program.entry(id).or_default().resume(record) {
+                crate::model::ResumeChange::Same => false,
+                crate::model::ResumeChange::Kept => true,
+                crate::model::ResumeChange::Gone => {
+                    crate::tabs::reset_program_text(model, id);
+                    crate::tabs::refresh_status(model, id);
+                    #[cfg(feature = "pty")]
+                    model.shared.note_tab_text(id, model);
+                    true
                 }
             }
         }
-    } else if let Some(record) = &report.id {
-        model
-            .pane_nested
-            .insert(surface, (record.clone(), tab_status(report)));
-    } else {
-        model.pane_status.insert(surface, tab_status(report));
-    }
-}
-
-/// Whether `nested` is `record` or one of its descendants.
-fn beneath(nested: &str, record: &str) -> bool {
-    nested == record
-        || nested
-            .strip_prefix(record)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// Map a root OSC 7501 report to what the tab strip draws.
-fn tab_status(report: &ProgramStatus) -> crate::chrome::TabStatus {
-    let (indicator, color) = match report.state {
-        ProgramState::Idle => ("idle", 0x00_D7_5F),
-        ProgramState::Working => ("working", 0xFF_95_00),
-        ProgramState::Done => ("done", 0x00_D7_5F),
-        ProgramState::Blocked => ("blocked", 0x5F_87_FF),
-        ProgramState::Error => ("error", 0xFF_3B_30),
-        ProgramState::Clear => ("", 0),
-    };
-    let title = report.title.clone().unwrap_or_default();
-    // The program's `title` is the tab's name when it sends one, so the
-    // subtitle would repeat it; it carries the message instead. Either way the
-    // message stays the tooltip's detail.
-    let short = match report.app.as_deref().filter(|app| !app.is_empty()) {
-        Some(app) => format!("{indicator} · {app}"),
-        None => indicator.to_owned(),
-    };
-    let subtitle = match report.msg.as_deref().filter(|msg| !msg.is_empty()) {
-        Some(msg) if !title.is_empty() => format!("{indicator} · {msg}"),
-        _ => short,
-    };
-    let detail = report.msg.clone().unwrap_or_default();
-    crate::chrome::TabStatus {
-        title,
-        subtitle,
-        indicator: indicator.to_owned(),
-        color: Some(color),
-        detail,
     }
 }
 
@@ -1484,6 +1393,7 @@ mod tests {
     use crate::model;
     use crate::split::Axis;
     use rune::{Env, Runtime, Shell};
+    use term_vt::{ProgramState, ProgramStatus};
 
     fn host() -> Model {
         let mut model = model::init();
@@ -1533,7 +1443,11 @@ mod tests {
             b"\x1b]7577;pid=70860:time=1:argv=dmliZQ==,LS1yZXN1bWU=,czE=:cwd=L3RtcA==:mac=ff\x07",
         );
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
-        let record = model.pane_resume.get(&surface).expect("the record");
+        let record = model
+            .pane_program
+            .get(&surface)
+            .and_then(|program| program.resume.as_ref())
+            .expect("the record");
         assert_eq!(
             record.argv,
             vec!["vibe".to_owned(), "--resume".to_owned(), "s1".to_owned()]
@@ -1549,7 +1463,10 @@ mod tests {
             .surface
             .inject_output(b"\x1b]7501;state=idle:app=vibe\x07");
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
-        assert!(model.pane_status.contains_key(&surface));
+        assert!(model
+            .pane_program
+            .get(&surface)
+            .is_some_and(|program| program.status.is_some()));
 
         model
             .terminal
@@ -1558,9 +1475,16 @@ mod tests {
             .surface
             .inject_output(b"\x1b]7577;clear=1\x07");
         assert!(poll(&mut model, 0.0, &mut Tx::default()));
-        assert!(model.pane_resume.get(&surface).is_none());
+        assert!(model
+            .pane_program
+            .get(&surface)
+            .is_none_or(|program| program.resume.is_none()));
         assert!(
-            model.pane_status.get(&surface).is_none(),
+            model
+                .pane_program
+                .get(&surface)
+                .and_then(|program| program.status.as_ref())
+                .is_none(),
             "the exiting program's status is dropped too"
         );
     }
@@ -2363,13 +2287,11 @@ mod pty_tests {
         let surface = model.terminal.focus_primary().unwrap().surface.id();
         model.terminal.get_mut(surface).unwrap().title = "kept title".to_owned();
         crate::tabs::follow_pane(&mut model, surface);
-        model.pane_status.insert(
-            surface,
-            crate::chrome::TabStatus {
+        model.pane_program.entry(surface).or_default().status =
+            Some(crate::chrome::TabStatus {
                 subtitle: "kept subtitle".to_owned(),
                 ..crate::chrome::TabStatus::default()
-            },
-        );
+            });
         crate::tabs::refresh_status(&mut model, surface);
         quit(&mut model);
         let (title, status) = model.shared.tab_text(surface);

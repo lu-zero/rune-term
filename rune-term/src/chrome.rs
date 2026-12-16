@@ -3318,7 +3318,7 @@ mod tests {
             .status
             .clone()
             .expect("status");
-        model.pane_status.insert(surface, status);
+        model.pane_program.entry(surface).or_default().status = Some(status);
         model.window_mut(0).unwrap().tabs[0].mru = Some(surface);
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -3341,13 +3341,10 @@ mod tests {
         let surfaces = crate::tabs::surfaces_of(&model.window(0).unwrap().tabs[0].root);
         assert_eq!(surfaces.len(), 2);
         model.window_mut(0).unwrap().tabs[0].mru = Some(surfaces[0]);
-        model.pane_status.insert(
-            surfaces[0],
-            TabStatus {
-                color: Some(0x00_FF_00),
-                ..TabStatus::default()
-            },
-        );
+        model.pane_program.entry(surfaces[0]).or_default().status = Some(TabStatus {
+            color: Some(0x00_FF_00),
+            ..TabStatus::default()
+        });
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let rect_of = |key: &str| {
