@@ -321,8 +321,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       program. On attach the control client also asks the server's global
       `allow-passthrough`, `focus-events` and `set-clipboard`
       (`request_options` sets each `on` on its own line, then asks each
-      back; a failed set is silent and matched from a failed ask by
-      position), and only a value still wrong or an unknown option raises
+      back after a `rune-option <name>` marker; a failed set is silent,
+      and a reply that names no option is ignored), and only a value still
+      wrong or an unknown option raises
       a one-time notice, without a group so it offers no Reconnect. Design:
       [`multiplexer-sessions.md`](./multiplexer-sessions.md).
 - [ ] **24. Backend adapters and composition.** Fat/lean packaging (features

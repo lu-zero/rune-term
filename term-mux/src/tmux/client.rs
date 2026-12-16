@@ -9,6 +9,8 @@ use crate::layout::{Axis, Layout};
 const WINDOW: &str = "rune-window ";
 /// Announces the `capture-pane` reply that follows it on the same line.
 const CAPTURE: &str = "rune-capture ";
+/// Announces the `show-options` reply that follows: the option's name.
+const OPTION: &str = "rune-option ";
 
 /// Command listing every window with the fields [`Window`] carries.
 pub const LIST_WINDOWS: &str =
@@ -53,20 +55,22 @@ pub enum Update {
     Exit(Option<String>),
 }
 
-/// The global options the attach depends on, asked once per link. Each
-/// `show-options -g` reply names itself (`allow-passthrough on`).
+/// The global options the attach depends on, asked once per link. Each ask is
+/// announced by a `rune-option <name>` marker, so its answer names itself.
 pub const SHOW_OPTIONS: &[&str] = &["allow-passthrough", "focus-events", "set-clipboard"];
 
-/// Set every option in [`SHOW_OPTIONS`] on, then ask each back. The ask is
-/// what says whether the server took it; each its own line, so a failed set
-/// is not mistaken for a failed ask.
+/// Set every option in [`SHOW_OPTIONS`] on, then ask each back. The marker
+/// before an ask names its answer, so a failed set is not taken for a failed
+/// ask.
 fn set_and_show_options() -> String {
     let mut out = String::new();
     for name in SHOW_OPTIONS {
         out.push_str(&format!("set-option -g {name} on\n"));
     }
     for name in SHOW_OPTIONS {
-        out.push_str(&format!("show-options -g {name}\n"));
+        out.push_str(&format!(
+            "display -p \"{OPTION}{name}\"\nshow-options -g -v {name}\n"
+        ));
     }
     out
 }
@@ -81,17 +85,8 @@ pub struct Client {
     /// The pane the next reply is a capture of, and its cursor.
     capture: Option<(u32, u16, u16)>,
     commands: String,
-    /// Commands sent whose replies name nothing, in command order, so a
-    /// failed reply is matched to its command by position. Only a failed
-    /// ask is reported; a failed set is silent, the ask after it says.
-    pending_options: std::collections::VecDeque<PendingOption>,
-}
-
-/// One sent command waiting for its reply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PendingOption {
-    Set(&'static str),
-    Show(&'static str),
+    /// The option whose value the next reply carries, from its marker.
+    option: Option<&'static str>,
 }
 
 impl Client {
@@ -113,12 +108,6 @@ impl Client {
     /// value is only reported when the server would not take the fix. Call
     /// once, when the link starts; the replies arrive as [`Update::Option`].
     pub fn request_options(&mut self) {
-        for name in SHOW_OPTIONS {
-            self.pending_options.push_back(PendingOption::Set(name));
-        }
-        for name in SHOW_OPTIONS {
-            self.pending_options.push_back(PendingOption::Show(name));
-        }
         self.commands.push_str(&set_and_show_options());
     }
 
@@ -135,32 +124,29 @@ impl Client {
                     }
                     return;
                 }
+                // The reply after an option's marker is that option's value,
+                // or its failure. Any other reply names nothing and is left
+                // alone: it may answer a command sent outside this client.
+                if let Some(name) = self.option.take() {
+                    let value = ok
+                        .then(|| lines.first())
+                        .flatten()
+                        .and_then(|line| std::str::from_utf8(line).ok())
+                        .map(str::to_owned);
+                    updates.push(Update::Option {
+                        name: name.to_owned(),
+                        value,
+                    });
+                    return;
+                }
                 if !ok {
-                    // A failed reply names nothing; match the pending command
-                    // by position. A failed set is silent: the ask after it
-                    // reports the option as unknown.
-                    if let Some(PendingOption::Show(name)) = self.pending_options.pop_front() {
-                        updates.push(Update::Option {
-                            name: name.to_owned(),
-                            value: None,
-                        });
-                    }
                     return;
                 }
                 let Some(first) = lines.first() else {
                     return;
                 };
-                if let Some((name, value)) = parse_option(first) {
-                    while let Some(pending) = self.pending_options.pop_front() {
-                        if let PendingOption::Show(found) = pending {
-                            debug_assert_eq!(found, name);
-                            break;
-                        }
-                    }
-                    updates.push(Update::Option {
-                        name: name.to_owned(),
-                        value: Some(value.to_owned()),
-                    });
+                if let Some(name) = first.strip_prefix(OPTION.as_bytes()) {
+                    self.option = SHOW_OPTIONS.iter().copied().find(|one| one.as_bytes() == name);
                     return;
                 }
                 if let Some(rest) = first.strip_prefix(CAPTURE.as_bytes()) {
@@ -228,13 +214,6 @@ impl Client {
             updates.push(Update::Windows(self.windows.clone()));
         }
     }
-}
-
-/// `allow-passthrough on`, one of the [`SHOW_OPTIONS`] the attach asked for.
-fn parse_option(line: &[u8]) -> Option<(&str, &str)> {
-    let text = std::str::from_utf8(line).ok()?;
-    let (name, value) = text.split_once(' ')?;
-    SHOW_OPTIONS.contains(&name).then_some((name, value))
 }
 
 /// `@0 1 %0 a87d,100x30,0,0,0 vim notes.md` after the marker.
@@ -408,10 +387,13 @@ mod tests {
         client.request_options();
         let commands = client.take_commands();
         assert!(commands.contains("set-option -g focus-events on\n"), "{commands}");
-        assert!(commands.contains("show-options -g focus-events\n"), "{commands}");
-        // A failed set-option is silent; the ask after it reports the option
-        // as unknown. Failed replies name nothing, so they match the pending
-        // commands by position.
+        assert!(
+            commands.contains(
+                "display -p \"rune-option focus-events\"\nshow-options -g -v focus-events\n"
+            ),
+            "{commands}"
+        );
+        // A failed set-option is silent; the ask after it reports the option.
         for n in 1..=3 {
             assert_eq!(
                 client.feed(format!("%begin {n} 27{n} 1\n%error unknown option\n%end {n} 27{n} 1\n").as_bytes()),
@@ -420,18 +402,55 @@ mod tests {
             );
         }
         assert_eq!(
-            client.feed(b"%begin 4 274 1\nallow-passthrough on\n%end 4 274 1\n"),
+            client.feed(
+                b"%begin 4 274 1\nrune-option allow-passthrough\n%end 4 274 1\n\
+                  %begin 5 275 1\non\n%end 5 275 1\n"
+            ),
             vec![Update::Option {
                 name: "allow-passthrough".to_owned(),
                 value: Some("on".to_owned()),
             }]
         );
         assert_eq!(
-            client.feed(b"%begin 5 275 1\n%error unknown option\n%end 5 275 1\n"),
+            client.feed(
+                b"%begin 6 276 1\nrune-option focus-events\n%end 6 276 1\n\
+                  %begin 7 277 1\nunknown option\n%error 7 277 1\n"
+            ),
             vec![Update::Option {
                 name: "focus-events".to_owned(),
                 value: None,
             }]
+        );
+    }
+
+    #[test]
+    fn a_failed_reply_from_another_command_is_not_taken_for_an_option() {
+        let mut client = Client::default();
+        client.request_options();
+        client.take_commands();
+        // The sets fail, then a capture-pane with no marker and a select-layout
+        // (sent outside the client) fail, then the real option answers.
+        let replies = b"%begin 1 271 1\n%error unknown option\n%end 1 271 1\n\
+            %begin 2 272 1\n%error unknown option\n%end 2 272 1\n\
+            %begin 3 273 1\n%error unknown option\n%end 3 273 1\n\
+            %begin 4 274 1\ncan't find pane: %9\n%error 4 274 1\n\
+            %begin 5 275 1\nno such window: @9\n%error 5 275 1\n\
+            %begin 6 276 1\nrune-option allow-passthrough\n%end 6 276 1\n\
+            %begin 7 277 1\non\n%end 7 277 1\n\
+            %begin 8 278 1\nrune-option focus-events\n%end 8 278 1\n\
+            %begin 9 279 1\nunknown option\n%error 9 279 1\n";
+        assert_eq!(
+            client.feed(replies),
+            vec![
+                Update::Option {
+                    name: "allow-passthrough".to_owned(),
+                    value: Some("on".to_owned()),
+                },
+                Update::Option {
+                    name: "focus-events".to_owned(),
+                    value: None,
+                },
+            ]
         );
     }
 
