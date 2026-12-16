@@ -52,6 +52,29 @@ impl ScrollbarState {
         self.fade_start = 0.0;
         self.fade_from = 1.0;
     }
+
+    /// The phase the visibility fields are in: hidden at zero opacity, fading
+    /// while a fade is in progress, shown otherwise. Only `opacity` and
+    /// `fade_start` decide; `active_until` is the hide timer.
+    fn phase(&self) -> Phase {
+        if self.opacity <= 0.0 {
+            Phase::Hidden
+        } else if self.fade_start == 0.0 {
+            Phase::Shown
+        } else {
+            Phase::Fading {
+                start: self.fade_start,
+                from: self.fade_from,
+            }
+        }
+    }
+}
+
+/// Which of the three visibility states the bar is in.
+enum Phase {
+    Hidden,
+    Shown,
+    Fading { start: f64, from: f32 },
 }
 
 /// Thumb position in bar points.
@@ -145,34 +168,40 @@ pub fn refresh_host(host: &mut HostSurface, now: f64, policy: ScrollbarPolicy) -
         sb.show_immediate();
         return false;
     }
-    if sb.active_until.is_infinite() {
-        sb.active_until = now + HIDE_DELAY_SECS;
-        sb.opacity = 1.0;
-        sb.fade_start = 0.0;
-        return true;
+    match sb.active_until {
+        until if until.is_infinite() => {
+            sb.active_until = now + HIDE_DELAY_SECS;
+            sb.opacity = 1.0;
+            sb.fade_start = 0.0;
+            true
+        }
+        until if until > now => {
+            sb.opacity = 1.0;
+            sb.fade_start = 0.0;
+            true
+        }
+        _ => {
+            sb.active_until = 0.0;
+            fade_opacity(sb, now)
+        }
     }
-    if sb.active_until > now {
-        sb.opacity = 1.0;
-        sb.fade_start = 0.0;
-        return true;
-    }
-    sb.active_until = 0.0;
-    fade_opacity(sb, now)
 }
 
 fn fade_opacity(sb: &mut ScrollbarState, now: f64) -> bool {
-    if sb.opacity <= 0.0 {
-        sb.opacity = 0.0;
-        sb.fade_start = 0.0;
-        return false;
-    }
-    if sb.fade_start == 0.0 {
-        sb.fade_start = now;
-        sb.fade_from = sb.opacity;
-    }
-    let t = ((now - sb.fade_start) / FADE_DUR_SECS).clamp(0.0, 1.0);
+    let (start, from) = match sb.phase() {
+        Phase::Hidden => {
+            sb.opacity = 0.0;
+            sb.fade_start = 0.0;
+            return false;
+        }
+        Phase::Shown => (now, sb.opacity),
+        Phase::Fading { start, from } => (start, from),
+    };
+    sb.fade_start = start;
+    sb.fade_from = from;
+    let t = ((now - start) / FADE_DUR_SECS).clamp(0.0, 1.0);
     let inv = 1.0 - t;
-    sb.opacity = sb.fade_from * (inv * inv * inv) as f32;
+    sb.opacity = from * (inv * inv * inv) as f32;
     if sb.opacity <= 0.0005 {
         sb.opacity = 0.0;
         sb.fade_start = 0.0;
@@ -219,7 +248,48 @@ pub fn pointer_scroll(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    use term_vt::{RenderState, SurfaceDesc, SurfaceDelegate, SurfaceId};
+
     use super::*;
+
+    struct Quiet;
+
+    impl SurfaceDelegate for Quiet {
+        fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    fn host() -> HostSurface {
+        let engine = term_vt::Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 20,
+            rows: 4,
+            ..SurfaceDesc::default()
+        };
+        let surface = engine.create_surface(&desc).expect("surface");
+        let render = RenderState::new(&surface);
+        HostSurface {
+            surface: Arc::new(surface),
+            render,
+            mark: 1,
+            title: String::new(),
+            bell: false,
+            progress: None,
+            blink: true,
+            frame_flag: Arc::new(AtomicBool::new(false)),
+            resized: AtomicBool::new(false),
+            cols: 20,
+            rows: 4,
+            cell_px: (10, 20),
+            wheel_remainder: 0.0,
+            pointer: Default::default(),
+            scrollbar: ScrollbarState::default(),
+            hover_link: None,
+            hover_probe: None,
+        }
+    }
 
     #[test]
     fn the_thumb_sits_on_the_bottom_at_the_live_screen() {
@@ -247,5 +317,48 @@ mod tests {
             let back = offset_at(400.0, 50, 20, geom.top, 0.0, 24.0);
             assert_eq!(back, offset, "offset {offset} top {}", geom.top);
         }
+    }
+
+    #[test]
+    fn activity_during_a_fade_shows_the_bar_again() {
+        let mut sb = ScrollbarState::default();
+        sb.show_immediate();
+        assert!(matches!(sb.phase(), Phase::Shown));
+        assert!(fade_opacity(&mut sb, 0.05));
+        assert!(matches!(sb.phase(), Phase::Fading { .. }));
+        sb.note_activity();
+        assert!(matches!(sb.phase(), Phase::Shown));
+        assert_eq!(sb.opacity, 1.0);
+    }
+
+    #[test]
+    fn a_fade_while_not_scrollable_gives_way_to_activity() {
+        let mut host = host();
+        host.surface.inject_output(b"\x1b[?1000h");
+        host.surface
+            .inject_output(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        host.render.update();
+        host.scrollbar.note_activity();
+        assert!(refresh_host(&mut host, 1.0, ScrollbarPolicy::Auto));
+        assert!(matches!(host.scrollbar.phase(), Phase::Fading { .. }));
+        host.surface.inject_output(b"\x1b[?1000l");
+        host.render.update();
+        refresh_host(&mut host, 1.05, ScrollbarPolicy::Auto);
+        assert_eq!(host.scrollbar.opacity, 1.0);
+    }
+
+    #[test]
+    fn history_after_a_finished_fade_shows_the_bar() {
+        let mut host = host();
+        host.scrollbar.note_activity();
+        refresh_host(&mut host, 1.0, ScrollbarPolicy::Auto);
+        refresh_host(&mut host, 2.0, ScrollbarPolicy::Auto);
+        assert_eq!(host.scrollbar.opacity, 0.0);
+        assert!(host.scrollbar.active_until.is_infinite());
+        host.surface
+            .inject_output(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        host.render.update();
+        assert!(refresh_host(&mut host, 3.0, ScrollbarPolicy::Auto));
+        assert_eq!(host.scrollbar.opacity, 1.0);
     }
 }
