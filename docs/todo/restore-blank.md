@@ -21,3 +21,20 @@ opencode fragment ("+ 3 commands") and a cursor.
 - Does it happen on every rerun or only sometimes?
 
 Recorded from a screenshot; not reproduced headlessly yet.
+
+## Update
+
+The tab is a plain shell running tmux with opencode inside: the control
+JSON reports `backend: "local"`, `session: null` for every tab, so it is
+keeper adoption, not a mux reattach. On rerun it starts dark, so the
+saved grid (or the replay of it) is wrong, not tmux.
+
+A maki tab in the same session came back populated but with a wrong mouse
+mode; Ctrl-Z + `fg` fixed that one. `fg` re-asserts the program's modes,
+so for maki the mode replay on adoption does not match what the program
+believes - see [`selection-lost.md`](./selection-lost.md).
+
+Next: instrument `handover_all` (snapshot length, mode bits) and
+`open_adopted` (injected bytes, mode after replay, grid after the first
+refresh) so the next rerun says whether the snapshot or the replay is at
+fault.
