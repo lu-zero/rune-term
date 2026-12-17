@@ -807,6 +807,24 @@ pub(crate) fn hand_over_fd(
     drop(sender);
 }
 
+/// Append one diagnostic line beside the keepers: the relaunch that follows a
+/// handover truncates the app's stderr, so the saved and adopted state would
+/// otherwise be lost.
+pub(crate) fn note(line: &str) {
+    use std::io::Write as _;
+    let Some(dir) = keepers_dir() else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(mut log) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("handover.log"))
+    {
+        let _ = writeln!(log, "{line}");
+    }
+}
+
 /// The keepers directory: the user's runtime dir if it has one, else state.
 pub(crate) fn keepers_dir() -> Option<PathBuf> {
     let xdg = etcetera::base_strategy::Xdg::new().ok()?;

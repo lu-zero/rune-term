@@ -870,6 +870,27 @@ fn spawn_link(
     model.shared.note_profile(id, profile.to_owned());
 }
 
+/// TEMP: what a replayed grid holds, for the handover log.
+fn grid_summary(render: &RenderState) -> String {
+    let rows: Vec<String> = (0..render.lines()).map(|line| render.text_row(line)).collect();
+    let filled = rows.iter().filter(|row| !row.trim().is_empty()).count();
+    let ink: usize = rows
+        .iter()
+        .map(|row| row.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    let peek = |at: usize| {
+        rows.get(at)
+            .map(|row| row.trim().chars().take(40).collect::<String>())
+            .unwrap_or_default()
+    };
+    format!(
+        "filled={filled} ink={ink} r1={:?} r10={:?} r25={:?}",
+        peek(1),
+        peek(10),
+        peek(25)
+    )
+}
+
 /// One surface that belongs to a keeper-held shell: no spawn; the link takes
 /// the master over.
 #[cfg(all(unix, feature = "pty"))]
@@ -896,6 +917,16 @@ pub(crate) fn open_adopted(
     )
     .expect("adopted link");
     model.shared.insert_link(id, link);
+    crate::handover::note(&format!(
+        "adopt shell={} title={:?} mode={:#x} grid={} blob={} offset={} winsize={:?}",
+        ad.shell,
+        ad.title,
+        ad.mode,
+        ad.scrollback.len(),
+        ad.blob.len(),
+        ad.offset,
+        ad.winsize
+    ));
     if let Some(profile) = &ad.profile {
         set_query_palette(model, &surface, profile);
         model.shared.note_profile(id, profile.clone());
@@ -907,8 +938,32 @@ pub(crate) fn open_adopted(
     surface.inject_output(&ad.scrollback);
     surface.inject_output(&ad.blob);
     surface.scroll(ad.offset as i32);
+    let mut render = RenderState::new(&surface);
+    render.update();
+    crate::handover::note(&format!(
+        "adopted mode={:#x} rows={} {} first={:?}",
+        surface.full_mode(),
+        render.lines(),
+        grid_summary(&render),
+        render.text_row(0),
+    ));
     if let Some(link) = model.shared.links.lock().expect("links").get(&id) {
         link.refresh();
+    }
+    // TEMP: what the program's repaint leaves, after the nudge above.
+    {
+        let surface = surface.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let mut render = RenderState::new(&surface);
+            render.update();
+            crate::handover::note(&format!(
+                "later rows={} {} first={:?}",
+                render.lines(),
+                grid_summary(&render),
+                render.text_row(0),
+            ));
+        });
     }
     // The replay carries no program status, so the pane's title and the tab's
     // status come back from what the keeper saved.
@@ -956,6 +1011,11 @@ pub(crate) fn handover_all() {
         let Some((master, shell)) = link.hand_over() else {
             continue;
         };
+        crate::handover::note(&format!(
+            "hand over surface={id} shell={shell} mode={:#x} grid={} offset={offset}",
+            shared.mode_of(id),
+            grid.len()
+        ));
         let (title, subtitle) = shared.tab_text(id);
         let (leaf, tree) = shared.tab_shape(id).unwrap_or_default();
         crate::handover::hand_over_fd(
