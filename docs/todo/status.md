@@ -473,7 +473,7 @@ What Rio still needs, sent and drafted, is [`rio/`](./rio/README.md).
 What Rune still needs is [`rune/`](./rune/README.md).
 
 Rune and the crates it vendors (winit, parley_engine, the AccessKit adapters)
-come from `anomalyco/rune` pinned at rev `7327a8767` (dev as of 2026-12-06),
+come from `anomalyco/rune` pinned at rev `54226f611ddb` (dev as of 2026-12-13),
 so every build lands on the same checkpoint; the rune-kit patch was upstreamed in
 #2290/#2295 with fixes #2296/#2303, so no Rune patch is needed. Only Rio still
 needs `[patch]`: `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter`

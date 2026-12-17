@@ -70,7 +70,7 @@ has no TabStrip group support.
 
 ## On the pin
 
-The build uses `anomalyco/rune` branch `dev` directly, at `6fc63df0`
+The build uses `anomalyco/rune` branch `dev` directly, at `54226f611ddb`
 (2026-11-30; `Cargo.lock` is gitignored, so the pin lives in the lockfile
 and the last sync commit). The input, IME, menu and rune-kit APIs all live
 there. The `lu-zero/rune` branches `rune-term-kit`, `physical-key-text`
