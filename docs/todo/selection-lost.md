@@ -4,6 +4,25 @@ Sometimes the ability to select text is lost - a drag no longer selects -
 after backgrounding an agent or restoring a session. It is not
 reproduced deterministically yet; this note records what to check.
 
+## Observed
+
+- After a rerun, maki came back populated but with the wrong mouse mode:
+  a drag did not select. Backgrounding it (Ctrl-Z) and running `fg`
+  fixed it - and `fg` is exactly the program re-asserting its modes.
+
+So the restored surface's mode set does not match what the program
+believes it set. The replay is `restore_modes(ad.mode)` on adoption, from
+the mode saved at handover; the program may also have changed modes during
+the gap, whose output sits in the keeper's ring.
+
+## First experiment
+
+- Log `full_mode()` at handover and right after adoption, and the last
+  mouse-mode bytes the program wrote, then compare.
+- Try adoption without replaying the mouse bits and see whether the
+  SIGWINCH `PtyLink::refresh` already sends makes the program re-assert
+  them (it fixes the symptom by hand).
+
 ## Suspects
 
 - **Mouse reporting left on.** While a program reports the mouse, a drag
