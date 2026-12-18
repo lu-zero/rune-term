@@ -276,7 +276,7 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       for the far shell; the group is `session@host`. The menu lists the
       sessions on each host a profile or an open group names, from that host's
       last answer, asked in the background at start and again each time the
-      menu opens. The menu bar's Session menu starts a session, names one or
+      menu opens; one ssh connection asks every program on the host. The menu bar's Session menu starts a session, names one or
       connects to a host, and hides, closes, reconnects, detaches or saves the
       selected tab's; it cannot list sessions, as a menu bar item has no
       submenu in Rune. The menu has Hosts - the local one first, named for
