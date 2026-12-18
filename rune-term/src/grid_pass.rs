@@ -1,5 +1,6 @@
 //! Snapshot, compose, and upload the panes on screen.
 
+use rune::wgpu as wgpu;
 use std::sync::Arc;
 
 use rune_term_core::images::Images;

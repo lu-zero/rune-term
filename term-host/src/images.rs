@@ -4,7 +4,7 @@ use term_grid::images::{
     ImageBucket, ImageInfo, ImageKey, ImagePass, ImagePlacement, ImageProtocol, ImageProvider,
 };
 use term_vt::{ImageProtocol as VtImageProtocol, RenderState, SurfaceId};
-use wgpu::{Device, Queue, RenderPass, TextureFormat};
+use rune::wgpu::{Device, Queue, RenderPass, TextureFormat};
 
 /// Decoded terminal images by stamp.
 pub struct Images {

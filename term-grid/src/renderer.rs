@@ -1,6 +1,7 @@
 //! Two cell-buffer copies. The CPU pack is skipped when the snapshot is clean.
 //! Each draw writes the other copy, so a frame still on the GPU is left alone.
 
+use rune::wgpu as wgpu;
 use crate::cell::{CellBg, CellSample, CellText, CursorSample, GridSource, GridUniforms};
 use term_atlas::Atlas;
 use term_atlas::Face;

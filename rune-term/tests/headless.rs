@@ -5,6 +5,7 @@
 
 #![cfg(not(feature = "pty"))]
 
+use rune::wgpu as wgpu;
 use std::path::PathBuf;
 use std::sync::Mutex;
 

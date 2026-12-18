@@ -1,6 +1,8 @@
 //! Opaque premul colour. Blend is src `One`, dst `OneMinusSrcAlpha`, so a
 //! later glyph shader can premultiply and use the same pipeline state.
 
+use rune::wgpu as wgpu;
+
 const SHADER: &str = include_str!("solid.wgsl");
 
 /// Solid-fill pass for a compositor slot.

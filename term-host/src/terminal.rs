@@ -1,5 +1,6 @@
 //! Reusable terminal runtime state.
 
+use rune::wgpu as wgpu;
 use std::sync::Arc;
 use crate::surfaces::WindowId;
 

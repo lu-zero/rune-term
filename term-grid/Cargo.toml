@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Cell-grid wgpu pass for rune-term. No Rune and no Rio."
+description = "Cell-grid pass for rune-term, drawn on Rune's GPU backend. No Rio."
 
 [features]
 default = ["bundled-font", "fallback-common", "emoji-fallback"]
-# Forwarded to the CPU atlas; the wgpu renderer needs no font bytes itself.
+# Forwarded to the CPU atlas; the renderer needs no font bytes itself.
 bundled-font = ["term-atlas/bundled-font"]
 fallback-common = ["term-atlas/fallback-common"]
 fallback-ja = ["term-atlas/fallback-ja"]
@@ -19,4 +19,4 @@ cascadia = ["term-atlas/cascadia"]
 [dependencies]
 bytemuck.workspace = true
 term-atlas.workspace = true
-wgpu.workspace = true
+rune.workspace = true

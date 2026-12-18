@@ -2,11 +2,18 @@
 //! alpha-128 cell is premultiplied once: about 64 on an sRGB target, and the
 //! linear value re-encoded by an sRGB view in the other mode.
 
+use rune::wgpu as wgpu;
 use term_grid::{CellSample, CursorSample, DrawSlot, GridRenderer, GridSource};
+
+/// The bare GPU has no compositor, so the WGSL compiler is not installed.
+fn gpu() -> rune::render::Gpu {
+    rune::gpu::register_wgsl_compiler();
+    rune::render::Gpu::headless()
+}
 
 #[test]
 fn premul_gray_survives_both_blends() {
-    let gpu = rune::render::Gpu::headless();
+    let gpu = gpu();
     let srgb = render(&gpu, true);
     let linear = render(&gpu, false);
     assert_near("srgb opaque", srgb.0, [128, 128, 128, 255], 3);
@@ -23,7 +30,7 @@ fn premul_gray_survives_both_blends() {
 
 #[test]
 fn an_unsized_upload_leaves_no_cells_behind() {
-    let gpu = rune::render::Gpu::headless();
+    let gpu = gpu();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut grid = GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut source = GrayGrid::new();

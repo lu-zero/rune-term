@@ -1,5 +1,6 @@
 //! Terminal grid/image rendering composition.
 
+use rune::wgpu as wgpu;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 

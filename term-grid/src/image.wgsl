@@ -3,7 +3,6 @@
 struct Uniforms {
     projection: mat4x4<f32>,
     flags: u32,
-    _pad: vec3<u32>,
 };
 
 const FLAG_LINEAR_BLENDING: u32 = 2u;

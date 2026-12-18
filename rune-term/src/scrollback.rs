@@ -1,5 +1,6 @@
 //! Scrollbar UI and compositor presentation over terminal scrollback state.
 
+use rune::wgpu as wgpu;
 use std::time::Duration;
 
 use rune::{effect, El, Phase, Tx};

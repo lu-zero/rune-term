@@ -1,5 +1,6 @@
 //! Terminal image quads. The caller provides the terminal state.
 
+use rune::wgpu as wgpu;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 

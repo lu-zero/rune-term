@@ -1,5 +1,6 @@
 //! Window shell. `perform_resize` is frozen; the winsize change does not edit it.
 
+use rune::wgpu as wgpu;
 use std::collections::HashMap;
 
 use rune::compose::DeviceKey;

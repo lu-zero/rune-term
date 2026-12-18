@@ -10,7 +10,7 @@ description = "Generic terminal host state and input delivery. No Rune and no te
 term-vt.workspace = true
 term-grid.workspace = true
 term-input.workspace = true
-wgpu.workspace = true
+rune.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
