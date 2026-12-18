@@ -66,10 +66,13 @@ pub(crate) fn sync(model: &mut Model, window: crate::model::WindowId) {
     let Some(handle) = &model.terminal_handle else {
         return;
     };
-    if handle.set_menu(items(shape, &tree)).is_ok() {
-        if let Some(win) = model.window_mut(window) {
-            win.menu_shape = Some((shape, tree));
+    match handle.set_menu(items(shape, &tree)) {
+        Ok(()) => {
+            if let Some(win) = model.window_mut(window) {
+                win.menu_shape = Some((shape, tree));
+            }
         }
+        Err(err) => eprintln!("rune-term: could not set the menu: {err}"),
     }
 }
 
