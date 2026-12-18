@@ -3428,6 +3428,38 @@ mod tests {
     }
 
     #[test]
+    fn the_name_prompt_takes_focus_back() {
+        let mut model = host();
+        crate::mux::ask_name(
+            &mut model,
+            0,
+            crate::mux::Target::local(crate::mux::Program::Tmux),
+        );
+        let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Leave the field, then come back to it with a click.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        let (x, y) = rt.find("session-name").expect("the field");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("back".into()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.window(0).unwrap().name_prompt.as_ref().unwrap().edit.text,
+            "back",
+            "a click returns focus to the field"
+        );
+    }
+
+    #[test]
     fn a_tab_with_a_status_draws_its_activity_dot() {
         let mut model = host();
         let surface = crate::tabs::surface_of(&model.window(0).unwrap().tabs[0]).expect("surface");
