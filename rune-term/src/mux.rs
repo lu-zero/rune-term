@@ -2197,7 +2197,30 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     for (host, targets) in remote_hosts(model) {
         sections.push(remote_host(model, &host, &targets, live));
     }
+    sections.push(new_tab_section(model));
     sections
+}
+
+/// A new tab in any profile, the default first and marked as such.
+fn new_tab_section(model: &Model) -> MenuTree {
+    let default = model.config.default_profile_name();
+    let mut names: Vec<&str> = model.config.profile_names().collect();
+    names.sort_by_key(|name| (*name != default, *name));
+    MenuTree::Submenu {
+        label: "New Tab".to_owned(),
+        enabled: true,
+        items: names
+            .into_iter()
+            .map(|name| MenuTree::Item {
+                id: format!("session-new-tab:{name}"),
+                label: match name == default {
+                    true => format!("{name} (default)"),
+                    false => name.to_owned(),
+                },
+                enabled: true,
+            })
+            .collect(),
+    }
 }
 
 /// This machine's programs and vibe sessions, under one entry named for it.
@@ -2565,6 +2588,10 @@ fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
 pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
     if id == "vibe-new" {
         crate::vibe::open(model, &[], None);
+        return true;
+    }
+    if let Some(name) = id.strip_prefix("session-new-tab:") {
+        crate::tabs::open_with_profile(model, 0, name);
         return true;
     }
     if let Some(session) = id.strip_prefix("vibe-resume:") {
@@ -3902,6 +3929,38 @@ mod tests {
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
         assert!(ids.contains(&format!("rmux-new@{host}")));
+    }
+
+    /// The submenu labelled `label`, wherever it is.
+    fn submenu<'a>(tree: &'a [MenuTree], label: &str) -> Option<&'a MenuTree> {
+        for entry in tree {
+            let MenuTree::Submenu { label: found, items, .. } = entry else {
+                continue;
+            };
+            if found.as_str() == label {
+                return Some(entry);
+            }
+            if let Some(found) = submenu(items, label) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The Session menu offers a new tab in every profile.
+    #[test]
+    fn the_session_menu_offers_a_new_tab_per_profile() {
+        let mut model = model();
+        let tree = session_tree(&model);
+        let Some(MenuTree::Submenu { items, .. }) = submenu(&tree, "New Tab") else {
+            panic!("a New Tab submenu");
+        };
+        assert!(items.iter().any(|item| {
+            matches!(item, MenuTree::Item { id, .. } if id.starts_with("session-new-tab:Default"))
+        }));
+        let before = model.window(0).unwrap().tabs.len();
+        assert!(menu_action(&mut model, "session-new-tab:Default"));
+        assert_eq!(model.window(0).unwrap().tabs.len(), before + 1);
     }
 
     fn collect_ids(tree: &[MenuTree], ids: &mut Vec<String>) {
