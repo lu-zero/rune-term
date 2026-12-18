@@ -55,20 +55,29 @@ An app reaches them through `Frame { device, queue, format, target, … }`
 
 ## Risks
 
-- **rune-wgsl may reject our WGSL** (there is no naga): runtime-sized
-  storage array in fragment, `textureLoad`, `textureSample` with a filtering
-  sampler, `@interpolate(flat)`, `Unorm8x4` inputs. Verify in the spike by
-  creating all three pipelines under an error scope.
+- **rune-wgsl may reject our WGSL** (there is no naga): *checked*, and it does
+  not. `grid.wgsl`, `image.wgsl` and `solid.wgsl` parse, validate and translate
+  to MSL, HLSL 5.1 and SPIR-V 1.3 at origin/dev, and the MSL builds real Metal
+  pipelines for the solid, image, grid-background and grid-text passes, with our
+  exact seven vertex formats, bind groups and premultiplied blend. The only
+  semantic caveat is that rune-wgsl emits no bounds checks for the runtime
+  storage array, so the grid index must stay provably in range.
 - **Vertex attribute pairing** (`Unorm8x4` with `vec4<f32>`, `Uint32x2`
-  with `vec2<u32>`, `Sint32x2` with `vec2<i32>`): the text pass exercises all
-  seven.
-- **sRGB/blend parity**: expected bytes in tests came from wgpu-on-Metal.
-- **Bind-group slots**: one shader module serves two pipelines with
-  different layouts.
-- **Silent validation errors**: the facade drops uncaptured errors when no
-  handler is set; put error scopes around pipeline creation in tests.
+  with `vec2<u32>`, `Sint32x2` with `vec2<i32>`): *checked*, every format we use
+  maps in `metal/format.rs` and the shader-side types match.
+- **Bind groups**: *checked* - uniform, read-only storage in the fragment
+  stage, filterable textures and filtering samplers all work across two groups.
+- **sRGB/blend parity**: still open. Expected bytes in tests came from
+  wgpu-on-Metal, so the first readback test is the real check.
+- **Silent validation errors**: still open. The facade drops uncaptured errors
+  when no handler is set; put error scopes around pipeline creation in tests.
 - **Wrong backend**: assert the headless adapter is Metal, or the noop
   backend would "pass" with no pixels.
+- **WGSL compiler registration**: `Gpu::headless()` does not install it; a
+  bare-GPU test must call `rune::gpu::register_wgsl_compiler()` itself.
+- **One Rune revision**: term-grid must use the same `rune-gpu` as
+  `Frame::device`, so the pin bump and the grid port are one change, and
+  term-grid/term-host stop being Rune-free (they take the `rune` facade).
 
 MSAA is not a risk: our pipelines and Rune's default are both `count: 1`.
 
