@@ -265,11 +265,10 @@ pub(crate) fn adopt(model: &mut Model) {
         .find(|ad| ad.active)
         .map(|ad| ad.shell);
 
-    // (the surface a tab sorts by, its saved index, the shell focused in it)
-    let mut order: Vec<(SurfaceId, usize, Option<u32>)> = Vec::new();
+    // (the surface a tab sorts by, the shell focused in it)
+    let mut order: Vec<(SurfaceId, Option<u32>)> = Vec::new();
     for (at, mut group) in groups.into_iter().enumerate() {
         let initial = at == 0;
-        let saved_index = group.first().map_or(usize::MAX, |ad| ad.index);
         // The keeper records the window the tab was in, but until Rune can
         // open a second window that paints (shared windows have no compositor
         // at the pin), every kept tab comes back to the primary window.
@@ -291,7 +290,6 @@ pub(crate) fn adopt(model: &mut Model) {
         if single {
             let mut first_pane = true;
             while let Some(ad) = group.pop() {
-                let index = ad.index;
                 let shell = ad.shell;
                 let initial_pane = initial && first_pane && model.terminal.focus_primary().is_none();
                 first_pane = false;
@@ -300,7 +298,7 @@ pub(crate) fn adopt(model: &mut Model) {
                     let title = ad.title.clone();
                     let status = ad.status.clone();
                     let id = delegate::open_adopted(model, PANE_MARK, ad);
-                    order.push((id, index, focused_shell));
+                    order.push((id, focused_shell));
                     crate::chrome_view::attach_initial(model, 0, id);
                     let active = model.active(0);
                     if let Some(tab) = model.window_mut(0).and_then(|w| w.tabs.get_mut(active)) {
@@ -319,7 +317,7 @@ pub(crate) fn adopt(model: &mut Model) {
                     if crate::tabs::open_adopted(model, saved_window, ad) {
                         if let Some(tab) = model.window(saved_window).and_then(|w| w.tabs.last()) {
                             if let Some(surface) = crate::tabs::surface_of(tab) {
-                                order.push((surface, index, Some(shell)));
+                                order.push((surface, Some(shell)));
                             }
                         }
                     }
@@ -383,7 +381,7 @@ pub(crate) fn adopt(model: &mut Model) {
             let last = window.tabs.len() - 1;
             window.active = last;
         }
-        order.push((focused_surface, saved_index, focused_shell));
+        order.push((focused_surface, focused_shell));
     }
 
     // The tab holding the pane the old instance focused, else where the
@@ -391,8 +389,8 @@ pub(crate) fn adopt(model: &mut Model) {
     let surface = match active_shell {
         Some(shell) => order
             .iter()
-            .find(|(_, _, shell_of)| *shell_of == Some(shell))
-            .map(|(surface, _, _)| *surface),
+            .find(|(_, shell_of)| *shell_of == Some(shell))
+            .map(|(surface, _)| *surface),
         None => None,
     }
     .or_else(|| {
