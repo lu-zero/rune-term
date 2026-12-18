@@ -455,19 +455,19 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, window: crate::model::WindowId, 
             format!("New {} session", target.program.name()),
             "Session name",
             "Create",
-            "If a session has this name already, it is attached.".to_owned(),
+            "An existing session is attached, a new one is created.".to_owned(),
         ),
         Naming::Host(program) => (
             format!("New {} session on a host", program.name()),
             "Host",
             "Connect",
-            "What ssh takes: a name, user@host, or an alias from ~/.ssh/config.".to_owned(),
+            "A host name, user@host, or an ~/.ssh/config alias.".to_owned(),
         ),
         Naming::Profile(_) => (
             "Save as profile".to_owned(),
             "Profile name",
             "Save",
-            "The profile attaches this session again, from the pane menu or --profile.".to_owned(),
+            "Reopens this session from the pane menu or --profile.".to_owned(),
         ),
     };
     let description = prompt.error.clone().unwrap_or(description);
