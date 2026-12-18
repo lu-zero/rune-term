@@ -234,11 +234,19 @@ fn parse(peers: &[Target], stdout: &[u8]) -> HashMap<Target, Listed> {
 /// The listing to show for `target`, and whether to ask: a question already
 /// out is not asked twice.
 fn begin(listings: &mut HashMap<Target, Entry>, target: &Target) -> (Listed, bool) {
-    if let Some(entry) = listings.get(target) {
-        return (entry.listed(), false);
+    match listings.get_mut(target) {
+        Some(Entry::Asking) => (Listed::Asking, false),
+        Some(entry @ Entry::Answer(_)) => {
+            // The last answer stays on show while the next question is out.
+            let listed = entry.listed();
+            *entry = Entry::Asking;
+            (listed, true)
+        }
+        None => {
+            listings.insert(target.clone(), Entry::Asking);
+            (Listed::Asking, true)
+        }
     }
-    listings.insert(target.clone(), Entry::Asking);
-    (Listed::Asking, true)
 }
 
 /// Records a question's answer, unless the target was dropped meanwhile.
@@ -385,7 +393,12 @@ mod tests {
             "a second question went out while the first was in flight"
         );
         answer(&mut listings, &target, Listed::Missing);
-        assert_eq!(begin(&mut listings, &target), (Listed::Missing, false));
+        assert_eq!(
+            begin(&mut listings, &target),
+            (Listed::Missing, true),
+            "an old answer is asked again and stays on show meanwhile"
+        );
+        assert_eq!(begin(&mut listings, &target), (Listed::Asking, false));
     }
 
     #[test]
