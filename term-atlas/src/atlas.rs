@@ -1279,6 +1279,9 @@ impl Atlas {
     pub fn reclaim(&mut self) {
         self.extra.clear();
         self.clusters.clear();
+        // A skipped warm is a cached decision too: it must not outlive the
+        // atlas state it was made against.
+        self.warm_skipped.clear();
         self.cursor = self.reset_cursor;
         self.color_cursor = self.reset_color_cursor;
         self.needs_reset = false;
@@ -1735,11 +1738,26 @@ mod tests {
     fn reclaim_clears_caches_and_restarts_packing() {
         let mut atlas = Atlas::with_cell(18, 34);
         let before = atlas.ensure('λ', 1).expect("lambda");
+        atlas.warm_skipped.insert(GlyphKey {
+            code: 'x' as u32,
+            cells: 1,
+        });
         atlas.reclaim();
         assert!(atlas.take_dirty());
         assert!(atlas.take_color_dirty());
         assert!(!atlas.needs_reset());
+        assert!(atlas.warm_skipped.is_empty(), "no cached skip outlives it");
         assert_eq!(atlas.ensure('λ', 1), Some(before));
+    }
+
+    #[test]
+    fn a_full_atlas_reclaims_and_takes_glyphs_again() {
+        let mut atlas = Atlas::with_cell(18, 34);
+        while atlas.alloc(1).is_some() {}
+        assert!(atlas.needs_reset(), "a failed allocation asks for a reclaim");
+        atlas.reclaim();
+        assert!(!atlas.needs_reset());
+        assert!(atlas.alloc(1).is_some(), "room again after a reclaim");
     }
 
     #[cfg(feature = "bundled-font")]
