@@ -32,7 +32,8 @@ pub(crate) struct SavedSession {
     pub session: Option<String>,
     /// How the session was reached: `ssh` or `agent`.
     pub transport: String,
-    /// The tab's position when the app closed.
+    /// The tab's position when the app closed: the restored group's block
+    /// starts there.
     pub index: usize,
     /// Whether the group's block in the strip was collapsed.
     #[serde(default)]

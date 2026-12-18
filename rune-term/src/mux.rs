@@ -148,6 +148,9 @@ pub(crate) struct Mux {
     retries: u32,
     /// The session's name once the multiplexer reports it.
     session: Option<String>,
+    /// Where the group's tab block sat before the restart, until its first
+    /// tab is placed.
+    saved_index: Option<usize>,
     /// The profile its tabs take.
     profile: String,
     input: mpsc::Sender<Vec<u8>>,
@@ -326,6 +329,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
             Ok(group) => {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                     mux.restored = true;
+                    mux.saved_index = (saved.index != usize::MAX).then_some(saved.index);
                     mux.saved_modes = saved
                         .modes
                         .iter()
@@ -804,6 +808,7 @@ fn attach_via(
         args: args.to_vec(),
         retries: 0,
         session: None,
+        saved_index: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
         panes,
@@ -1246,6 +1251,26 @@ fn tab_of(
 
 /// One tab per shown window, each tree rebuilt from tmux's layout. The
 /// selected tab stays selected when tabs before it come or go.
+/// Where a restored group's tab block starts: the index it had before the
+/// restart, once, when the block has no tabs yet. After that the block grows
+/// in place and this is None.
+fn group_position(
+    model: &mut Model,
+    at: crate::model::WindowId,
+    index: usize,
+    group: TabGroupId,
+) -> Option<usize> {
+    let has_tabs = model
+        .window(at)
+        .is_some_and(|window| window.tabs.iter().any(|tab| tab.group == Some(group)));
+    if has_tabs {
+        return None;
+    }
+    let saved = model.muxes[index].saved_index.take()?;
+    let len = model.window(at).map_or(0, |window| window.tabs.len());
+    Some(saved.min(len))
+}
+
 fn sync_tabs(model: &mut Model, index: usize) {
     let group = model.muxes[index].group;
     // A mux group's windows are mirrored into the window attached to it.
@@ -1323,6 +1348,7 @@ fn sync_tabs(model: &mut Model, index: usize) {
         next_leaf: &mut next_leaf,
         next_mark: &mut next_mark,
     };
+    let placement = group_position(model, at, index, group);
     for window in &shown {
         let root = build(model, index, &window.layout, &mut ids);
         let focused = model.muxes[index]
@@ -1343,14 +1369,14 @@ fn sync_tabs(model: &mut Model, index: usize) {
                 tab.focused = focused;
             }
             None => {
-                let position = {
+                let position = placement.unwrap_or_else(|| {
                     let window = model.window(at).expect("a window");
                     window
                         .tabs
                         .iter()
                         .rposition(|tab| tab.group == Some(group))
                         .map_or(window.tabs.len(), |last| last + 1)
-                };
+                });
                 let profile = model.muxes[index].profile.clone();
                 model.window_mut(at).expect("a window").tabs.insert(
                     position,
@@ -2762,6 +2788,7 @@ pub(crate) fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<V
         args: Vec::new(),
         retries: 0,
         session: None,
+        saved_index: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
         panes: Arc::new(Mutex::new(Panes::default())),
@@ -3832,6 +3859,35 @@ mod tests {
         collect_ids(&tree, &mut ids);
         assert!(ids.contains(&format!("tmux-new@{host}")));
         assert!(ids.contains(&format!("rmux-new@{host}")));
+    }
+
+    /// A restored group's block starts at the index it had, once; after
+    /// that the block grows in place.
+    #[test]
+    fn a_restored_group_starts_at_its_saved_index() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        let index = model
+            .muxes
+            .iter()
+            .position(|mux| mux.group == group)
+            .expect("the mux");
+        model.muxes[index].saved_index = Some(0);
+        assert_eq!(group_position(&mut model, 0, index, group), Some(0));
+        assert_eq!(
+            group_position(&mut model, 0, index, group),
+            None,
+            "placed once"
+        );
+        model.muxes[index].saved_index = Some(0);
+        let mut tab = model.window(0).expect("a window").tabs[0].clone();
+        tab.group = Some(group);
+        model.window_mut(0).expect("a window").tabs.push(tab);
+        assert_eq!(
+            group_position(&mut model, 0, index, group),
+            None,
+            "with a tab of its own the block grows in place"
+        );
     }
 
     /// A configured host is in the menu without a profile, with what it enables.
