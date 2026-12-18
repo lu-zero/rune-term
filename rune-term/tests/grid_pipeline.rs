@@ -2,20 +2,44 @@
 //! alpha-128 cell is premultiplied once: about 64 on an sRGB target, and the
 //! linear value re-encoded by an sRGB view in the other mode.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use term_grid::{CellSample, CursorSample, DrawSlot, GridRenderer, GridSource};
 
 /// The bare GPU has no compositor, so the WGSL compiler is not installed.
 fn gpu() -> rune::render::Gpu {
     rune::gpu::register_wgsl_compiler();
-    rune::render::Gpu::headless()
+    let gpu = rune::render::Gpu::headless();
+    assert_eq!(
+        gpu.adapter.get_info().backend,
+        gpu::Backend::Metal,
+        "the pixels need a real backend, not the noop one"
+    );
+    gpu
+}
+
+/// Runs `build` under a validation error scope: a pipeline that fails to
+/// compile would otherwise be a silent no-op.
+fn scoped<T>(gpu: &rune::render::Gpu, build: impl FnOnce() -> T) -> T {
+    use std::task::{Context, Poll, Waker};
+    let scope = gpu
+        .device
+        .push_error_scope(gpu::ErrorFilter::Validation);
+    let value = build();
+    let mut popped = scope.pop();
+    let mut cx = Context::from_waker(Waker::noop());
+    let error = match std::future::Future::poll(std::pin::Pin::new(&mut popped), &mut cx) {
+        Poll::Ready(error) => error,
+        Poll::Pending => unreachable!("a popped scope is ready"),
+    };
+    assert!(error.is_none(), "GPU validation: {error:?}");
+    value
 }
 
 #[test]
 fn premul_gray_survives_both_blends() {
     let gpu = gpu();
-    let srgb = render(&gpu, true);
-    let linear = render(&gpu, false);
+    let srgb = scoped(&gpu, || render(&gpu, true));
+    let linear = scoped(&gpu, || render(&gpu, false));
     assert_near("srgb opaque", srgb.0, [128, 128, 128, 255], 3);
     assert_near("srgb alpha", srgb.1, [64, 64, 64, 128], 3);
     assert_near("linear opaque", linear.0, [128, 128, 128, 255], 3);
@@ -31,8 +55,8 @@ fn premul_gray_survives_both_blends() {
 #[test]
 fn an_unsized_upload_leaves_no_cells_behind() {
     let gpu = gpu();
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut grid = GridRenderer::new(&gpu.device, &gpu.queue, format);
+    let format = gpu::TextureFormat::Rgba8Unorm;
+    let mut grid = scoped(&gpu, || GridRenderer::new(&gpu.device, &gpu.queue, format));
     let mut source = GrayGrid::new();
     grid.upload(
         &gpu.device,
@@ -58,9 +82,9 @@ fn an_unsized_upload_leaves_no_cells_behind() {
 
 fn render(gpu: &rune::render::Gpu, srgb_blend: bool) -> ([u8; 4], [u8; 4]) {
     let format = if srgb_blend {
-        wgpu::TextureFormat::Rgba8Unorm
+        gpu::TextureFormat::Rgba8Unorm
     } else {
-        wgpu::TextureFormat::Rgba8UnormSrgb
+        gpu::TextureFormat::Rgba8UnormSrgb
     };
     let mut grid = GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut source = GrayGrid::new();
@@ -83,32 +107,32 @@ fn render(gpu: &rune::render::Gpu, srgb_blend: bool) -> ([u8; 4], [u8; 4]) {
         srgb_blend,
         true,
     );
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = gpu.device.create_texture(&gpu::TextureDescriptor {
         label: Some("grid-readback"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: 32,
             height: 16,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+        dimension: gpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("grid-readback"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
                 view: &view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    store: gpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: None,
@@ -118,17 +142,17 @@ fn render(gpu: &rune::render::Gpu, srgb_blend: bool) -> ([u8; 4], [u8; 4]) {
         });
         grid.draw(&mut pass);
     }
-    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let readback = gpu.device.create_buffer(&gpu::BufferDescriptor {
         label: Some("grid-readback"),
         size: 256 * 16,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
+        gpu::TexelCopyBufferInfo {
             buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
+            layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(256),
                 rows_per_image: Some(16),
@@ -138,9 +162,9 @@ fn render(gpu: &rune::render::Gpu, srgb_blend: bool) -> ([u8; 4], [u8; 4]) {
     );
     gpu.queue.submit([encoder.finish()]);
     let slice = readback.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |result| result.expect("map readback"));
+    slice.map_async(gpu::MapMode::Read, |result| result.expect("map readback"));
     gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
+        .poll(gpu::PollType::wait_indefinitely())
         .expect("poll readback");
     let bytes = slice.get_mapped_range().expect("mapped range").to_vec();
     readback.unmap();
