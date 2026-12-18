@@ -2193,10 +2193,15 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     if let Some(hidden) = hidden_section(model) {
         sections.push(hidden);
     }
-    sections.push(local_host(model, live));
+    let mut hosts = vec![local_host(model, live)];
     for (host, targets) in remote_hosts(model) {
-        sections.push(remote_host(model, &host, &targets, live));
+        hosts.push(remote_host(model, &host, &targets, live));
     }
+    sections.push(MenuTree::Submenu {
+        label: "Hosts".to_owned(),
+        enabled: true,
+        items: hosts,
+    });
     sections.push(new_tab_section(model));
     sections
 }
@@ -3802,14 +3807,7 @@ mod tests {
             .hosts
             .extend([target(Program::Tmux), target(Program::Rmux)]);
         let tree = session_tree(&model);
-        let hosts: Vec<&MenuTree> = tree
-            .iter()
-            .filter(|entry| {
-                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
-            })
-            .collect();
-        assert_eq!(hosts.len(), 1, "one entry for the host");
-        let MenuTree::Submenu { items, .. } = hosts[0] else {
+        let MenuTree::Submenu { items, .. } = submenu(&tree, host).expect("the host entry") else {
             panic!("a submenu");
         };
         let programs: Vec<&str> = items
@@ -3846,14 +3844,8 @@ mod tests {
             },
         );
         let tree = session_tree(&model);
-        let entry = tree
-            .iter()
-            .find(|entry| {
-                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
-            })
-            .expect("the host entry");
-        let MenuTree::Submenu { items, .. } = entry else {
-            panic!("a submenu");
+        let Some(MenuTree::Submenu { items, .. }) = submenu(&tree, host) else {
+            panic!("the host entry");
         };
         let programs: Vec<&str> = items
             .iter()
@@ -3909,14 +3901,8 @@ mod tests {
             ssh: Vec::new(),
         });
         let tree = session_tree(&model);
-        let entry = tree
-            .iter()
-            .find(|entry| {
-                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
-            })
-            .expect("the host entry");
-        let MenuTree::Submenu { items, .. } = entry else {
-            panic!("a submenu");
+        let Some(MenuTree::Submenu { items, .. }) = submenu(&tree, host) else {
+            panic!("the host entry");
         };
         let programs: Vec<&str> = items
             .iter()
@@ -3947,11 +3933,13 @@ mod tests {
         None
     }
 
-    /// The Session menu offers a new tab in every profile.
+    /// The Session menu keeps the hosts together and offers a new tab in
+    /// every profile.
     #[test]
-    fn the_session_menu_offers_a_new_tab_per_profile() {
+    fn the_session_menu_groups_hosts_and_offers_every_profile() {
         let mut model = model();
         let tree = session_tree(&model);
+        assert!(submenu(&tree, "Hosts").is_some(), "a Hosts submenu");
         let Some(MenuTree::Submenu { items, .. }) = submenu(&tree, "New Tab") else {
             panic!("a New Tab submenu");
         };
