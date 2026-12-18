@@ -94,8 +94,12 @@ pub(crate) fn emoji_font() -> Option<&'static (Blob<u8>, u32)> {
                 let Some(data) = font.load(None) else {
                     continue;
                 };
+                // TEMP: which face the process cached.
+                eprintln!("rune-term: emoji face = {name}");
                 return Some((data, font.index()));
             }
+            // TEMP: which face the process cached.
+            eprintln!("rune-term: emoji face = bundled or none");
             #[cfg(feature = "emoji-fallback")]
             {
                 Some(bundled_emoji())
