@@ -87,20 +87,26 @@ fn local_file(rest: &str) -> bool {
     host.is_empty() || host.eq_ignore_ascii_case("localhost") || this_host(host)
 }
 
+/// This machine's name, as the OS gives it (possibly fully qualified).
 #[cfg(unix)]
-fn this_host(host: &str) -> bool {
+pub fn hostname() -> Option<String> {
     let mut name = [0u8; 256];
     // SAFETY: the buffer is writable for its whole length.
     if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
-        return false;
+        return None;
     }
     let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    std::str::from_utf8(&name[..len]).is_ok_and(|name| name.eq_ignore_ascii_case(host))
+    String::from_utf8(name[..len].to_vec()).ok()
 }
 
+/// This machine's name, from the environment on platforms without one.
 #[cfg(not(unix))]
-fn this_host(_host: &str) -> bool {
-    false
+pub fn hostname() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+fn this_host(host: &str) -> bool {
+    hostname().is_some_and(|name| name.eq_ignore_ascii_case(host))
 }
 
 /// Hands a link the user confirmed to the desktop. `Tx::open_url` opens web and mail links

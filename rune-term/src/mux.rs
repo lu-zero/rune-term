@@ -526,7 +526,11 @@ fn session_args(session: Session) -> Vec<String> {
 }
 
 /// Where a profile whose backend is tmux or rmux runs, and the session it names.
-fn profile_target(profile: &crate::settings::Profile) -> Option<(Target, Option<String>)> {
+/// A profile that says nothing of its own takes the host's defaults.
+fn profile_target(
+    profile: &crate::settings::Profile,
+    host: Option<&crate::settings::HostConfig>,
+) -> Option<(Target, Option<String>)> {
     let program = Program::from_name(profile.backend.trim())?;
     let non_empty = |field: &Option<String>| {
         field
@@ -535,11 +539,18 @@ fn profile_target(profile: &crate::settings::Profile) -> Option<(Target, Option<
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
+    let ssh = match profile.ssh.is_empty() {
+        true => host.map(|host| host.ssh.to_args()).unwrap_or_default(),
+        false => profile.ssh.to_args(),
+    };
     let target = Target {
         program,
         host: non_empty(&profile.host),
-        socket: non_empty(&profile.server),
-        ssh: profile.ssh.to_args(),
+        socket: non_empty(&profile.server).or_else(|| {
+            host.and_then(|host| host.mux(program.name()))
+                .and_then(|mux| mux.socket.clone())
+        }),
+        ssh,
     };
     Some((target, non_empty(&profile.session)))
 }
@@ -553,7 +564,8 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
     };
     let via = Via::of(profile.transport);
     let transport = profile.transport;
-    let Some((target, session)) = profile_target(profile) else {
+    let host = model.config.host(profile.host.as_deref());
+    let Some((target, session)) = profile_target(profile, host) else {
         return false;
     };
     let session = match &session {
@@ -593,8 +605,13 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
 /// From the menu. The session's windows arrive as tabs once tmux lists them.
 pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session) {
     let window = 0;
+    let via = model
+        .config
+        .host(target.host.as_deref())
+        .map(|host| Via::of(host.transport))
+        .unwrap_or(Via::Pipes);
     let args = session_args(session);
-    if let Err(err) = attach(model, target, &args) {
+    if let Err(err) = attach_via(model, target, via, &args) {
         let title = format!("Could not start {}", target.program.name());
         note(
             model,
@@ -2207,26 +2224,15 @@ fn local_host(model: &Model, live: bool) -> MenuTree {
 }
 
 /// This machine's name, short, for the menu's first entry.
-#[cfg(unix)]
 fn machine_name() -> String {
-    let mut name = [0u8; 256];
-    // SAFETY: the buffer is writable for its whole length.
-    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+    let Some(full) = rune_term_core::hyperlink::hostname() else {
         return "This machine".to_owned();
-    }
-    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let full = String::from_utf8_lossy(&name[..len]);
+    };
     let short = full.split('.').next().unwrap_or_default();
-    if short.is_empty() {
-        "This machine".to_owned()
-    } else {
-        short.to_owned()
+    match short.is_empty() {
+        true => "This machine".to_owned(),
+        false => short.to_owned(),
     }
-}
-
-#[cfg(not(unix))]
-fn machine_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This machine".to_owned())
 }
 
 /// A local program's submenu. Its ids are the program's name, a dash, and the
@@ -2308,18 +2314,31 @@ fn remote_hosts(model: &Model) -> Vec<(String, Vec<Target>)> {
             hosts.entry(host.clone()).or_default().push(target);
         }
     }
+    // A configured host is in the menu even when no profile names it yet.
+    for name in model.config.hosts.keys() {
+        hosts.entry(name.clone()).or_default();
+    }
     for (host, targets) in hosts.iter_mut() {
+        let config = model.config.host(Some(host));
         // Both programs are offered, so one installed on the host shows even
         // when no profile names it yet; its listing reports a missing one.
-        let ssh = targets.first().map(|t| t.ssh.clone()).unwrap_or_default();
+        let ssh = targets
+            .first()
+            .map(|t| t.ssh.clone())
+            .or_else(|| config.map(|c| c.ssh.to_args()))
+            .unwrap_or_default();
         for program in [Program::Tmux, Program::Rmux] {
-            if targets.iter().any(|t| t.program == program && t.socket.is_none()) {
+            let mux = config.and_then(|c| c.mux(program.name()));
+            if mux.is_some_and(|mux| !mux.enabled) {
+                continue;
+            }
+            if targets.iter().any(|t| t.program == program) {
                 continue;
             }
             targets.push(Target {
                 program,
                 host: Some(host.clone()),
-                socket: None,
+                socket: mux.and_then(|mux| mux.socket.clone()),
                 ssh: ssh.clone(),
             });
         }
@@ -2448,7 +2467,9 @@ fn remote_targets(model: &Model) -> Vec<Target> {
         .config
         .profiles
         .values()
-        .filter_map(profile_target)
+        .filter_map(|profile| {
+            profile_target(profile, model.config.host(profile.host.as_deref()))
+        })
         .map(|(target, _)| target)
         .chain(model.muxes.iter().map(|mux| mux.target.clone()))
         .chain(model.hosts.iter().cloned())
@@ -3787,6 +3808,76 @@ mod tests {
         assert!(ids.contains(&format!("rmux-new@{host}")));
     }
 
+    /// A configured host is in the menu without a profile, with what it enables.
+    #[test]
+    fn a_configured_host_lists_what_it_enables() {
+        let mut model = crate::model::init();
+        let host = "rune-term-test.invalid";
+        model.config.hosts.insert(
+            host.to_owned(),
+            crate::settings::HostConfig {
+                tmux: crate::settings::HostMux {
+                    enabled: false,
+                    ..crate::settings::HostMux::default()
+                },
+                rmux: crate::settings::HostMux {
+                    socket: Some("work".to_owned()),
+                    ..crate::settings::HostMux::default()
+                },
+                ..crate::settings::HostConfig::default()
+            },
+        );
+        let tree = session_tree(&model);
+        let entry = tree
+            .iter()
+            .find(|entry| {
+                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
+            })
+            .expect("the host entry");
+        let MenuTree::Submenu { items, .. } = entry else {
+            panic!("a submenu");
+        };
+        let programs: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                MenuTree::Submenu { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(programs, ["rmux (work)"]);
+        let mut ids = Vec::new();
+        collect_ids(&tree, &mut ids);
+        assert!(ids.contains(&format!("rmux-new/work@{host}")), "{ids:?}");
+    }
+
+    /// A profile with no ssh words of its own takes the host's.
+    #[test]
+    fn a_profile_takes_the_hosts_ssh_words() {
+        let mut config = crate::settings::ConfigFile::default();
+        config.hosts.insert(
+            "box".to_owned(),
+            crate::settings::HostConfig {
+                ssh: crate::settings::SshOptions {
+                    args: vec!["-A".to_owned()],
+                    ..crate::settings::SshOptions::default()
+                },
+                ..crate::settings::HostConfig::default()
+            },
+        );
+        let mut profile = crate::settings::Profile {
+            backend: "tmux".to_owned(),
+            host: Some("box".to_owned()),
+            ..crate::settings::Profile::default()
+        };
+        config.hosts.get_mut("box").unwrap().tmux.socket = Some("work".to_owned());
+        let (target, _) = profile_target(&profile, config.host(Some("box"))).unwrap();
+        assert_eq!(target.ssh, ["-A"]);
+        assert_eq!(target.socket.as_deref(), Some("work"), "and its socket name");
+        profile.ssh.args = vec!["-p".to_owned(), "2222".to_owned()];
+        let (target, _) = profile_target(&profile, config.host(Some("box"))).unwrap();
+        assert_eq!(target.ssh, ["-p", "2222"], "its own words win");
+    }
+
     /// A host named for one program still offers the other, so one installed
     /// there shows even when no profile names it.
     #[test]
@@ -3866,14 +3957,14 @@ mod tests {
 
     #[test]
     fn a_local_profile_names_no_session() {
-        assert!(profile_target(&crate::settings::Profile::default()).is_none());
+        assert!(profile_target(&crate::settings::Profile::default(), None).is_none());
         let remote = crate::settings::Profile {
             backend: "rmux".to_owned(),
             host: Some(" box ".to_owned()),
             session: Some(String::new()),
             ..Default::default()
         };
-        let (target, session) = profile_target(&remote).unwrap();
+        let (target, session) = profile_target(&remote, None).unwrap();
         assert_eq!(target.program, Program::Rmux);
         assert_eq!(target.host.as_deref(), Some("box"));
         assert_eq!(session, None, "a blank session starts a new one each time");

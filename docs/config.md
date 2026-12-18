@@ -56,6 +56,34 @@ light = "Flexoki Light"
 
 `version` is required. Unknown keys are ignored.
 
+## `[hosts.<name>]`
+
+Defaults for one host. A profile naming the host inherits them, and the
+Session menu offers the host even when no profile names it. The name is what
+ssh takes: `thalia`, `user@host`, or an alias from `~/.ssh/config`.
+
+```toml
+[hosts.thalia]
+transport = "agent"
+
+[hosts.thalia.tmux]
+socket = "work"
+
+[hosts.thalia.rmux]
+enabled = false
+
+[hosts.thalia.ssh]
+args = ["-A"]
+```
+
+- `ssh`: the options that reach the host, in a profile's `ssh` shape
+  (`args`, `forward`, `remote`, `dynamic`, `jump`). A profile with none of its
+  own takes these.
+- `transport`: `"ssh"`, the default, or `"agent"`: how a session opened from
+  the host's menu reaches it.
+- `tmux`, `rmux`: each multiplexer's own defaults. `enabled` (true unless set
+  false) says whether the menu offers it there, and `socket` is its `-L` name.
+
 ## `profiles/<name>.toml`
 
 ```toml

@@ -26,6 +26,8 @@ pub struct ConfigFile {
     pub settings: Settings,
     /// Profiles by name.
     pub profiles: BTreeMap<String, Profile>,
+    /// Host defaults by name.
+    pub hosts: BTreeMap<String, HostConfig>,
     /// Custom themes by name.
     pub custom_themes: BTreeMap<String, Scheme>,
     /// Set when the directory could not be read. The app runs on defaults, and
@@ -43,6 +45,7 @@ impl Default for ConfigFile {
             version: 1,
             settings: Settings::default(),
             profiles,
+            hosts: BTreeMap::new(),
             custom_themes: BTreeMap::new(),
             load_error: None,
             dir: None,
@@ -230,6 +233,51 @@ impl SshOptions {
         }
         out.extend(self.args.iter().cloned());
         out
+    }
+}
+
+/// One multiplexer's defaults on a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostMux {
+    /// The Session menu offers this multiplexer on the host.
+    pub enabled: bool,
+    /// Its socket name, what `-L` takes.
+    pub socket: Option<String>,
+}
+
+impl Default for HostMux {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            socket: None,
+        }
+    }
+}
+
+/// Per-host defaults: what a profile naming the host inherits, and what the
+/// Session menu offers there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostConfig {
+    /// How ssh reaches the host, when a profile does not say.
+    pub ssh: SshOptions,
+    /// How a session reaches it: ssh, or the agent that roams.
+    pub transport: Transport,
+    /// tmux's defaults on the host.
+    pub tmux: HostMux,
+    /// rmux's defaults on the host.
+    pub rmux: HostMux,
+}
+
+impl HostConfig {
+    /// The defaults for one multiplexer, by its program name.
+    pub fn mux(&self, program: &str) -> Option<&HostMux> {
+        match program {
+            "tmux" => Some(&self.tmux),
+            "rmux" => Some(&self.rmux),
+            _ => None,
+        }
     }
 }
 
@@ -444,6 +492,7 @@ impl ConfigFile {
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             config.version = file.version;
             config.settings = file.settings;
+            config.hosts = file.hosts;
         }
         config.profiles = read_table(&dir.join("profiles"), |text| {
             toml::from_str::<Profile>(text).map_err(|err| err.to_string())
@@ -470,6 +519,11 @@ impl ConfigFile {
             .adaptive_theme
             .as_ref()
             .is_some_and(AdaptiveTheme::ready)
+    }
+
+    /// The defaults for a host, when the config has them.
+    pub fn host(&self, name: Option<&str>) -> Option<&HostConfig> {
+        self.hosts.get(name?)
     }
 
     /// The theme the appearance pair names. Anything incomplete uses [`Settings::theme`].
@@ -882,6 +936,7 @@ impl ConfigFile {
         let root = RootFile {
             version: self.version,
             settings: self.settings.clone(),
+            hosts: self.hosts.clone(),
         };
         let text = toml::to_string_pretty(&root)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
@@ -926,6 +981,8 @@ struct RootFile {
     version: u32,
     #[serde(default)]
     settings: Settings,
+    #[serde(default)]
+    hosts: BTreeMap<String, HostConfig>,
 }
 
 fn has_parts(dir: &Path) -> bool {
@@ -1027,6 +1084,32 @@ mod tests {
         let back: Settings = toml::from_str(&text).expect("parse settings");
         assert_eq!(back.scrollback_lines, settings.scrollback_lines);
         assert_eq!(back.scrollbar, settings.scrollbar);
+    }
+
+    #[test]
+    fn hosts_round_trip_through_the_config() {
+        let dir = scratch("hosts");
+        let mut cfg = ConfigFile::default().at_dir(&dir);
+        cfg.hosts.insert(
+            "box".to_owned(),
+            HostConfig {
+                transport: Transport::Agent,
+                rmux: HostMux {
+                    enabled: false,
+                    socket: Some("work".to_owned()),
+                },
+                ..HostConfig::default()
+            },
+        );
+        cfg.save().expect("save");
+        let loaded = ConfigFile::open(&dir).expect("open");
+        let host = loaded.host(Some("box")).expect("the host");
+        assert_eq!(host.transport, Transport::Agent);
+        assert_eq!(host.rmux.socket.as_deref(), Some("work"));
+        assert!(!host.rmux.enabled);
+        assert!(host.tmux.enabled, "a host offers tmux unless it says no");
+        assert!(loaded.host(None).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
