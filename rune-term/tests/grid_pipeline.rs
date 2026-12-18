@@ -243,3 +243,153 @@ impl GridSource for GrayGrid {
     }
     fn reset_dirty(&mut self) {}
 }
+
+/// A quiet delegate: the test surface's output goes nowhere.
+struct Quiet;
+
+impl term_vt::SurfaceDelegate for Quiet {
+    fn wakeup(&self, _: term_vt::SurfaceId) {}
+}
+
+/// A surface showing an emoji line, either as printed or after the handover
+/// round trip (serialize, then restore into a fresh surface).
+fn emoji_surface(replayed: bool) -> std::sync::Arc<term_vt::Surface> {
+    let engine = term_vt::Engine::new(std::sync::Arc::new(Quiet));
+    let desc = term_vt::SurfaceDesc::default();
+    let direct = std::sync::Arc::new(engine.create_surface(&desc).expect("surface"));
+    direct.inject_output("\u{1f310}\u{1f995}\r\n".as_bytes());
+    direct.inject_output(b"\x1b[?25l");
+    if !replayed {
+        return direct;
+    }
+    let blob = direct.serialize();
+    let replay = std::sync::Arc::new(engine.create_surface(&desc).expect("surface"));
+    replay.inject_output(blob.as_bytes());
+    replay.inject_output(b"\x1b[?25l");
+    replay
+}
+
+const EMOJI_CELL: f32 = 16.0;
+const EMOJI_COLS: usize = 4;
+const EMOJI_ROWS: usize = 1;
+
+/// One frame of the emoji line, as RGBA rows of `EMOJI_COLS * 16` pixels.
+fn emoji_frame(gpu: &rune::render::Gpu, replayed: bool) -> Vec<u8> {
+    let surface = emoji_surface(replayed);
+    let mut render = term_vt::RenderState::new(&surface);
+    render.update();
+    let mut source = rune_term_core::grid_source::SurfaceGrid {
+        render: &mut render,
+        palette: rune_term_core::theme::default_palette(),
+    };
+    let width = EMOJI_COLS as u32 * EMOJI_CELL as u32;
+    let height = EMOJI_ROWS as u32 * EMOJI_CELL as u32;
+    let format = gpu::TextureFormat::Rgba8UnormSrgb;
+    let mut grid = scoped(gpu, || GridRenderer::new(&gpu.device, &gpu.queue, format));
+    grid.upload(
+        &gpu.device,
+        &gpu.queue,
+        &mut source,
+        &term_grid::Face::bundled(),
+        (EMOJI_CELL as u16, EMOJI_CELL as u16),
+        true,
+    );
+    grid.publish(
+        &gpu.queue,
+        DrawSlot {
+            origin: [0.0, 0.0],
+            size: [width as f32, height as f32],
+            target: [width, height],
+            pass_origin: [0.0, 0.0],
+        },
+        false,
+        true,
+    );
+    let texture = gpu.device.create_texture(&gpu::TextureDescriptor {
+        label: Some("emoji-readback"),
+        size: gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            label: Some("emoji-readback"),
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    store: gpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        grid.draw(&mut pass);
+    }
+    let row = width * 4;
+    let padded = row.div_ceil(256) * 256;
+    let readback = gpu.device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("emoji-readback"),
+        size: (padded * height) as u64,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        gpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
+        },
+        texture.size(),
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = readback.slice(..);
+    slice.map_async(gpu::MapMode::Read, |result| result.expect("map readback"));
+    gpu.device
+        .poll(gpu::PollType::wait_indefinitely())
+        .expect("poll readback");
+    let bytes = slice.get_mapped_range().expect("mapped range").to_vec();
+    readback.unmap();
+    // Drop the row padding so the two frames compare as pixels.
+    let mut tight = Vec::with_capacity((row * height) as usize);
+    for y in 0..height {
+        let start = (y * padded) as usize;
+        tight.extend_from_slice(&bytes[start..start + row as usize]);
+    }
+    tight
+}
+
+/// The emoji face draws the same pixels whether the cells were printed or
+/// replayed from the handover snapshot.
+#[test]
+fn emoji_pixels_survive_a_replay() {
+    let gpu = gpu();
+    let lit = |buf: &[u8]| buf.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+    let direct = emoji_frame(&gpu, false);
+    let replayed = emoji_frame(&gpu, true);
+    assert!(lit(&direct) > 20, "the emoji draws: {} pixels", lit(&direct));
+    assert_eq!(
+        lit(&direct),
+        lit(&replayed),
+        "the replay lights the same pixels"
+    );
+    assert_eq!(direct, replayed, "pixel for pixel");
+}
