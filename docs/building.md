@@ -9,9 +9,9 @@
   depending on the session and the features built. Package names vary by
   distribution.
 - **Headless GPU tests** (`grid_pipeline`, and `headless` without default
-  features) render through wgpu and need a graphics adapter: Vulkan or OpenGL
-  drivers, or a software one such as Mesa's lavapipe on a machine without a
-  GPU.
+  features) render through Rune's GPU backend and need a graphics adapter:
+  Metal on macOS, Vulkan or OpenGL drivers on Linux, or a software one such as
+  Mesa's lavapipe on a machine without a GPU.
 
 ## Features
 
@@ -47,7 +47,7 @@ when the program is not installed.
 - `term-font`: system font discovery and colour glyph rasterization. No Rune
   and no Rio.
 - `term-font-data-*`: the zstd-compressed bundled faces read by `term-atlas`.
-- `term-grid`: the wgpu cell pass over `term-atlas` pixels. No Rune and no Rio.
+- `term-grid`: the cell pass over `term-atlas` pixels, drawn through Rune's GPU facade. No Rio.
 - `term-vt`: librio's host layer without the C ABI; the app's terminal state.
   It needs Rio's unreleased 0.6.0 fixes, so it is not on crates.io yet.
 - `term-input`: physical keys to `term_input::KeyEvent`, and cell hit testing. No

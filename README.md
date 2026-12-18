@@ -31,7 +31,7 @@ false`; scrolling after that stays at ASCII speed.
 On crates.io: `term-font`, `term-atlas` and the six `term-font-data-*`
 crates.
 In this workspace: `term-vt` (host layer), `term-host` (generic terminal state),
-`term-input` (keys), `term-grid` (wgpu pass), `rune-term-core` (Rune adapter),
+`term-input` (keys), `term-grid` (cell-grid GPU pass), `rune-term-core` (Rune adapter),
 plus the app and helpers. See [`docs/building.md`](./docs/building.md).
 
 ## Install

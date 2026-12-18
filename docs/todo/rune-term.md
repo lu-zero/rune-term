@@ -15,7 +15,7 @@ as `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter`.
 
 ## Overview
 
-rune-term is a new terminal emulator. Rune owns the window, tabs, splits, focus, clipboard, overlays, and headless PNG snapshots. `term-vt` owns the host layer — `Engine`, `Surface`, `SurfaceDelegate` and the pull-based `RenderState` — over Rio's `rio-vt` parser and grid; rune-term spawns the shell on a teletypewriter PTY and feeds its output through `Surface::inject_output`. The cell grid is one Rune compositor effect per pane: a wgpu pipeline on the device Rune already created, fed by the CPU atlas in `term-atlas` and aimed at `EffectSite::format` with `Frame::srgb_blend()`. Column reflow is WezTerm's join-then-split, implemented as a tested change inside `rio-vt`'s `Grid::resize`, which is the only function `Surface::resize` calls. rune-term does not carry a second VT, a second GPU device, Sugarloaf, or WezTerm's GUI.
+rune-term is a new terminal emulator. Rune owns the window, tabs, splits, focus, clipboard, overlays, and headless PNG snapshots. `term-vt` owns the host layer — `Engine`, `Surface`, `SurfaceDelegate` and the pull-based `RenderState` — over Rio's `rio-vt` parser and grid; rune-term spawns the shell on a teletypewriter PTY and feeds its output through `Surface::inject_output`. The cell grid is one Rune compositor effect per pane: a GPU pipeline on the device Rune already created (through its `rune-gpu` facade), fed by the CPU atlas in `term-atlas` and aimed at `EffectSite::format` with `Frame::srgb_blend()`. Column reflow is WezTerm's join-then-split, implemented as a tested change inside `rio-vt`'s `Grid::resize`, which is the only function `Surface::resize` calls. rune-term does not carry a second VT, a second GPU device, Sugarloaf, or WezTerm's GUI.
 
 A burst of PTY output wakes Rune once, presents one frame, uploads dirty rows, and leaves the view tree alone. Interactive echo is budgeted at under one present after the bytes arrive on the UI thread, and at most two frames end to end with the shell. `cat` of a large file coalesces to one `RenderState::update_rearm` per presented frame.
 
@@ -73,11 +73,11 @@ rune-term/                     workspace root
 
 `rune` and Rio's crates are git dependencies on the upstream repositories. The `[patch]` table replaces those sources with the forks. A local checkout replaces a patch entry with a path.
 
-- `rune` → `https://github.com/anomalyco/rune` branch `dev`, patched to `https://github.com/lu-zero/rune` branch `physical-key-text`
+- `rune` → `https://github.com/anomalyco/rune` branch `dev`, at the pinned rev
 - `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter` → `https://github.com/raphamorim/rio` branch `main`, `default-features = false` where relevant, patched to `https://github.com/lu-zero/rio` branch `for-rune-term`
-- `term-grid` → `wgpu = { version = "=30.0.1", default-features = false, features = ["wgsl"] }`. The bundled faces live in `term-font-data-*`, not in `term-grid`.
+- `term-grid` → `rune` (whose `rune-gpu` facade is the GPU API). The bundled faces live in `term-font-data-*`, not in `term-grid`.
 
-`=30.0.1` is required. Rune's lock and Rio's lock both resolve wgpu `30.0.1` with checksum `527ccdf43…`. `Frame::device` is that crate's `wgpu::Device`. A looser requirement can resolve a different 30.0 patch and fail the type check, or pull a second wgpu. When Rune bumps wgpu, term-grid bumps in the same change. term-grid requests no extra `wgpu::Features`. `default-features = false` keeps term-grid from pulling wgpu's hal backends on its own; Cargo still unions features with Rune's `wgpu` dependency (`std`, `parking_lot`, `metal`, `wgsl`, and the `custom` backend on Apple) when the app links both. Rune's Metal backend panics on features it does not implement.
+`term-grid` must use the same `rune-gpu` identity that `Frame::device` hands out, so it depends on `rune` and aliases `rune::wgpu` rather than adding a direct `rune-gpu` dependency (a git or path source would resolve as a second package and fail the type check). Rune's backends are selected by its own features; term-grid requests none beyond the default.
 
 Feature wiring. `--no-default-features` only drops features of the package you named, so `term-vt` is depended with `default-features = false` and the app enables only what it uses. rune-term's defaults are `pty`, `font-bundled` and `font-fallback-common`; `term-atlas` also defaults `emoji-fallback`. `pty` enables `term-vt/graphics` but not `term-vt/pty`: rune-term owns the teletypewriter PTY itself, so `term-vt`'s own PTY path is compiled only when checked directly. A build with `--no-default-features` is the inject harness with no shell and no embedded fonts; it picks an installed font instead.
 
@@ -676,7 +676,7 @@ The alt grid and the `RenderState` snapshot are the visible rows only (~38 KB of
 | `consumed_mods` wrong on a host that leaves the field empty | Medium | The window path sets it from `KeyEvent::text` versus `key_without_modifiers`. `physical_then` copies paired `Key::Text` and does not guess modifiers. Encode tests cover shift text `"A"`, consumed alt `"["` and `"å"`, and Ctrl+C as `0x03`. Do not drop printable keys on the floor. |
 | Scrollback RAM at the default 10_000 | Medium | Quote the 8-byte `Square` and the table above. Do not snapshot the ring to the GPU. Reflow holds `FairMutex` on the UI thread and logs over 8 ms. |
 | `update` of an empty damage queue recopies every row | Medium | `update_rearm` clears the host flag inside the terminal lock, after `reset_damage`. Do not clear it before the lock. Blink and idle do not call it. |
-| Two wgpu copies | Medium | `wgpu = "=30.0.1"` in term-grid, same as both lockfiles today. |
+| Two GPU stacks | Medium | term-grid takes `rune-gpu` through the `rune` facade, the same identity `Frame::device` gives. |
 | OSC 52 clipboard writes from the child | Medium | `clipboard_write` is a no-op until a setting exists. Length-only logs. |
 | `inject_output` does not wakeup | Low | Headless harness sets the damage flag itself. Stated in the test plan so nobody waits on the delegate. |
 | `u16` pixel fields in `WindowSize` | Low | Saturate at `u16::MAX`. A pane at that size is far past any display this targets. |

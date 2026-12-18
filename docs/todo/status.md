@@ -473,12 +473,13 @@ What Rio still needs, sent and drafted, is [`rio/`](./rio/README.md).
 What Rune still needs is [`rune/`](./rune/README.md).
 
 Rune and the crates it vendors (winit, parley_engine, the AccessKit adapters)
-come from `anomalyco/rune` pinned at rev `54226f611ddb` (dev as of 2026-12-13),
+come from `anomalyco/rune` pinned at rev `c8f78177a0` (dev as of 2026-12-17),
 so every build lands on the same checkpoint; the rune-kit patch was upstreamed in
 #2290/#2295 with fixes #2296/#2303, so no Rune patch is needed. Only Rio still
 needs `[patch]`: `rio-vt`, `rio-graphics`, `corcovado` and `teletypewriter`
-from `lu-zero/rio` branch `for-rune-term`. wgpu is pinned at `=30.0.1`; Rune
-itself takes any 30.x.
+from `lu-zero/rio` branch `for-rune-term`. Rune retired wgpu for its own
+`rune-gpu`, which `rune::wgpu` re-exports; term-grid draws through that facade,
+so there is one GPU stack.
 
 - [x] **4. Rune paired text.** Upstream closed anomalyco/rune#250:
       `PhysicalInput::Key` carries `text` and `consumed_mods`.
