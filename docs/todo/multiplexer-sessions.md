@@ -146,6 +146,10 @@ The direction:
 - **Hosts as a unit.** `Connect to Host…` adds one host, not one target per
   program; a `rune-term hosts` query and per-host defaults (last
   program/server) can follow.
+- **Host defaults profiles inherit.** A later `[hosts]` config table gives
+  each host what every profile naming it would otherwise repeat: ssh
+  options, transport, enabled integrations, default program and server.
+  The menu then reads the host's own defaults.
 
 Order: the host-first menu and single listing first (contained in the mux
 menu and listing cache), then transport memory, then the CLI/query surface.
