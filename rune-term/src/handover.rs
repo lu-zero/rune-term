@@ -928,6 +928,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn emoji_clusters_survive_handover_replay() {
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let a = std::sync::Arc::new(
+            engine
+                .create_surface(&term_vt::SurfaceDesc::default())
+                .unwrap(),
+        );
+        a.inject_output(
+            "flag \u{1f1ee}\u{1f1f9} family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} face \u{1f600}\r\n"
+                .as_bytes(),
+        );
+        let blob = a.serialize();
+        let b = std::sync::Arc::new(
+            engine
+                .create_surface(&term_vt::SurfaceDesc::default())
+                .unwrap(),
+        );
+        b.inject_output(blob.as_bytes());
+        let mut ra = term_vt::RenderState::new(&a);
+        let mut rb = term_vt::RenderState::new(&b);
+        ra.update();
+        rb.update();
+        assert_eq!(ra.text_row(0), rb.text_row(0), "emoji text survives");
+        for column in 0..40 {
+            assert_eq!(
+                ra.cell_cluster_text(0, column),
+                rb.cell_cluster_text(0, column),
+                "cluster at column {column}"
+            );
+        }
+    }
+
     use std::sync::Mutex;
 
     /// adopt() scans `keepers_dir()`, so a test that points it elsewhere
