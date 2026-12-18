@@ -2416,8 +2416,15 @@ fn program_rank(program: Program) -> u8 {
 
 /// One host's entry: each program and server it runs, as its own section.
 fn remote_host(model: &Model, host: &str, targets: &[Target], live: bool) -> MenuTree {
+    // The menu API has no badge, so an unreachable host says so in its label.
+    let offline = targets
+        .iter()
+        .all(|target| matches!(remote::cached(target), remote::Listed::Unreachable(_)));
     MenuTree::Submenu {
-        label: host.to_owned(),
+        label: match offline {
+            true => format!("{host} (offline)"),
+            false => host.to_owned(),
+        },
         enabled: true,
         items: targets
             .iter()
@@ -3790,7 +3797,7 @@ mod tests {
             ssh: Vec::new(),
         };
         model.hosts.push(target.clone());
-        remote::seed(&target, vec!["work".to_owned(), "play".to_owned()]);
+        remote::seed(&target, remote::Listed::Sessions(vec!["work".to_owned(), "play".to_owned()]));
         let mut ids = Vec::new();
         collect_ids(&session_tree(&model), &mut ids);
         let socket = target.socket.as_deref().unwrap();
@@ -3888,6 +3895,32 @@ mod tests {
             None,
             "with a tab of its own the block grows in place"
         );
+    }
+
+    /// A host nothing answers on says so where the menu can show it.
+    #[test]
+    fn an_unreachable_host_is_marked_offline() {
+        let mut model = crate::model::init();
+        let host = "rune-term-test.invalid";
+        for program in [Program::Tmux, Program::Rmux] {
+            let target = Target {
+                program,
+                host: Some(host.to_owned()),
+                socket: None,
+                ssh: Vec::new(),
+            };
+            model.hosts.push(target.clone());
+            remote::seed(
+                &target,
+                remote::Listed::Unreachable("ssh: connect: no route".to_owned()),
+            );
+        }
+        let tree = session_tree(&model);
+        let Some(MenuTree::Submenu { label, .. }) = submenu(&tree, &format!("{host} (offline)"))
+        else {
+            panic!("the host is not marked offline: {tree:?}");
+        };
+        assert!(label.ends_with("(offline)"));
     }
 
     /// A configured host is in the menu without a profile, with what it enables.

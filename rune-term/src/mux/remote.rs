@@ -138,12 +138,12 @@ pub(crate) fn list(target: &Target) -> Listed {
 }
 
 #[cfg(test)]
-pub(crate) fn seed(target: &Target, sessions: Vec<String>) {
+pub(crate) fn seed(target: &Target, listed: Listed) {
     LISTINGS
         .lock()
         .expect("listings")
         .get_or_insert_with(HashMap::new)
-        .insert(target.clone(), Entry::Answer(Listed::Sessions(sessions)));
+        .insert(target.clone(), Entry::Answer(listed));
 }
 
 #[cfg(test)]

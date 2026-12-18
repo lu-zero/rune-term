@@ -207,23 +207,6 @@ pub fn on_secondary_mark(
         );
     }
     menu = crate::mux::menu(model, menu);
-    let default_name = model.config.default_profile_name().to_owned();
-    let mut names: Vec<String> = model.config.profile_names().map(str::to_owned).collect();
-    names.sort();
-    if names.len() > 1 || names.first().is_some_and(|n| n != &default_name) {
-        menu = menu.separator();
-        for name in names {
-            let label = if name == default_name {
-                format!("New Tab: {name} (default)")
-            } else {
-                format!("New Tab: {name}")
-            };
-            menu = menu.item(rune::PopupItem::new(
-                format!("new-tab-profile:{name}"),
-                label,
-            ));
-        }
-    }
     tx.popup_menu(
         menu,
         point.window(),
@@ -285,11 +268,6 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
             if crate::mux::show(model, &id["show-window:".len()..]) {
                 crate::tabs::reveal(model, 0, tx);
             }
-        }
-        _ if id.starts_with("new-tab-profile:") => {
-            let name = &id["new-tab-profile:".len()..];
-            crate::tabs::open_with_profile(model, 0, name);
-            crate::tabs::reveal(model, 0, tx);
         }
         _ => {}
     }
