@@ -130,9 +130,11 @@ labelled `session@host` with no program, so two `work` sessions read alike.
 
 The direction:
 
-- **Host first.** The Session menu groups by host (local as "This machine"),
-  with each installed program's section inside one host entry. The leaves are
-  the same; the host is named, and asked, once.
+- **Host first.** The Session menu groups by host (the local one first, named
+  for the machine), with each installed program's section inside one host
+  entry; vibe sessions sit under the local host. Every host is offered both
+  tmux and rmux so one installed there shows even when no profile names it.
+  The leaves are the same; the host is named, and asked, once.
 - **One listing per host.** Ask every installed program in one ssh command
   and cache by `(host, ssh options)`, with a per-program key only when a
   server (`-L`) is named. A host with both programs costs one round trip, not

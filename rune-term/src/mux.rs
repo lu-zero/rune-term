@@ -2185,27 +2185,48 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     if let Some(hidden) = hidden_section(model) {
         sections.push(hidden);
     }
-    if let Some(machine) = local_host(model, live) {
-        sections.push(machine);
-    }
+    sections.push(local_host(model, live));
     for (host, targets) in remote_hosts(model) {
         sections.push(remote_host(model, &host, &targets, live));
     }
-    sections.push(vibe_section(model));
     sections
 }
 
-/// This machine's programs, under one entry.
-fn local_host(model: &Model, live: bool) -> Option<MenuTree> {
-    let items: Vec<MenuTree> = [Program::Tmux, Program::Rmux]
+/// This machine's programs and vibe sessions, under one entry named for it.
+fn local_host(model: &Model, live: bool) -> MenuTree {
+    let mut items: Vec<MenuTree> = [Program::Tmux, Program::Rmux]
         .into_iter()
         .filter_map(|program| local_program(model, program, live))
         .collect();
-    (!items.is_empty()).then(|| MenuTree::Submenu {
-        label: "This machine".to_owned(),
+    items.push(vibe_section(model));
+    MenuTree::Submenu {
+        label: machine_name(),
         enabled: true,
         items,
-    })
+    }
+}
+
+/// This machine's name, short, for the menu's first entry.
+#[cfg(unix)]
+fn machine_name() -> String {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is writable for its whole length.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return "This machine".to_owned();
+    }
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let full = String::from_utf8_lossy(&name[..len]);
+    let short = full.split('.').next().unwrap_or_default();
+    if short.is_empty() {
+        "This machine".to_owned()
+    } else {
+        short.to_owned()
+    }
+}
+
+#[cfg(not(unix))]
+fn machine_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This machine".to_owned())
 }
 
 /// A local program's submenu. Its ids are the program's name, a dash, and the
@@ -2287,7 +2308,21 @@ fn remote_hosts(model: &Model) -> Vec<(String, Vec<Target>)> {
             hosts.entry(host.clone()).or_default().push(target);
         }
     }
-    for targets in hosts.values_mut() {
+    for (host, targets) in hosts.iter_mut() {
+        // Both programs are offered, so one installed on the host shows even
+        // when no profile names it yet; its listing reports a missing one.
+        let ssh = targets.first().map(|t| t.ssh.clone()).unwrap_or_default();
+        for program in [Program::Tmux, Program::Rmux] {
+            if targets.iter().any(|t| t.program == program && t.socket.is_none()) {
+                continue;
+            }
+            targets.push(Target {
+                program,
+                host: Some(host.clone()),
+                socket: None,
+                ssh: ssh.clone(),
+            });
+        }
         // tmux first, then rmux; the default server before named ones.
         targets.sort_by(|a, b| {
             program_rank(a.program)
@@ -3749,6 +3784,41 @@ mod tests {
         let mut ids = Vec::new();
         collect_ids(&tree, &mut ids);
         assert!(ids.contains(&format!("tmux-new@{host}")));
+        assert!(ids.contains(&format!("rmux-new@{host}")));
+    }
+
+    /// A host named for one program still offers the other, so one installed
+    /// there shows even when no profile names it.
+    #[test]
+    fn a_host_named_for_one_program_offers_both() {
+        let mut model = crate::model::init();
+        let host = "rune-term-test.invalid";
+        model.hosts.push(Target {
+            program: Program::Tmux,
+            host: Some(host.to_owned()),
+            socket: None,
+            ssh: Vec::new(),
+        });
+        let tree = session_tree(&model);
+        let entry = tree
+            .iter()
+            .find(|entry| {
+                matches!(entry, MenuTree::Submenu { label, .. } if label.as_str() == host)
+            })
+            .expect("the host entry");
+        let MenuTree::Submenu { items, .. } = entry else {
+            panic!("a submenu");
+        };
+        let programs: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                MenuTree::Submenu { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(programs, ["tmux", "rmux"]);
+        let mut ids = Vec::new();
+        collect_ids(&tree, &mut ids);
         assert!(ids.contains(&format!("rmux-new@{host}")));
     }
 

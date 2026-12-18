@@ -279,9 +279,10 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       menu opens. The menu bar's Session menu starts a session, names one or
       connects to a host, and hides, closes, reconnects, detaches or saves the
       selected tab's; it cannot list sessions, as a menu bar item has no
-      submenu in Rune. The menu groups by host: This machine, then one entry
-      per host holding each program and server it runs, so a host with both
-      tmux and rmux is listed once. A host's program submenu starts a session
+      submenu in Rune. The menu groups by host: the local one first, named
+      for the machine and holding vibe too, then one entry per host offering
+      both tmux and rmux (each program and server it runs), so a host with
+      both is listed once. A host's program submenu starts a session
       there, named or not,
       and Connect to Host… names a host no profile does, which the menu then
       lists for the rest of the run. A profile's Server, tmux's `-L` name,
