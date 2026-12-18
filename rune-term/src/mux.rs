@@ -555,6 +555,16 @@ fn profile_target(
     Some((target, non_empty(&profile.session)))
 }
 
+/// The program a connected host starts with: the default profile's backend
+/// when it is a session, else tmux.
+fn default_program(model: &Model) -> Program {
+    model
+        .config
+        .profile(model.config.default_profile_name())
+        .and_then(|profile| Program::from_name(profile.backend.trim()))
+        .unwrap_or(Program::Tmux)
+}
+
 /// A profile whose backend is tmux or rmux: its session, here or on its host.
 /// False for any other backend.
 pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
@@ -2197,6 +2207,12 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
     for (host, targets) in remote_hosts(model) {
         hosts.push(remote_host(model, &host, &targets, live));
     }
+    hosts.push(MenuTree::Separator);
+    hosts.push(MenuTree::Item {
+        id: "host-connect".to_owned(),
+        label: "Connect to Host…".to_owned(),
+        enabled: true,
+    });
     sections.push(MenuTree::Submenu {
         label: "Hosts".to_owned(),
         enabled: true,
@@ -2310,12 +2326,6 @@ fn local_program(model: &Model, program: Program, live: bool) -> Option<MenuTree
                 .map(|server| host_section(model, server, live)),
         );
     }
-    items.push(MenuTree::Separator);
-    items.push(MenuTree::Item {
-        id: format!("{name}-host"),
-        label: "Connect to Host…".to_owned(),
-        enabled: true,
-    });
     Some(MenuTree::Submenu {
         label: name.to_owned(),
         enabled: true,
@@ -2595,6 +2605,13 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
         crate::vibe::open(model, &[], None);
         return true;
     }
+    if id == "host-connect" {
+        let program = default_program(model);
+        if let Some(w) = model.window_mut(0) {
+            w.name_prompt = Some(NamePrompt::new(Naming::Host(program), ""));
+        }
+        return true;
+    }
     if let Some(name) = id.strip_prefix("session-new-tab:") {
         crate::tabs::open_with_profile(model, 0, name);
         return true;
@@ -2615,11 +2632,6 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
     match action {
         Action::New => open_session(model, &target, Session::New),
         Action::Named => ask_name(model, 0, target),
-        Action::Host => {
-            if let Some(w) = model.window_mut(0) {
-                w.name_prompt = Some(NamePrompt::new(Naming::Host(program), ""));
-            }
-        }
         Action::Attach(session) => open_session(model, &target, Session::Attach(session)),
     }
     true
@@ -2628,7 +2640,6 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
 enum Action<'a> {
     New,
     Named,
-    Host,
     Attach(&'a str),
 }
 
@@ -2668,7 +2679,6 @@ fn parse_action(program: Program, action: &str) -> Option<(Target, Action<'_>)> 
     let action = match (verb, session) {
         ("new", None) => Action::New,
         ("named", None) => Action::Named,
-        ("host", None) if host.is_none() && socket.is_none() => Action::Host,
         ("attach", Some(session)) => Action::Attach(session),
         _ => return None,
     };
@@ -3764,7 +3774,7 @@ mod tests {
             id("named"),
             attach("work"),
             attach("play"),
-            "tmux-host".to_owned(),
+            "host-connect".to_owned(),
         ] {
             assert!(ids.contains(&id), "{id} missing from {ids:?}");
         }
@@ -4011,7 +4021,7 @@ mod tests {
     #[test]
     fn a_host_connected_to_stays_in_the_menu_with_its_own_sessions() {
         let mut model = crate::model::init();
-        assert!(menu_action(&mut model, "rmux-host"));
+        assert!(menu_action(&mut model, "host-connect"));
         model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
         submit_name(&mut model, 0);
         assert!(model.window(0).unwrap().name_prompt.as_ref().unwrap().error.is_some());
