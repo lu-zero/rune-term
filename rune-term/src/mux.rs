@@ -1060,17 +1060,8 @@ pub(crate) fn apply(model: &mut Model, group: TabGroupId, update: Update, tx: &m
     match update {
         Update::Output { .. } => false,
         Update::Session(name) => {
-            let label = model.muxes[index].target.label(&name);
             model.muxes[index].session = Some(name);
-            let windows = model.window_ids();
-            for window in windows {
-                if let Some(entry) = model
-                    .window_mut(window)
-                    .and_then(|w| w.tab_groups.iter_mut().find(|g| g.id == group))
-                {
-                    entry.label = label.clone();
-                }
-            }
+            relabel_groups(model);
             true
         }
         Update::Windows(windows) => {
@@ -1741,6 +1732,7 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
 /// tmux went away. Its tabs go with it.
 fn end(model: &mut Model, index: usize, tx: &mut Tx) {
     let mux = model.muxes.remove(index);
+    relabel_groups(model);
     let group = mux.group;
     crate::closing::forget(model, |close| close.group() == Some(group));
     for id in mux.surfaces.values() {
@@ -2767,13 +2759,41 @@ fn hidden_section(model: &Model) -> Option<MenuTree> {
 }
 
 fn attached_here(model: &Model, target: &Target, session: &str) -> bool {
-    let label = target.label(session);
-    model.muxes.iter().any(|mux| {
-        mux.target == *target
-            && model
-                .tab_group(0, mux.group)
-                .is_some_and(|group| group.label == label)
-    })
+    model
+        .muxes
+        .iter()
+        .any(|mux| mux.target == *target && mux.session.as_deref() == Some(session))
+}
+
+/// Writes each attached group's label: `session@host`, and the program too
+/// when another program on that host attached a session of the same name.
+fn relabel_groups(model: &mut Model) {
+    let muxes: Vec<(Target, String, TabGroupId)> = model
+        .muxes
+        .iter()
+        .filter_map(|mux| Some((mux.target.clone(), mux.session.clone()?, mux.group)))
+        .collect();
+    for (target, session, group) in muxes {
+        let base = target.label(&session);
+        let shared = model.muxes.iter().any(|other| {
+            other.target.host == target.host
+                && other.target.program != target.program
+                && other.session.as_deref() == Some(session.as_str())
+        });
+        let label = match shared {
+            true => format!("{base} ({})", target.program.name()),
+            false => base,
+        };
+        let windows = model.window_ids();
+        for window in windows {
+            if let Some(entry) = model
+                .window_mut(window)
+                .and_then(|w| w.tab_groups.iter_mut().find(|g| g.id == group))
+            {
+                entry.label = label.clone();
+            }
+        }
+    }
 }
 
 /// A mux attached to nothing: what the group sends comes back on the receiver,
@@ -3866,6 +3886,47 @@ mod tests {
         collect_ids(&tree, &mut ids);
         assert!(ids.contains(&format!("tmux-new@{host}")));
         assert!(ids.contains(&format!("rmux-new@{host}")));
+    }
+
+    /// Two programs on one host with the same session name tell themselves
+    /// apart, and the survivor goes back to the plain label.
+    #[test]
+    fn a_shared_session_name_carries_the_program() {
+        let mut model = model();
+        let (a, _) = attach_by_hand(&mut model);
+        let (b, _) = attach_by_hand(&mut model);
+        for (group, program) in [(a, Program::Tmux), (b, Program::Rmux)] {
+            let mux = model
+                .muxes
+                .iter_mut()
+                .find(|mux| mux.group == group)
+                .expect("the mux");
+            mux.target = Target {
+                program,
+                host: Some("box".to_owned()),
+                socket: None,
+                ssh: Vec::new(),
+            };
+            mux.session = Some("work".to_owned());
+        }
+        relabel_groups(&mut model);
+        let label = |model: &Model, group| {
+            model
+                .window(0)
+                .and_then(|w| w.tab_groups.iter().find(|g| g.id == group))
+                .map(|g| g.label.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(label(&model, a), "work@box (tmux)");
+        assert_eq!(label(&model, b), "work@box (rmux)");
+        assert!(attached_here(
+            &model,
+            &model.muxes[0].target.clone(),
+            "work"
+        ));
+        model.muxes.retain(|mux| mux.group != b);
+        relabel_groups(&mut model);
+        assert_eq!(label(&model, a), "work@box", "alone again");
     }
 
     /// A restored group's block starts at the index it had, once; after
