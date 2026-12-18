@@ -5,6 +5,14 @@ Rune retired wgpu on 2026-12-15/16 (`004a181e4` migrated to its own
 fallback). Our renderer is a wgpu renderer: 279 `wgpu::` references in 11
 files. This is the plan for moving it.
 
+**Done** (2026-12-18, pin `c8f78177a0`): the pin moved, `[patch.crates-io]`
+and the crates.io `wgpu` dependency went, term-grid and term-host took the
+`rune` facade, and the 11 files alias `rune::wgpu as gpu`. No renderer logic
+changed. Both lib suites, the seven headless graphics tests and the
+`grid_pipeline` canary (sRGB and linear readback) pass on the new backend,
+so the shader, vertex-format, binding and sRGB/blend risks below came out
+clean. The phases are kept as the record of the plan.
+
 ## Why the first step is small
 
 `rune::wgpu` still exists on dev as a facade: `pub use rune_gpu::*` plus the
