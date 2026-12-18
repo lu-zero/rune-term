@@ -1,6 +1,6 @@
 //! Window shell. `perform_resize` is frozen; the winsize change does not edit it.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::collections::HashMap;
 
 use rune::compose::DeviceKey;
@@ -199,11 +199,11 @@ struct GridCompositor {
     images: Option<Images>,
     bars: Option<Bars>,
     key: Option<DeviceKey>,
-    format: Option<wgpu::TextureFormat>,
+    format: Option<gpu::TextureFormat>,
 }
 
 impl GridCompositor {
-    fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, key: DeviceKey) {
+    fn ensure(&mut self, device: &gpu::Device, format: gpu::TextureFormat, key: DeviceKey) {
         let same = self.key == Some(key)
             && self.format == Some(format)
             && self.slot.is_some()

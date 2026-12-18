@@ -1,6 +1,6 @@
 //! Snapshot, compose, and upload the panes on screen.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::sync::Arc;
 
 use rune_term_core::images::Images;
@@ -14,8 +14,8 @@ pub fn sync(
     window: crate::model::WindowId,
     panes: &mut [PaneGrid<'_>],
     images: &mut Images,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
 ) {
     let hint_fallback = model.config.settings.hint_fallback;
     for pane in panes.iter_mut() {

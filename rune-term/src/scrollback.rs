@@ -1,6 +1,6 @@
 //! Scrollbar UI and compositor presentation over terminal scrollback state.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::time::Duration;
 
 use rune::{effect, El, Phase, Tx};
@@ -121,7 +121,7 @@ pub struct Bars {
 }
 
 impl Bars {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &gpu::Device, format: gpu::TextureFormat) -> Self {
         Self {
             track: SolidSlot::new(device, format),
             thumb: SolidSlot::new(device, format),
@@ -130,9 +130,9 @@ impl Bars {
 
     pub fn draw(
         &self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         srgb_blend: bool,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut gpu::RenderPass<'_>,
         site: &rune::render::EffectSite<'_>,
         model: &Model,
     ) {

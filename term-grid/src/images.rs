@@ -1,6 +1,6 @@
 //! Terminal image quads. The caller provides the terminal state.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -92,19 +92,19 @@ struct Quad {
 
 struct CachedImage {
     stamp: u64,
-    _texture: wgpu::Texture,
-    bind: wgpu::BindGroup,
+    _texture: gpu::Texture,
+    bind: gpu::BindGroup,
 }
 
 /// Compositor pass for terminal images.
 pub struct ImagePass {
-    pipeline: wgpu::RenderPipeline,
-    _uniform_layout: wgpu::BindGroupLayout,
-    image_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    uniform: wgpu::Buffer,
-    uniform_bind: wgpu::BindGroup,
-    vertex: wgpu::Buffer,
+    pipeline: gpu::RenderPipeline,
+    _uniform_layout: gpu::BindGroupLayout,
+    image_layout: gpu::BindGroupLayout,
+    sampler: gpu::Sampler,
+    uniform: gpu::Buffer,
+    uniform_bind: gpu::BindGroup,
+    vertex: gpu::Buffer,
     vertex_cap: u64,
     images: HashMap<ImageKey, CachedImage>,
     quads: Vec<Quad>,
@@ -116,119 +116,119 @@ pub struct ImagePass {
 
 impl ImagePass {
     /// Create the image pass for a device and target format.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub fn new(device: &gpu::Device, format: gpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("images"),
-            source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
         });
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let uniform_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("images.uniform"),
-            entries: &[wgpu::BindGroupLayoutEntry {
+            entries: &[gpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
+                visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
                 count: None,
             }],
         });
-        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let image_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("images.tex"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
+                gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("images"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
             label: Some("images"),
             bind_group_layouts: &[Some(&uniform_layout), Some(&image_layout)],
             immediate_size: 0,
         });
         let attrs = [
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
+            gpu::VertexAttribute {
+                format: gpu::VertexFormat::Float32x4,
                 offset: 0,
                 shader_location: 0,
             },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
+            gpu::VertexAttribute {
+                format: gpu::VertexFormat::Float32x4,
                 offset: 16,
                 shader_location: 1,
             },
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("images"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
+            vertex: gpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
+                buffers: &[Some(gpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
+                    step_mode: gpu::VertexStepMode::Instance,
                     attributes: &attrs,
                 })],
             },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
+            fragment: Some(gpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+                targets: &[Some(gpu::ColorTargetState {
                     format,
                     blend: Some(premul_blend()),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: gpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("images.uniform"),
             size: std::mem::size_of::<ImageUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let uniform_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let uniform_bind = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("images.uniform"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform.as_entire_binding(),
             }],
         });
         let vertex_cap = (std::mem::size_of::<Quad>() * 8) as u64;
-        let vertex = device.create_buffer(&wgpu::BufferDescriptor {
+        let vertex = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("images.quads"),
             size: vertex_cap,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
@@ -252,8 +252,8 @@ impl ImagePass {
     /// Ensure textures exist for placements and upload image data when stamps change.
     pub fn sync(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         placements: &[ImagePlacement],
         provider: &impl ImageProvider,
     ) {
@@ -274,42 +274,42 @@ impl ImagePass {
             if written < expected || info.width == 0 || info.height == 0 {
                 continue;
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.create_texture(&gpu::TextureDescriptor {
                 label: Some("images.tex"),
-                size: wgpu::Extent3d {
+                size: gpu::Extent3d {
                     width: info.width as u32,
                     height: info.height as u32,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             queue.write_texture(
                 texture.as_image_copy(),
                 &rgba,
-                wgpu::TexelCopyBufferLayout {
+                gpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some((info.width * 4) as u32),
                     rows_per_image: Some(info.height as u32),
                 },
                 texture.size(),
             );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+            let bind = device.create_bind_group(&gpu::BindGroupDescriptor {
                 label: Some("images.tex"),
                 layout: &self.image_layout,
                 entries: &[
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
+                        resource: gpu::BindingResource::TextureView(&view),
                     },
-                    wgpu::BindGroupEntry {
+                    gpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        resource: gpu::BindingResource::Sampler(&self.sampler),
                     },
                 ],
             });
@@ -337,9 +337,9 @@ impl ImagePass {
     /// Draw one z-bucket of image quads into the pass.
     pub fn draw(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pass: &mut wgpu::RenderPass<'_>,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        pass: &mut gpu::RenderPass<'_>,
         placements: &[ImagePlacement],
         bucket: ImageBucket,
         origin: [f32; 2],
@@ -383,8 +383,8 @@ impl ImagePass {
     #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         placements: &[ImagePlacement],
         origin: [f32; 2],
         pass_origin: [f32; 2],
@@ -425,10 +425,10 @@ impl ImagePass {
         let needed = bytes.len() as u64;
         if needed > self.vertex_cap {
             self.vertex_cap = needed.next_power_of_two();
-            self.vertex = device.create_buffer(&wgpu::BufferDescriptor {
+            self.vertex = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("images.quads"),
                 size: self.vertex_cap,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
         }
@@ -442,17 +442,17 @@ impl ImagePass {
     }
 }
 
-fn premul_blend() -> wgpu::BlendState {
-    wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
+fn premul_blend() -> gpu::BlendState {
+    gpu::BlendState {
+        color: gpu::BlendComponent {
+            src_factor: gpu::BlendFactor::One,
+            dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+            operation: gpu::BlendOperation::Add,
         },
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
+        alpha: gpu::BlendComponent {
+            src_factor: gpu::BlendFactor::One,
+            dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+            operation: gpu::BlendOperation::Add,
         },
     }
 }

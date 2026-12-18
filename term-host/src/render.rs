@@ -1,6 +1,6 @@
 //! Terminal grid/image rendering composition.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -33,8 +33,8 @@ pub fn sync_active_host(
     host: &mut HostSurface,
     grid: &mut GridRenderer,
     images: Option<&mut Images>,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &gpu::Device,
+    queue: &gpu::Queue,
     palette: Arc<Palette>,
     face: &Face,
     search_pattern: &str,

@@ -1,6 +1,6 @@
 //! Reusable terminal runtime state.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::sync::Arc;
 use crate::surfaces::WindowId;
 
@@ -229,8 +229,8 @@ impl State {
         window: WindowId,
         panes: &mut [PaneGrid<'_>],
         images: &mut Images,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         palette: Arc<Palette>,
         face: &term_grid::Face,
         search_pattern: &str,

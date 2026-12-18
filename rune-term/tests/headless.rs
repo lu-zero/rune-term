@@ -5,7 +5,7 @@
 
 #![cfg(not(feature = "pty"))]
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -87,7 +87,7 @@ fn chrome_and_a_solid_slot() {
 #[test]
 fn an_unsized_shell_leaves_the_pane_empty() {
     let gpu = rune::render::Gpu::headless();
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let format = gpu::TextureFormat::Rgba8Unorm;
     let mut grid = term_grid::GridRenderer::new(&gpu.device, &gpu.queue, format);
     let mut images = rune_term_core::images::Images::new(&gpu.device, format);
     let palette = rune_term_core::theme::default_palette();
@@ -155,7 +155,7 @@ fn an_unsized_shell_leaves_the_pane_empty() {
 #[test]
 fn every_pane_on_screen_fills_its_own_grid() {
     let gpu = rune::render::Gpu::headless();
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let format = gpu::TextureFormat::Rgba8Unorm;
     let mut images = rune_term_core::images::Images::new(&gpu.device, format);
     let engine = term_vt::Engine::new(std::sync::Arc::new(NullDelegate));
     let mut terminal = rune_term_core::terminal::Terminal::new(String::new());

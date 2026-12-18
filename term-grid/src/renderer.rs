@@ -1,7 +1,7 @@
 //! Two cell-buffer copies. The CPU pack is skipped when the snapshot is clean.
 //! Each draw writes the other copy, so a frame still on the GPU is left alone.
 
-use rune::wgpu as wgpu;
+use rune::wgpu as gpu;
 use crate::cell::{CellBg, CellSample, CellText, CursorSample, GridSource, GridUniforms};
 use term_atlas::Atlas;
 use term_atlas::Face;
@@ -22,15 +22,15 @@ pub struct DrawSlot {
     pub pass_origin: [f32; 2],
 }
 
-/// Cell grid renderer for one wgpu device.
+/// Cell grid renderer for one GPU device.
 pub struct GridRenderer {
-    bg_pipeline: wgpu::RenderPipeline,
-    text_pipeline: wgpu::RenderPipeline,
-    bg_layout: wgpu::BindGroupLayout,
-    text_layout: wgpu::BindGroupLayout,
-    atlas_bind: wgpu::BindGroup,
-    gray: wgpu::Texture,
-    color: wgpu::Texture,
+    bg_pipeline: gpu::RenderPipeline,
+    text_pipeline: gpu::RenderPipeline,
+    bg_layout: gpu::BindGroupLayout,
+    text_layout: gpu::BindGroupLayout,
+    atlas_bind: gpu::BindGroup,
+    gray: gpu::Texture,
+    color: gpu::Texture,
     slots: [Slot; FRAMES_IN_FLIGHT],
     frame: usize,
     atlas: Atlas,
@@ -45,50 +45,50 @@ pub struct GridRenderer {
 }
 
 struct Slot {
-    uniform: wgpu::Buffer,
-    bg: wgpu::Buffer,
-    text: wgpu::Buffer,
-    bg_bind: wgpu::BindGroup,
-    text_bind: wgpu::BindGroup,
+    uniform: gpu::Buffer,
+    bg: gpu::Buffer,
+    text: gpu::Buffer,
+    bg_bind: gpu::BindGroup,
+    text_bind: gpu::BindGroup,
 }
 
 impl GridRenderer {
     /// Create the cell renderer with its textures and pipelines.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub fn new(device: &gpu::Device, queue: &gpu::Queue, format: gpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("grid"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: gpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bg_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("grid.bg"),
             entries: &[uniform_entry(0), storage_entry(1)],
         });
-        let text_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let text_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("grid.text"),
             entries: &[uniform_entry(0)],
         });
-        let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let atlas_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("grid.atlas"),
             entries: &[texture_entry(0), texture_entry(1)],
         });
         let atlas = Atlas::new();
         let gray = gray_texture(device);
         upload_gray(queue, &gray, &atlas);
-        let gray_view = gray.create_view(&wgpu::TextureViewDescriptor::default());
+        let gray_view = gray.create_view(&gpu::TextureViewDescriptor::default());
         let color = color_texture(device);
         clear_color(queue, &color);
-        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let atlas_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let color_view = color.create_view(&gpu::TextureViewDescriptor::default());
+        let atlas_bind = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("grid.atlas"),
             layout: &atlas_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&gray_view),
+                    resource: gpu::BindingResource::TextureView(&gray_view),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&color_view),
+                    resource: gpu::BindingResource::TextureView(&color_view),
                 },
             ],
         });
@@ -131,8 +131,8 @@ impl GridRenderer {
     /// Pack dirty rows into the CPU cache. `force` rebuilds after a resize.
     pub fn upload(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
         source: &mut impl GridSource,
         face: &Face,
         cell_px: (u16, u16),
@@ -243,7 +243,7 @@ impl GridRenderer {
     /// Write this frame's copy before the render pass draws it.
     pub fn publish(
         &mut self,
-        queue: &wgpu::Queue,
+        queue: &gpu::Queue,
         slot: DrawSlot,
         srgb_blend: bool,
         cursor_on: bool,
@@ -262,13 +262,13 @@ impl GridRenderer {
     }
 
     /// Draw the background and text passes.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw(&self, pass: &mut gpu::RenderPass<'_>) {
         self.draw_bg(pass);
         self.draw_text(pass);
     }
 
     /// Draw only the background pass.
-    pub fn draw_bg(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw_bg(&self, pass: &mut gpu::RenderPass<'_>) {
         if !self.ready || self.bg.is_empty() {
             return;
         }
@@ -279,7 +279,7 @@ impl GridRenderer {
     }
 
     /// Draw only the text pass.
-    pub fn draw_text(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw_text(&self, pass: &mut gpu::RenderPass<'_>) {
         if !self.ready || self.bg.is_empty() || self.text_count == 0 {
             return;
         }
@@ -334,48 +334,48 @@ impl GridRenderer {
 
 impl Slot {
     fn new(
-        device: &wgpu::Device,
-        bg_layout: &wgpu::BindGroupLayout,
-        text_layout: &wgpu::BindGroupLayout,
+        device: &gpu::Device,
+        bg_layout: &gpu::BindGroupLayout,
+        text_layout: &gpu::BindGroupLayout,
         bg_size: u64,
         text_size: u64,
     ) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("grid.uniform"),
             size: std::mem::size_of::<GridUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bg = device.create_buffer(&wgpu::BufferDescriptor {
+        let bg = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("grid.bg"),
             size: bg_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let text = device.create_buffer(&wgpu::BufferDescriptor {
+        let text = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("grid.text"),
             size: text_size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bg_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg_bind = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("grid.bg"),
             layout: bg_layout,
             entries: &[
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 0,
                     resource: uniform.as_entire_binding(),
                 },
-                wgpu::BindGroupEntry {
+                gpu::BindGroupEntry {
                     binding: 1,
                     resource: bg.as_entire_binding(),
                 },
             ],
         });
-        let text_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let text_bind = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("grid.text"),
             layout: text_layout,
-            entries: &[wgpu::BindGroupEntry {
+            entries: &[gpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform.as_entire_binding(),
             }],
@@ -450,12 +450,12 @@ fn orthographic(width: f32, height: f32) -> [f32; 16] {
     ]
 }
 
-fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn uniform_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
+        visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -463,12 +463,12 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn storage_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -476,43 +476,43 @@ fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
+fn texture_entry(binding: u32) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
+        visibility: gpu::ShaderStages::FRAGMENT,
+        ty: gpu::BindingType::Texture {
+            sample_type: gpu::TextureSampleType::Float { filterable: false },
+            view_dimension: gpu::TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
     }
 }
 
-fn gray_texture(device: &wgpu::Device) -> wgpu::Texture {
+fn gray_texture(device: &gpu::Device) -> gpu::Texture {
     let size = term_atlas::ATLAS_SIZE;
-    device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&gpu::TextureDescriptor {
         label: Some("grid.atlas.gray"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: size,
             height: size,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::R8Unorm,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
 
-fn upload_gray(queue: &wgpu::Queue, texture: &wgpu::Texture, atlas: &Atlas) {
+fn upload_gray(queue: &gpu::Queue, texture: &gpu::Texture, atlas: &Atlas) {
     let size = term_atlas::ATLAS_SIZE;
     queue.write_texture(
         texture.as_image_copy(),
         atlas.pixels(),
-        wgpu::TexelCopyBufferLayout {
+        gpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(size),
             rows_per_image: Some(size),
@@ -521,31 +521,31 @@ fn upload_gray(queue: &wgpu::Queue, texture: &wgpu::Texture, atlas: &Atlas) {
     );
 }
 
-fn color_texture(device: &wgpu::Device) -> wgpu::Texture {
+fn color_texture(device: &gpu::Device) -> gpu::Texture {
     let size = term_atlas::COLOR_ATLAS_SIZE;
-    device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&gpu::TextureDescriptor {
         label: Some("grid.atlas.color"),
-        size: wgpu::Extent3d {
+        size: gpu::Extent3d {
             width: size,
             height: size,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8Unorm,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
 
-fn clear_color(queue: &wgpu::Queue, texture: &wgpu::Texture) {
+fn clear_color(queue: &gpu::Queue, texture: &gpu::Texture) {
     let size = term_atlas::COLOR_ATLAS_SIZE;
     let bytes = vec![0u8; (size as usize) * (size as usize) * 4];
     queue.write_texture(
         texture.as_image_copy(),
         &bytes,
-        wgpu::TexelCopyBufferLayout {
+        gpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(size * 4),
             rows_per_image: Some(size),
@@ -554,7 +554,7 @@ fn clear_color(queue: &wgpu::Queue, texture: &wgpu::Texture) {
     );
 }
 
-fn upload_color(queue: &wgpu::Queue, texture: &wgpu::Texture, atlas: &Atlas) {
+fn upload_color(queue: &gpu::Queue, texture: &gpu::Texture, atlas: &Atlas) {
     let Some(pixels) = atlas.color_pixels() else {
         return;
     };
@@ -562,7 +562,7 @@ fn upload_color(queue: &wgpu::Queue, texture: &wgpu::Texture, atlas: &Atlas) {
     queue.write_texture(
         texture.as_image_copy(),
         pixels,
-        wgpu::TexelCopyBufferLayout {
+        gpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(size * 4),
             rows_per_image: Some(size),
@@ -571,48 +571,48 @@ fn upload_color(queue: &wgpu::Queue, texture: &wgpu::Texture, atlas: &Atlas) {
     );
 }
 
-fn premul_blend() -> wgpu::BlendState {
-    wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
+fn premul_blend() -> gpu::BlendState {
+    gpu::BlendState {
+        color: gpu::BlendComponent {
+            src_factor: gpu::BlendFactor::One,
+            dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+            operation: gpu::BlendOperation::Add,
         },
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
+        alpha: gpu::BlendComponent {
+            src_factor: gpu::BlendFactor::One,
+            dst_factor: gpu::BlendFactor::OneMinusSrcAlpha,
+            operation: gpu::BlendOperation::Add,
         },
     }
 }
 
 fn bg_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    layout: &wgpu::BindGroupLayout,
-    shader: &wgpu::ShaderModule,
-) -> wgpu::RenderPipeline {
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    device: &gpu::Device,
+    format: gpu::TextureFormat,
+    layout: &gpu::BindGroupLayout,
+    shader: &gpu::ShaderModule,
+) -> gpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("grid.bg"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("grid.bg"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: shader,
             entry_point: Some("grid_bg_vertex"),
             compilation_options: Default::default(),
             buffers: &[],
         },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
+        primitive: gpu::PrimitiveState {
+            topology: gpu::PrimitiveTopology::TriangleList,
             ..Default::default()
         },
         depth_stencil: None,
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: shader,
             entry_point: Some("grid_bg_fragment"),
             compilation_options: Default::default(),
@@ -624,75 +624,75 @@ fn bg_pipeline(
 }
 
 fn text_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    layouts: &[&wgpu::BindGroupLayout],
-    shader: &wgpu::ShaderModule,
-) -> wgpu::RenderPipeline {
-    let layouts: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().copied().map(Some).collect();
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    device: &gpu::Device,
+    format: gpu::TextureFormat,
+    layouts: &[&gpu::BindGroupLayout],
+    shader: &gpu::ShaderModule,
+) -> gpu::RenderPipeline {
+    let layouts: Vec<Option<&gpu::BindGroupLayout>> = layouts.iter().copied().map(Some).collect();
+    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("grid.text"),
         bind_group_layouts: &layouts,
         immediate_size: 0,
     });
     let attrs = [
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x2,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Uint32x2,
             offset: 0,
             shader_location: 0,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x2,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Uint32x2,
             offset: 8,
             shader_location: 1,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Sint32x2,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Sint32x2,
             offset: 16,
             shader_location: 2,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x2,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Uint32x2,
             offset: 24,
             shader_location: 3,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Unorm8x4,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Unorm8x4,
             offset: 32,
             shader_location: 4,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Uint32,
             offset: 36,
             shader_location: 5,
         },
-        wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32,
+        gpu::VertexAttribute {
+            format: gpu::VertexFormat::Uint32,
             offset: 40,
             shader_location: 6,
         },
     ];
-    let buffer = wgpu::VertexBufferLayout {
+    let buffer = gpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<CellText>() as u64,
-        step_mode: wgpu::VertexStepMode::Instance,
+        step_mode: gpu::VertexStepMode::Instance,
         attributes: &attrs,
     };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some("grid.text"),
         layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
+        vertex: gpu::VertexState {
             module: shader,
             entry_point: Some("grid_text_vertex"),
             compilation_options: Default::default(),
             buffers: &[Some(buffer)],
         },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
+        primitive: gpu::PrimitiveState {
+            topology: gpu::PrimitiveTopology::TriangleStrip,
             ..Default::default()
         },
         depth_stencil: None,
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
+        fragment: Some(gpu::FragmentState {
             module: shader,
             entry_point: Some("grid_text_fragment"),
             compilation_options: Default::default(),
@@ -703,11 +703,11 @@ fn text_pipeline(
     })
 }
 
-fn color_target(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
-    wgpu::ColorTargetState {
+fn color_target(format: gpu::TextureFormat) -> gpu::ColorTargetState {
+    gpu::ColorTargetState {
         format,
         blend: Some(premul_blend()),
-        write_mask: wgpu::ColorWrites::ALL,
+        write_mask: gpu::ColorWrites::ALL,
     }
 }
 
