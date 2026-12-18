@@ -4,6 +4,7 @@
 #[cfg(feature = "pty")]
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "pty")]
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -768,6 +769,7 @@ pub(crate) fn open_desc(
 /// program's own environment and tags its resume records with it. Only
 /// ever needs to differ from every other pane's, so it hashes the
 /// process id with a per-pane counter.
+#[cfg(feature = "pty")]
 fn resume_token() -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

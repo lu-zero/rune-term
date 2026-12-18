@@ -16,6 +16,7 @@ mod link;
 
 /// The TERM children get: Rio's terminfo when it is installed, as a
 /// terminal's own PTY would, else xterm's.
+#[cfg(feature = "pty")]
 pub(crate) fn term_name() -> &'static str {
     let installed = |name| {
         #[cfg(feature = "pty")]

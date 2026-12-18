@@ -280,14 +280,17 @@ fn count_lighter(
     n
 }
 
+#[cfg(feature = "graphics")]
 fn is_red(px: [u8; 4]) -> bool {
     px[0] >= 220 && px[1] <= 40 && px[2] <= 40 && px[3] >= 250
 }
 
+#[cfg(feature = "graphics")]
 fn is_green(px: [u8; 4]) -> bool {
     px[1] >= 220 && px[0] <= 40 && px[2] <= 40 && px[3] >= 250
 }
 
+#[cfg(feature = "graphics")]
 fn count(pixels: &[u8], keep: impl Fn([u8; 4]) -> bool) -> usize {
     pixels
         .as_chunks::<4>()
@@ -298,6 +301,7 @@ fn count(pixels: &[u8], keep: impl Fn([u8; 4]) -> bool) -> usize {
 }
 
 /// Inclusive bounds of the pixels `keep` accepts.
+#[cfg(feature = "graphics")]
 fn bbox(
     pixels: &[u8],
     width: u32,
@@ -320,6 +324,7 @@ fn bbox(
 
 /// Top-left of the cell grid: below the tab strip, inset by the 2 point
 /// content margin at scale 1.
+#[cfg(feature = "graphics")]
 fn image_origin(pixels: &[u8], width: u32, height: u32) -> (u32, u32) {
     let strip = at(pixels, width, 0, 0);
     let top = (0..height)

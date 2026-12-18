@@ -750,15 +750,6 @@ fn save_profile(model: &mut Model, group: TabGroupId, name: &str) -> Result<(), 
     Ok(())
 }
 
-/// `args` follow the program and its socket, and include `-C`.
-pub(crate) fn attach(
-    model: &mut Model,
-    target: &Target,
-    args: &[String],
-) -> io::Result<TabGroupId> {
-    attach_via(model, target, Via::Pipes, args)
-}
-
 fn attach_via(
     model: &mut Model,
     target: &Target,
