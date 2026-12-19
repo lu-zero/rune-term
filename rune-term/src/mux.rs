@@ -2493,10 +2493,10 @@ pub(crate) fn refresh_listings(model: &Model) {
     }
     crate::vibe::invalidate();
     for program in [Program::Tmux, Program::Rmux] {
-        remote::listing(&Target::local(program));
+        remote::refresh(&Target::local(program));
     }
     for target in remote_targets(model) {
-        remote::listing(&target);
+        remote::refresh(&target);
     }
 }
 
@@ -2511,7 +2511,7 @@ pub(crate) fn menu(model: &Model, mut menu: PopupMenu) -> PopupMenu {
 /// Asks every host a profile names for its sessions, so the menu has them the first time it opens.
 pub(crate) fn prefetch(model: &Model) {
     for target in remote_targets(model) {
-        remote::listing(&target);
+        remote::refresh(&target);
     }
 }
 

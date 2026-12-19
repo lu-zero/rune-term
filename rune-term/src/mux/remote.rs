@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use std::thread;
 
 use super::{Program, Target};
@@ -47,10 +48,69 @@ struct Place {
 /// The hosts with a question out, so both programs share one ssh.
 static ASKING_HOSTS: Mutex<Option<HashSet<Place>>> = Mutex::new(None);
 
+/// How long after each unreachable answer a host waits before the next ask.
+const BACKOFF: [Duration; 5] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+/// After this many unreachable answers only an explicit ask retries, so a
+/// host that is gone costs nothing until the user opens a menu on it.
+const PARKED_AFTER: u32 = BACKOFF.len() as u32;
+
+/// What a failing host's backoff knows.
+#[derive(Default)]
+struct Retry {
+    failures: u32,
+    next_at: Option<Instant>,
+}
+
+/// The backoff of each host that failed last time.
+static RETRIES: Mutex<Option<HashMap<Place, Retry>>> = Mutex::new(None);
+
+/// Whether a host may be asked now. A live ask (the user opened a menu) always
+/// may, and clears the backoff; a background one waits it out, and gives up
+/// once the host is parked.
+fn ask_allowed(place: &Place, live: bool) -> bool {
+    let mut retries = RETRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let retries = retries.get_or_insert_with(HashMap::new);
+    if live {
+        retries.remove(place);
+        return true;
+    }
+    match retries.get(place) {
+        None => true,
+        Some(retry) => {
+            retry.failures < PARKED_AFTER
+                && retry.next_at.is_none_or(|at| at <= Instant::now())
+        }
+    }
+}
+
+/// Records an answer: an unreachable one backs off, any other clears it.
+fn note_answer(place: &Place, listed: &Listed) {
+    let mut retries = RETRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let retries = retries.get_or_insert_with(HashMap::new);
+    let Listed::Unreachable(_) = listed else {
+        retries.remove(place);
+        return;
+    };
+    let retry = retries.entry(place.clone()).or_default();
+    retry.failures += 1;
+    let wait = BACKOFF[(retry.failures.saturating_sub(1) as usize).min(BACKOFF.len() - 1)];
+    retry.next_at = Some(Instant::now() + wait);
+}
+
 /// What the host last said, asking it again unless a question is already out.
 pub(crate) fn listing(target: &Target) -> Listed {
     if let Some(peers) = host_peers(target) {
-        return listing_host(target, &peers);
+        return listing_host(target, &peers, true);
     }
     let (listed, ask) = {
         let mut listings = LISTINGS.lock().expect("listings");
@@ -78,6 +138,14 @@ pub(crate) fn listing(target: &Target) -> Listed {
     listed
 }
 
+/// The connection a host target is reached by.
+fn place_of(target: &Target) -> Place {
+    Place {
+        host: target.host.clone().unwrap_or_default(),
+        ssh: target.ssh.clone(),
+    }
+}
+
 /// The default-server targets one ssh can ask together, when `target` is one
 /// of them. A named server keeps its own connection.
 fn host_peers(target: &Target) -> Option<Vec<Target>> {
@@ -100,11 +168,11 @@ fn host_peers(target: &Target) -> Option<Vec<Target>> {
 
 /// Asks both programs on one host over one ssh, unless that host already has
 /// a question out.
-fn listing_host(target: &Target, peers: &[Target]) -> Listed {
-    let place = Place {
-        host: target.host.clone().unwrap_or_default(),
-        ssh: target.ssh.clone(),
-    };
+fn listing_host(target: &Target, peers: &[Target], live: bool) -> Listed {
+    let place = place_of(target);
+    if !ask_allowed(&place, live) {
+        return cached(target);
+    }
     {
         let mut asking = ASKING_HOSTS
             .lock()
@@ -129,6 +197,7 @@ fn listing_host(target: &Target, peers: &[Target]) -> Listed {
         let mut listings = LISTINGS.lock().expect("listings");
         if let Some(map) = listings.as_mut() {
             for (target, listed) in answers {
+                note_answer(&place_of(&target), &listed);
                 map.insert(target, Entry::Answer(listed));
             }
         }
@@ -229,6 +298,15 @@ fn parse(peers: &[Target], stdout: &[u8]) -> HashMap<Target, Listed> {
         answers.insert(target.clone(), listed);
     }
     answers
+}
+
+/// The background ask: like [`listing`], but a host that keeps failing is
+/// left alone until a menu asks again.
+pub(crate) fn refresh(target: &Target) -> Listed {
+    if let Some(peers) = host_peers(target) {
+        return listing_host(target, &peers, false);
+    }
+    listing(target)
 }
 
 /// The listing to show for `target`, and whether to ask: a question already
@@ -364,6 +442,25 @@ mod tests {
             Some(&Listed::Sessions(vec!["work".to_owned(), "play".to_owned()]))
         );
         assert_eq!(answers.get(&peers[1]), Some(&Listed::Missing));
+    }
+
+    #[test]
+    fn a_failing_host_backs_off_and_parks_until_asked() {
+        let place = Place {
+            host: "rune-term-backoff.invalid".to_owned(),
+            ssh: Vec::new(),
+        };
+        assert!(ask_allowed(&place, false), "the first ask");
+        note_answer(&place, &Listed::Unreachable("no route".to_owned()));
+        assert!(!ask_allowed(&place, false), "the backoff is waited out");
+        assert!(ask_allowed(&place, true), "a live ask clears it");
+        for _ in 0..PARKED_AFTER {
+            note_answer(&place, &Listed::Unreachable("no route".to_owned()));
+        }
+        assert!(!ask_allowed(&place, false), "a host that kept failing parks");
+        assert!(ask_allowed(&place, true), "until a menu asks again");
+        note_answer(&place, &Listed::Sessions(Vec::new()));
+        assert!(ask_allowed(&place, false), "an answer clears it");
     }
 
     #[test]
