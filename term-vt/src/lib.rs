@@ -782,8 +782,6 @@ const MODE_REPLAY: &[(Mode, &str)] = &[
     (Mode::APP_CURSOR, "\x1b[?1h"),
     (Mode::APP_KEYPAD, "\x1b="),
     (Mode::BRACKETED_PASTE, "\x1b[?2004h"),
-    (Mode::SGR_MOUSE, "\x1b[?1006h"),
-    (Mode::UTF8_MOUSE, "\x1b[?1005h"),
     (Mode::ALTERNATE_SCROLL, "\x1b[?1007h"),
     (Mode::LINE_WRAP, "\x1b[?7h"),
     (Mode::LINE_FEED_NEW_LINE, "\x1b[20h"),
@@ -794,9 +792,23 @@ const MODE_REPLAY: &[(Mode, &str)] = &[
     (Mode::URGENCY_HINTS, "\x1b[?1042h"),
     (Mode::GRAPHEME_CLUSTER, "\x1b[?2027h"),
     (Mode::SIXEL_DISPLAY, "\x1b[?80h"),
-    (Mode::MOUSE_REPORT_CLICK, "\x1b[?1000h"),
-    (Mode::MOUSE_DRAG, "\x1b[?1002h"),
+];
+
+/// Modes a fresh surface already has on, with the sequence that turns one
+/// off: a program that had turned it off must not get it back.
+const MODE_RESET: &[(Mode, &str)] = &[
+    (Mode::SHOW_CURSOR, "\x1b[?25l"),
+    (Mode::LINE_WRAP, "\x1b[?7l"),
+    (Mode::ALTERNATE_SCROLL, "\x1b[?1007l"),
+    (Mode::URGENCY_HINTS, "\x1b[?1042l"),
+];
+
+/// Mouse tracking is exclusive, the most informative first.
+const MOUSE_REPLAY: &[(Mode, &str)] = &[
     (Mode::MOUSE_MOTION, "\x1b[?1003h"),
+    (Mode::MOUSE_DRAG, "\x1b[?1002h"),
+    (Mode::MOUSE_REPORT_CLICK, "\x1b[?1000h"),
+    (Mode::MOUSE_REPORT_X10, "\x1b[?9h"),
 ];
 
 /// The kitty keyboard flags `mode` carries. `Mode` mirrors `KeyboardModes`
@@ -1120,10 +1132,24 @@ impl Surface {
     pub fn restore_modes(&self, mode: u32) {
         let mode = Mode::from_bits_truncate(mode);
         let mut out = String::new();
+        for (bit, reset) in MODE_RESET {
+            if !mode.contains(*bit) {
+                out.push_str(reset);
+            }
+        }
         for (bit, sequence) in MODE_REPLAY {
             if mode.contains(*bit) {
                 out.push_str(sequence);
             }
+        }
+        // One tracking mode, and the encoding that carries the most.
+        if let Some((_, sequence)) = MOUSE_REPLAY.iter().find(|(bit, _)| mode.contains(*bit)) {
+            out.push_str(sequence);
+        }
+        if mode.contains(Mode::SGR_MOUSE) {
+            out.push_str("\x1b[?1006h");
+        } else if mode.contains(Mode::UTF8_MOUSE) {
+            out.push_str("\x1b[?1005h");
         }
         let kitty = mode_kitty_flags(mode);
         if kitty != 0 {
@@ -1141,9 +1167,6 @@ impl Surface {
         // pushes with `CSI > u`, so a later pop finds the entry.
         self.restore_modes((mode - Mode::KITTY_KEYBOARD_PROTOCOL).bits());
         let mut extra = String::new();
-        if mode.contains(Mode::MOUSE_REPORT_X10) {
-            extra.push_str("\x1b[?9h");
-        }
         if kitty != 0 {
             extra.push_str(&format!("\x1b[>{kitty}u"));
         }
@@ -1902,6 +1925,43 @@ mod tests {
 
     impl SurfaceDelegate for Quiet {
         fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    #[test]
+    fn the_replay_picks_one_mouse_mode_and_the_best_encoding() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let surface = engine
+            .create_surface(&SurfaceDesc::default())
+            .expect("create surface");
+        let all = Mode::MOUSE_MODE.bits() | Mode::SGR_MOUSE.bits() | Mode::UTF8_MOUSE.bits();
+        surface.restore_modes(all);
+        let mode = Mode::from_bits_truncate(surface.full_mode());
+        assert!(mode.contains(Mode::MOUSE_MOTION), "{mode:?}");
+        assert!(
+            !mode.contains(Mode::MOUSE_REPORT_CLICK) && !mode.contains(Mode::MOUSE_REPORT_X10),
+            "only one tracking mode: {mode:?}"
+        );
+        assert!(
+            mode.contains(Mode::SGR_MOUSE) && !mode.contains(Mode::UTF8_MOUSE),
+            "SGR is the most informative: {mode:?}"
+        );
+    }
+
+    #[test]
+    fn the_replay_carries_x10_and_turns_off_default_modes_the_program_had_off() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let surface = engine
+            .create_surface(&SurfaceDesc::default())
+            .expect("create surface");
+        surface.restore_modes(Mode::MOUSE_REPORT_X10.bits());
+        let mode = Mode::from_bits_truncate(surface.full_mode());
+        assert!(mode.contains(Mode::MOUSE_REPORT_X10), "{mode:?}");
+        assert!(
+            !mode.contains(Mode::SHOW_CURSOR)
+                && !mode.contains(Mode::LINE_WRAP)
+                && !mode.contains(Mode::ALTERNATE_SCROLL),
+            "a fresh surface's default modes come back off: {mode:?}"
+        );
     }
 
     #[test]
