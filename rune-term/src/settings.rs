@@ -257,7 +257,7 @@ impl Default for HostMux {
 
 /// Per-host defaults: what a profile naming the host inherits, and what the
 /// Session menu offers there.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostConfig {
     /// How ssh reaches the host, when a profile does not say.
@@ -268,6 +268,21 @@ pub struct HostConfig {
     pub tmux: HostMux,
     /// rmux's defaults on the host.
     pub rmux: HostMux,
+    /// Keep one shared ssh connection, so a forwarded agent outlives the
+    /// command that started the agent.
+    pub master: bool,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            ssh: SshOptions::default(),
+            transport: Transport::default(),
+            tmux: HostMux::default(),
+            rmux: HostMux::default(),
+            master: true,
+        }
+    }
 }
 
 impl HostConfig {
@@ -336,6 +351,9 @@ pub struct Profile {
     /// How a "tmux" or "rmux" session on a host is reached.
     #[serde(skip_serializing_if = "Transport::is_ssh")]
     pub transport: Transport,
+    /// Keep one shared ssh connection, over the host's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master: Option<bool>,
     /// The session a "tmux" or "rmux" profile attaches, created when missing.
     /// Without one each open starts a new session.
     pub session: Option<String>,
@@ -417,6 +435,7 @@ impl Default for Profile {
             ssh: SshOptions::default(),
             server: None,
             transport: Transport::Ssh,
+            master: None,
             session: None,
             on_close: None,
             option_as_alt: OptionAsAlt::None,
@@ -1098,6 +1117,7 @@ mod tests {
                     enabled: false,
                     socket: Some("work".to_owned()),
                 },
+                master: false,
                 ..HostConfig::default()
             },
         );
@@ -1108,6 +1128,8 @@ mod tests {
         assert_eq!(host.rmux.socket.as_deref(), Some("work"));
         assert!(!host.rmux.enabled);
         assert!(host.tmux.enabled, "a host offers tmux unless it says no");
+        assert!(!host.master);
+        assert!(HostConfig::default().master, "shared ssh unless it says no");
         assert!(loaded.host(None).is_none());
         let _ = fs::remove_dir_all(&dir);
     }

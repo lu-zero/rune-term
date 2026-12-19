@@ -325,6 +325,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
             &target,
             via,
             &session_args(Session::Attach(&session)),
+            None,
         ) {
             Ok(group) => {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
@@ -415,7 +416,7 @@ pub(crate) fn attach_queued(model: &mut Model) {
     match QUEUED.lock().expect("tmux").take() {
         Some(Queued::Session(target, via, args)) => {
             let transport = via.transport();
-            if let Err(err) = attach_via(model, &target, via, &args) {
+            if let Err(err) = attach_via(model, &target, via, &args, None) {
                 let title = format!("Could not start {}", target.program.name());
                 note(
                     model,
@@ -587,7 +588,7 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         None => Session::New,
     };
     let args = session_args(session);
-    match attach_via(model, &target, via, &args) {
+    match attach_via(model, &target, via, &args, Some(name)) {
         Ok(group) => {
             if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                 mux.profile = name.to_owned();
@@ -625,7 +626,7 @@ pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session)
         .map(|host| Via::of(host.transport))
         .unwrap_or(Via::Pipes);
     let args = session_args(session);
-    if let Err(err) = attach_via(model, target, via, &args) {
+    if let Err(err) = attach_via(model, target, via, &args, None) {
         let title = format!("Could not start {}", target.program.name());
         note(
             model,
@@ -764,14 +765,30 @@ fn save_profile(model: &mut Model, group: TabGroupId, name: &str) -> Result<(), 
     Ok(())
 }
 
+/// Whether a link keeps one shared ssh: the profile's word, else the host's,
+/// else yes.
+fn share_ssh(
+    config: &crate::settings::ConfigFile,
+    profile: Option<&str>,
+    target: &Target,
+) -> bool {
+    profile
+        .and_then(|name| config.profile(name))
+        .and_then(|profile| profile.master)
+        .or_else(|| config.host(target.host.as_deref()).map(|host| host.master))
+        .unwrap_or(true)
+}
+
 fn attach_via(
     model: &mut Model,
     target: &Target,
     via: Via,
     args: &[String],
+    profile: Option<&str>,
 ) -> io::Result<TabGroupId> {
     let group = TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
     let panes = Arc::new(Mutex::new(Panes::default()));
+    let share = share_ssh(&model.config, profile, target);
     let input = link(
         &model.shared,
         target,
@@ -779,6 +796,7 @@ fn attach_via(
         args,
         group,
         &panes,
+        share,
         Duration::ZERO,
     )?;
     if matches!(target.program, Program::Tmux | Program::Rmux) {
@@ -842,6 +860,7 @@ fn link(
     args: &[String],
     group: TabGroupId,
     panes: &Arc<Mutex<Panes>>,
+    share: bool,
     delay: Duration,
 ) -> io::Result<mpsc::Sender<Vec<u8>>> {
     let (input, queued) = mpsc::channel::<Vec<u8>>();
@@ -894,13 +913,22 @@ fn link(
             if !agent::current(&roam, link) {
                 return;
             }
-            let client = match agent::connect(&target, &roam, &args) {
+            let client = match agent::connect(&target, &roam, &args, share) {
                 Ok(client) => client,
                 Err(_) if !agent::current(&roam, link) => return,
                 Err(why) => return shared.push_mux_lost(group, why),
             };
             if !agent::current(&roam, link) {
                 return;
+            }
+            // The master's forwarded agent, for panes started from now on.
+            #[cfg(unix)]
+            if share {
+                if let Some(sock) = agent::auth_sock(&target) {
+                    let value = format!("\"{}\"", sock.replace('"', "\\\""));
+                    let _ = input
+                        .send(format!("set-environment -g SSH_AUTH_SOCK {value}\n").into_bytes());
+                }
             }
             let term_roam::Client { reader, writer, .. } = client;
             if write(writer, queued, group).is_err() {
@@ -1652,7 +1680,7 @@ pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
 /// The failed-open toast's try again: opens the remote with what it used.
 pub(crate) fn retry(model: &mut Model, retry: &crate::chrome::Retry) {
     let via = Via::of(retry.transport);
-    match attach_via(model, &retry.target, via, &retry.args) {
+    match attach_via(model, &retry.target, via, &retry.args, retry.profile.as_deref()) {
         Ok(group) => {
             if let Some(profile) = &retry.profile {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
@@ -1685,6 +1713,7 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
         return false;
     };
     let args = session_args(Session::Named(&session));
+    let share = share_ssh(&model.config, Some(mux.profile.as_str()), &mux.target);
     let linked = link(
         &model.shared,
         &mux.target,
@@ -1692,6 +1721,7 @@ fn relink(model: &mut Model, at: usize, delay: Duration) -> bool {
         &args,
         mux.group,
         &mux.panes,
+        share,
         delay,
     );
     let input = match linked {
@@ -2525,6 +2555,11 @@ pub(crate) fn menu(model: &Model, mut menu: PopupMenu) -> PopupMenu {
         menu = section.popup(menu.separator());
     }
     menu
+}
+
+/// Ends the shared ssh masters this app opened; the exit hook runs it.
+pub(crate) fn close_shared_ssh() {
+    target::close_shared_ssh();
 }
 
 /// Asks every host a profile names for its sessions, so the menu has them the first time it opens.
@@ -4026,6 +4061,34 @@ mod tests {
                 .all(|(id, mark)| id.ends_with(&format!("unreachable@{host}")) && mark == "offline"),
             "{marks:?}"
         );
+    }
+
+    /// Sharing ssh: the profile's word, then the host's, then yes.
+    #[test]
+    fn sharing_ssh_prefers_the_profiles_word() {
+        let mut config = crate::settings::ConfigFile::default();
+        let target = Target {
+            program: Program::Tmux,
+            host: Some("box".to_owned()),
+            socket: None,
+            ssh: Vec::new(),
+        };
+        assert!(share_ssh(&config, None, &target), "shared by default");
+        config.hosts.insert(
+            "box".to_owned(),
+            crate::settings::HostConfig {
+                master: false,
+                ..crate::settings::HostConfig::default()
+            },
+        );
+        assert!(!share_ssh(&config, None, &target), "the host says no");
+        config
+            .profiles
+            .get_mut("Default")
+            .expect("the default profile")
+            .master = Some(true);
+        assert!(share_ssh(&config, Some("Default"), &target), "the profile wins");
+        assert!(!share_ssh(&config, Some("missing"), &target));
     }
 
     /// A configured host is in the menu without a profile, with what it enables.

@@ -1441,6 +1441,41 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_ssh_choice_reaches_the_profile() {
+        let mut rt = runtime(model("shared-ssh"));
+        rt.frame(0.0);
+        press(&mut rt, "profile-tab-session");
+        press(&mut rt, "profile-backend-trigger");
+        press(&mut rt, "option2");
+        press(&mut rt, "trigger");
+        rt.frame(0.3);
+        rt.frame(0.3);
+        let group = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                el.role == "radiogroup" && el.label.as_deref() == Some("Shared ssh connection")
+            })
+            .expect("the shared ssh segment");
+        let segment = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("segment2") && el.path.starts_with(&group.path))
+            .expect("the off segment");
+        let (x, y) = (
+            segment.rect[0] + segment.rect[2] * 0.5,
+            segment.rect[1] + segment.rect[3] * 0.5,
+        );
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.config.profile("Default").and_then(|p| p.master),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn the_wide_general_segments_fit_their_labels() {
         let mut rt = runtime(model("segment-fit"));
         show_tab(&mut rt.state, Tab::General);

@@ -44,7 +44,7 @@ pub(crate) fn current(roam: &Shared, link: u64) -> bool {
 }
 
 /// The agent's ticket, from an agent started on the target's host, or here.
-fn start(target: &Target) -> Result<Ticket, String> {
+fn start(target: &Target, share: bool) -> Result<Ticket, String> {
     let mut line = vec![
         "sh",
         "-c",
@@ -57,8 +57,14 @@ fn start(target: &Target) -> Result<Ticket, String> {
     if let Some(server) = &target.socket {
         line.extend(["--server", server]);
     }
-    let out = target
-        .run(&line)
+    #[cfg(unix)]
+    let mut command = match share {
+        true => target.run_shared(&line),
+        false => target.run(&line),
+    };
+    #[cfg(not(unix))]
+    let mut command = target.run(&line);
+    let out = command
         .stdin(Stdio::null())
         .output()
         .map_err(|err| err.to_string())?;
@@ -76,8 +82,22 @@ fn start(target: &Target) -> Result<Ticket, String> {
     })
 }
 
+/// The agent socket the shared ssh master forwards on the host, if one is up.
+#[cfg(unix)]
+pub(crate) fn auth_sock(target: &Target) -> Option<String> {
+    let mut command = target.run_shared(&["sh", "-c", "printf %s \"$SSH_AUTH_SOCK\""]);
+    let out = command.stdin(Stdio::null()).output().ok()?;
+    let sock = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!sock.is_empty()).then_some(sock)
+}
+
 /// A connection with the ticket it has, or failing that through a new agent.
-pub(crate) fn connect(target: &Target, roam: &Shared, args: &[String]) -> Result<Client, String> {
+pub(crate) fn connect(
+    target: &Target,
+    roam: &Shared,
+    args: &[String],
+    share: bool,
+) -> Result<Client, String> {
     let (ticket, stranded) = {
         let roam = roam.lock().expect("roam");
         let stranded = roam
@@ -97,7 +117,7 @@ pub(crate) fn connect(target: &Target, roam: &Shared, args: &[String]) -> Result
         }
     }
     let ticket =
-        start(target).map_err(|err| why.map_or(err.clone(), |why| format!("{why}; {err}")))?;
+        start(target, share).map_err(|err| why.map_or(err.clone(), |why| format!("{why}; {err}")))?;
     let connected = term_roam::connect(&ticket, args, TIMEOUT);
     let mut roam = roam.lock().expect("roam");
     roam.stranded = connected.is_err().then(Instant::now);

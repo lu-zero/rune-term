@@ -83,6 +83,9 @@ args = ["-A"]
   the host's menu reaches it.
 - `tmux`, `rmux`: each multiplexer's own defaults. `enabled` (true unless set
   false) says whether the menu offers it there, and `socket` is its `-L` name.
+- `master`: default `true`. Keep one shared ssh connection to the host, so a
+  forwarded agent (`ssh -A`) outlives the command that started the agent and
+  later connections reuse it. Set `false` to leave each ssh on its own.
 
 ## `profiles/<name>.toml`
 
@@ -107,6 +110,7 @@ args = ["-l"]
   - `session` (optional): the session to attach, created when missing; without one each open starts a new session.
   - `transport` (optional): `"ssh"`, the default, or `"agent"`, through rune-term-agent, which roams. See [`agent.md`](agent.md).
   - `on_close` (optional): `"kill"` or `"detach"`, what closing a tab does to its window; without one, `settings.on_close`.
+  - `master` (optional): `true` or `false`, over the host's `master`: keep one shared ssh connection, so a forwarded agent outlives the command that started the agent.
 - `cwd` (optional): starting directory for a local shell or a session created with this profile.
 - `option_as_alt` (optional, macOS): `"left"`, `"right"` or `"both"`, the Option keys that send Esc and the key, as Meta, rather than the layout's characters (Option+B as `∫`). Without it, both keys type characters. As in iTerm2, one key can stay for accents.
 - `browse` (optional, default `false`): inject a POSIX `BROWSER` helper that emits iTerm2 `OSC 1337;OpenURL` instead of starting a browser on the shell's machine. rune-term opens the URL on the machine running the terminal. tmux/rmux sessions get the helper in the multiplexer environment.

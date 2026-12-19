@@ -64,6 +64,7 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
 /// fully done and the next instance can adopt.
 fn exit_hook() {
     crate::geometry::save(delegate::published_window_sizes());
+    crate::mux::close_shared_ssh();
     #[cfg(all(unix, feature = "pty"))]
     delegate::handover_all();
     crate::ipc::cleanup_own_sockets();

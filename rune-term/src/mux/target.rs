@@ -2,6 +2,8 @@
 //! an ssh host. Both speak tmux's control mode, so only the command differs.
 
 use std::process::Command;
+#[cfg(unix)]
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Program {
@@ -79,6 +81,19 @@ impl Target {
     /// the multiplexer needs is a name whose capabilities match what it will
     /// forward, not our own.
     pub fn run(&self, line: &[&str]) -> Command {
+        self.run_with(line, None)
+    }
+
+    /// [`Self::run`] over a shared ssh connection: the first call opens the
+    /// master and keeps it, so its forwardings (a forwarded agent) outlive
+    /// the command, and later calls reuse it.
+    #[cfg(unix)]
+    pub fn run_shared(&self, line: &[&str]) -> Command {
+        let control = self.host.as_ref().and_then(|_| master(self));
+        self.run_with(line, control.as_deref())
+    }
+
+    fn run_with(&self, line: &[&str], control: Option<&Path>) -> Command {
         match &self.host {
             None => {
                 let mut command = Command::new(line[0]);
@@ -92,8 +107,15 @@ impl Target {
                 let mut command = Command::new("ssh");
                 // The profile's options go before `--`: after the host every
                 // word would be part of the remote command instead.
+                command.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+                if let Some(control) = control {
+                    command
+                        .args(["-o", "ControlMaster=auto"])
+                        .arg("-o")
+                        .arg(format!("ControlPath={}", control.display()))
+                        .args(["-o", "ControlPersist=yes"]);
+                }
                 command
-                    .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
                     .args(&self.ssh)
                     .args(["--", host])
                     .arg(format!(
@@ -118,6 +140,68 @@ pub(super) fn quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', r"'\''"))
 }
 
+#[cfg(unix)]
+mod shared {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use super::Target;
+
+    /// The masters this app opened, with their hosts, to close at exit.
+    static MASTERS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+    /// The control socket of a target's host, short enough for a unix socket.
+    pub(super) fn control_path(target: &Target) -> Option<PathBuf> {
+        use etcetera::BaseStrategy as _;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let host = target.host.as_ref()?;
+        let mut hasher = DefaultHasher::new();
+        host.hash(&mut hasher);
+        target.ssh.hash(&mut hasher);
+        let xdg = etcetera::base_strategy::Xdg::new().ok()?;
+        let base = xdg.runtime_dir().or_else(|| xdg.state_dir())?;
+        Some(base.join("rune-term").join("ssh").join(format!("{:016x}.sock", hasher.finish())))
+    }
+
+    /// The target's control socket, remembered so [`close_all`] can end it.
+    pub(super) fn master(target: &Target) -> Option<PathBuf> {
+        let path = control_path(target)?;
+        let host = target.host.clone()?;
+        let mut masters = MASTERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !masters.iter().any(|(_, known)| known == &path) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            masters.push((host, path.clone()));
+        }
+        Some(path)
+    }
+
+    /// Ends every master this app started. A master outliving the app would
+    /// hold its connection, and its forwarded agent, open.
+    pub(crate) fn close_all() {
+        let masters = std::mem::take(&mut *MASTERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (host, path) in masters {
+            let _ = std::process::Command::new("ssh")
+                .args(["-S", &path.to_string_lossy(), "-O", "exit", &host])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output();
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+}
+
+#[cfg(unix)]
+use shared::master;
+
+/// Ends every shared ssh master; run at exit.
+pub(crate) fn close_shared_ssh() {
+    #[cfg(unix)]
+    shared::close_all();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +223,35 @@ mod tests {
 
     /// A local client names the terminal too: without TERM tmux forwards the
     /// program's queries to rune-term and echoes both answers into the pane.
+    /// One control socket per host and ssh words, carried into the ssh.
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_connection_reuses_one_control_socket() {
+        let target = Target {
+            program: Program::Tmux,
+            host: Some("rune-term-shared.invalid".to_owned()),
+            socket: None,
+            ssh: vec!["-A".to_owned()],
+        };
+        let path = super::shared::control_path(&target).expect("a path");
+        assert_eq!(super::shared::control_path(&target), Some(path.clone()), "stable");
+        let other = Target {
+            host: Some("elsewhere.invalid".to_owned()),
+            ..target.clone()
+        };
+        assert_ne!(super::shared::control_path(&other), Some(path.clone()));
+
+        let command = target.run_with(&["sh"], Some(&path));
+        let args = args(&command);
+        assert!(args.contains(&"ControlMaster=auto".to_owned()), "{args:?}");
+        assert!(
+            args.iter()
+                .any(|arg| arg == &format!("ControlPath={}", path.display())),
+            "{args:?}"
+        );
+        assert!(args.contains(&"-A".to_owned()), "the profile's words stay");
+    }
+
     #[test]
     fn a_local_client_carries_a_term() {
         let target = Target::local(Program::Tmux);

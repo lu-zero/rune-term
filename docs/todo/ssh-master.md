@@ -27,6 +27,8 @@ live as long as the master.
 - Close it when the app exits: `ssh -S <sock> -O exit <host>`, then
   remove the socket. Masters must not outlive the app, as keepers must
   not.
+- It is per host and on by default: `[hosts.<name>] master = false` leaves
+  each ssh on its own, for a host where sharing gets in the way.
 
 ## Choices to settle
 
@@ -40,5 +42,11 @@ live as long as the master.
 ## Slices
 
 1. Control options on the agent's ssh, plus closing masters at exit.
+   **Done.**
 2. Set `SSH_AUTH_SOCK` in the multiplexer environment after attach.
+   **Done**: the socket is read over the master and set with
+   `set-environment -g`, so panes started afterwards have it.
 3. Share the master with the listings.
+
+A master can still outlive a crashed app (ControlPersist holds it),
+until it is closed by hand or the machine reboots.

@@ -64,6 +64,8 @@ pub struct ProfileDraft {
     pub on_close: Option<settings::OnClose>,
     /// Session transport override.
     pub transport: settings::Transport,
+    /// Shared ssh connection override.
+    pub master: Option<bool>,
     /// Option-as-Alt override.
     pub option_as_alt: settings::OptionAsAlt,
     /// Whether links open through this terminal.
@@ -132,6 +134,7 @@ impl ProfileDraft {
             ssh_open: !profile.ssh.is_empty(),
             on_close: profile.on_close,
             transport: profile.transport,
+            master: profile.master,
             option_as_alt: profile.option_as_alt,
             browse: profile.browse,
         }
@@ -231,6 +234,7 @@ impl ProfileDraft {
                 group: non_empty(&self.group.text),
                 on_close: self.on_close,
                 transport: self.transport,
+                master: self.master,
                 option_as_alt: self.option_as_alt,
                 browse: self.browse,
             },
@@ -577,6 +581,12 @@ fn session_editor(
                     |m| &mut m.profile.ssh_dynamic,
                     reflect_ssh,
                 )))
+                .child(half(
+                    Field::new()
+                        .label("Shared ssh connection")
+                        .control(shared_ssh(kit, model.profile.master))
+                        .build(kit),
+                ))
                 .build(kit),
         ))
     } else {
@@ -707,6 +717,27 @@ fn on_close(kit: &Kit, current: Option<settings::OnClose>) -> El {
             reflect_field(m, |draft, profile| {
                 let changed = profile.on_close != draft.on_close;
                 profile.on_close = draft.on_close;
+                Ok(changed)
+            });
+        })
+        .build(kit)
+}
+
+/// One shared ssh connection: the host's default, on, or off.
+fn shared_ssh(kit: &Kit, current: Option<bool>) -> El {
+    let at = match current {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    SegmentedControl::new(&["Default", "On", "Off"], Some(at))
+        .label("Shared ssh connection")
+        .width(None)
+        .on_pick(|m: &mut SettingsModel, at, _tx| {
+            m.profile.master = [None, Some(true), Some(false)][at];
+            reflect_field(m, |draft, profile| {
+                let changed = profile.master != draft.master;
+                profile.master = draft.master;
                 Ok(changed)
             });
         })
