@@ -133,24 +133,34 @@ fn items(shape: Shape, tree: &[MenuTree]) -> Vec<MenuItem<Model>> {
     items
 }
 
+/// One menu-bar leaf: press runs its id, as the pane menu would.
+fn leaf(id: &str, label: String, enabled: bool) -> MenuItem<Model> {
+    let captured = id.to_owned();
+    MenuItem::with_action(label, move |model: &mut Model, tx: &mut Tx| {
+        if let Some(rest) = captured.strip_prefix("show-window:") {
+            if crate::mux::show(model, rest) {
+                crate::tabs::reveal(model, 0, tx);
+            }
+        } else {
+            crate::mux::menu_action(model, &captured);
+        }
+    })
+    .id(id.to_owned())
+    .enabled(enabled)
+}
+
 /// The tree as menu-bar items. Its ids are the pane menu's, so an entry acts
 /// as it does there.
 fn menu_item(tree: &MenuTree) -> MenuItem<Model> {
     match tree {
-        MenuTree::Item { id, label, enabled } => {
-            let captured = id.clone();
-            MenuItem::with_action(label.clone(), move |model: &mut Model, tx: &mut Tx| {
-                if let Some(rest) = captured.strip_prefix("show-window:") {
-                    if crate::mux::show(model, rest) {
-                        crate::tabs::reveal(model, 0, tx);
-                    }
-                } else {
-                    crate::mux::menu_action(model, &captured);
-                }
-            })
-            .id(id.clone())
-            .enabled(*enabled)
-        }
+        MenuTree::Item { id, label, enabled } => leaf(id, label.clone(), *enabled),
+        // The native item has no badge, so the marker joins its label.
+        MenuTree::Marked {
+            id,
+            label,
+            mark,
+            enabled,
+        } => leaf(id, format!("{label} ({mark})"), *enabled),
         MenuTree::Separator => MenuItem::separator(),
         MenuTree::Submenu {
             label,

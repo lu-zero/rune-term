@@ -2180,6 +2180,14 @@ pub(crate) enum MenuTree {
         label: String,
         enabled: bool,
     },
+    /// A leaf with a short marker after its label: the popup draws it as a
+    /// badge, the menu bar appends it to the label (it has no badge).
+    Marked {
+        id: String,
+        label: String,
+        mark: String,
+        enabled: bool,
+    },
     Separator,
     Submenu {
         label: String,
@@ -2194,6 +2202,16 @@ impl MenuTree {
             MenuTree::Item { id, label, enabled } => {
                 menu.item(PopupItem::new(id.clone(), label.clone()).enabled(*enabled))
             }
+            MenuTree::Marked {
+                id,
+                label,
+                mark,
+                enabled,
+            } => menu.item(
+                PopupItem::new(id.clone(), label.clone())
+                    .enabled(*enabled)
+                    .badge(mark.clone()),
+            ),
             MenuTree::Separator => menu.separator(),
             MenuTree::Submenu {
                 label,
@@ -2577,9 +2595,10 @@ fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
             enabled: false,
         }],
         remote::Listed::Unreachable(said) => vec![
-            MenuTree::Item {
+            MenuTree::Marked {
                 id: id("unreachable"),
                 label: said,
+                mark: "offline".to_owned(),
                 enabled: false,
             },
             MenuTree::Item {
@@ -3998,6 +4017,14 @@ mod tests {
         let mut ids = Vec::new();
         collect_ids(items, &mut ids);
         assert!(ids.iter().any(|id| id.ends_with("@rune-term-test.invalid")), "{ids:?}");
+        let marks = marked(&tree);
+        assert_eq!(marks.len(), 2, "both programs are marked: {marks:?}");
+        assert!(
+            marks
+                .iter()
+                .all(|(id, mark)| id.ends_with(&format!("unreachable@{host}")) && mark == "offline"),
+            "{marks:?}"
+        );
     }
 
     /// A configured host is in the menu without a profile, with what it enables.
@@ -4093,6 +4120,19 @@ mod tests {
         assert!(ids.contains(&format!("rmux-new@{host}")));
     }
 
+    /// Every marked leaf in the tree: its id and marker.
+    fn marked(tree: &[MenuTree]) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for entry in tree {
+            match entry {
+                MenuTree::Marked { id, mark, .. } => found.push((id.clone(), mark.clone())),
+                MenuTree::Submenu { items, .. } => found.extend(marked(items)),
+                _ => {}
+            }
+        }
+        found
+    }
+
     /// The submenu labelled `label`, wherever it is.
     fn submenu<'a>(tree: &'a [MenuTree], label: &str) -> Option<&'a MenuTree> {
         for entry in tree {
@@ -4130,7 +4170,7 @@ mod tests {
     fn collect_ids(tree: &[MenuTree], ids: &mut Vec<String>) {
         for entry in tree {
             match entry {
-                MenuTree::Item { id, .. } => ids.push(id.clone()),
+                MenuTree::Item { id, .. } | MenuTree::Marked { id, .. } => ids.push(id.clone()),
                 MenuTree::Submenu { items, .. } => collect_ids(items, ids),
                 MenuTree::Separator => {}
             }
