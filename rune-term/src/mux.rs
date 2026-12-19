@@ -2576,11 +2576,18 @@ fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
             label: "Listing…".to_owned(),
             enabled: false,
         }],
-        remote::Listed::Unreachable(said) => vec![MenuTree::Item {
-            id: id("unreachable"),
-            label: said,
-            enabled: false,
-        }],
+        remote::Listed::Unreachable(said) => vec![
+            MenuTree::Item {
+                id: id("unreachable"),
+                label: said,
+                enabled: false,
+            },
+            MenuTree::Item {
+                id: id("retry"),
+                label: "Reconnect".to_owned(),
+                enabled: true,
+            },
+        ],
         remote::Listed::Sessions(sessions) => sessions
             .iter()
             .filter(|session| !attached_here(model, target, session))
@@ -2658,6 +2665,10 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
         Action::New => open_session(model, &target, Session::New),
         Action::Named => ask_name(model, 0, target),
         Action::Attach(session) => open_session(model, &target, Session::Attach(session)),
+        Action::Retry => {
+            // A live ask: it clears the host's backoff and asks now.
+            remote::listing(&target);
+        }
     }
     true
 }
@@ -2666,6 +2677,7 @@ enum Action<'a> {
     New,
     Named,
     Attach(&'a str),
+    Retry,
 }
 
 /// Reopen a logged vibe session in a fresh tab: `vibe --resume <id>` in
@@ -2705,6 +2717,7 @@ fn parse_action(program: Program, action: &str) -> Option<(Target, Action<'_>)> 
         ("new", None) => Action::New,
         ("named", None) => Action::Named,
         ("attach", Some(session)) => Action::Attach(session),
+        ("retry", None) => Action::Retry,
         _ => return None,
     };
     let target = Target {
@@ -3977,11 +3990,14 @@ mod tests {
             );
         }
         let tree = session_tree(&model);
-        let Some(MenuTree::Submenu { label, .. }) = submenu(&tree, &format!("{host} (offline)"))
+        let Some(MenuTree::Submenu { label, items, .. }) = submenu(&tree, &format!("{host} (offline)"))
         else {
             panic!("the host is not marked offline: {tree:?}");
         };
         assert!(label.ends_with("(offline)"));
+        let mut ids = Vec::new();
+        collect_ids(items, &mut ids);
+        assert!(ids.iter().any(|id| id.ends_with("@rune-term-test.invalid")), "{ids:?}");
     }
 
     /// A configured host is in the menu without a profile, with what it enables.
