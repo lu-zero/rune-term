@@ -1339,7 +1339,6 @@ fn sync_tabs(model: &mut Model, index: usize) {
         next_leaf: &mut next_leaf,
         next_mark: &mut next_mark,
     };
-    let placement = group_position(model, at, index, group);
     for window in &shown {
         let root = build(model, index, &window.layout, &mut ids);
         let focused = model.muxes[index]
@@ -1360,7 +1359,9 @@ fn sync_tabs(model: &mut Model, index: usize) {
                 tab.focused = focused;
             }
             None => {
-                let position = placement.unwrap_or_else(|| {
+                // Taken here, not before the loop: an empty first listing must
+                // not lose the saved index.
+                let position = group_position(model, at, index, group).unwrap_or_else(|| {
                     let window = model.window(at).expect("a window");
                     window
                         .tabs
