@@ -34,6 +34,9 @@ pub struct GridRenderer {
     slots: [Slot; FRAMES_IN_FLIGHT],
     frame: usize,
     atlas: Atlas,
+    /// Frames still to retry an upload whose glyphs failed to rasterize: a
+    /// transient miss would otherwise stay blank until a full redraw.
+    retry: u8,
     bg: Vec<CellBg>,
     text: Vec<CellText>,
     cols: u32,
@@ -106,6 +109,7 @@ impl GridRenderer {
             slots,
             frame: 0,
             atlas,
+            retry: 0,
             bg: Vec::new(),
             text: Vec::new(),
             cols: 0,
@@ -165,7 +169,10 @@ impl GridRenderer {
         if reclaim {
             self.atlas.reclaim();
         }
-        let dirty = reclaim || (0..rows as usize).any(|line| source.row_dirty(line));
+        let retrying = self.retry > 0;
+        self.retry = self.retry.saturating_sub(1);
+        let dirty =
+            reclaim || retrying || (0..rows as usize).any(|line| source.row_dirty(line));
         if !force && !size_changed && !dirty {
             source.reset_dirty();
             return;
@@ -192,12 +199,19 @@ impl GridRenderer {
         }
         self.atlas.warm_glyphs(missing);
         self.bg.resize(n as usize, CellBg::TRANSPARENT);
+        let mut failed = false;
         for line in 0..rows as usize {
             for col in 0..cols as usize {
                 let sample = source.cell(line, col);
                 self.bg[line * cols as usize + col] = CellBg { rgba: sample.bg };
-                push_glyph(&mut self.text, &mut self.atlas, &sample, col, line);
+                failed |= !push_glyph(&mut self.text, &mut self.atlas, &sample, col, line);
             }
+        }
+        if failed {
+            // A miss is not cached, so a later try can succeed: keep the pane
+            // uploading for a few frames instead of leaving the cell blank
+            // until something else forces a full redraw.
+            self.retry = 3;
         }
         if self.atlas.take_dirty() {
             upload_gray(queue, &self.gray, &self.atlas);
@@ -390,18 +404,20 @@ impl Slot {
     }
 }
 
+/// Returns false when a cell with text could not be rasterized, so the upload
+/// can be tried again.
 fn push_glyph(
     text: &mut Vec<CellText>,
     atlas: &mut Atlas,
     sample: &CellSample,
     col: usize,
     line: usize,
-) {
+) -> bool {
     if sample.width == 0 {
-        return;
+        return true;
     }
     let (Ok(x), Ok(y)) = (u32::try_from(col), u32::try_from(line)) else {
-        return;
+        return true;
     };
     // A wide glyph's bitmap already fills both cells. The spacer cell has width 0.
     let cells = if sample.width >= 2 { 2 } else { 1 };
@@ -415,6 +431,7 @@ fn push_glyph(
             None => atlas.ensure(sample.ch, cells),
         }
     };
+    let drawn = glyph.is_some() || sample.ch.is_control() || sample.ch == ' ';
     for rect in [glyph, underline].into_iter().flatten() {
         text.push(CellText {
             glyph_pos: [rect.x, rect.y],
@@ -427,6 +444,7 @@ fn push_glyph(
             page: 0,
         });
     }
+    drawn
 }
 
 fn orthographic(width: f32, height: f32) -> [f32; 16] {
