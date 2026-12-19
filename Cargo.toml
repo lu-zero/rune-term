@@ -55,9 +55,9 @@ term-mux = { path = "term-mux" }
 term-roam = { path = "term-roam" }
 term-vt = { path = "term-vt", default-features = false }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "c8f78177a0d9791aaa80b5699bba103f10d36d9f" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "c8f78177a0d9791aaa80b5699bba103f10d36d9f", default-features = false }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "c8f78177a0d9791aaa80b5699bba103f10d36d9f" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "8c3c328f8822827a98ec97560e6a6f8216d4ee6e" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8c3c328f8822827a98ec97560e6a6f8216d4ee6e", default-features = false, features = ["menu"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "8c3c328f8822827a98ec97560e6a6f8216d4ee6e" }
 teletypewriter = { git = "https://github.com/raphamorim/rio", branch = "main" }
 rio-graphics = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
 rio-vt = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
