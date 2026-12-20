@@ -41,7 +41,7 @@ winnow-args.workspace = true
 okhsl.workspace = true
 
 [features]
-default = ["pty", "font-bundled", "font-fallback-common", "emoji-fallback"]
+default = ["pty", "font-bundled", "font-fallback-common", "emoji-fallback", "mdns"]
 # One embedded face is the base; optional tiers add coverage and binary weight.
 font-bundled = ["term-grid/bundled-font", "rune-term-core/font-bundled"]
 font-fallback-common = ["term-grid/fallback-common", "rune-term-core/font-fallback-common"]
