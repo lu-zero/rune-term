@@ -31,6 +31,8 @@ pub struct PtyLink {
     input: mpsc::Sender<Vec<u8>>,
     sizes: mpsc::Sender<Winsize>,
     winsize: Winsize,
+    /// The reader, stopped before a hand-over.
+    stop: Option<ReaderStop>,
 }
 
 impl PtyLink {
@@ -73,7 +75,7 @@ impl PtyLink {
         let reader = dup(fd)?;
         let writer = dup(fd)?;
         let sized = dup(fd)?;
-        reader_thread(reader, Arc::clone(&surface), shared, id)?;
+        let stop = reader_thread(reader, Arc::clone(&surface), shared, id)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
         writer_thread(writer, id, queued)?;
         let (sizes, pending) = mpsc::channel::<Winsize>();
@@ -84,6 +86,7 @@ impl PtyLink {
             input,
             sizes,
             winsize: (desc.cols, desc.rows, desc.pixel_width, desc.pixel_height),
+            stop: Some(stop),
         })
     }
 
@@ -100,7 +103,7 @@ impl PtyLink {
         let reader = dup(fd.as_raw_fd())?;
         let writer = dup(fd.as_raw_fd())?;
         let sized = dup(fd.as_raw_fd())?;
-        reader_thread(reader, Arc::clone(&surface), shared, id)?;
+        let stop = reader_thread(reader, Arc::clone(&surface), shared, id)?;
         let (input, queued) = mpsc::channel::<Vec<u8>>();
         writer_thread(writer, id, queued)?;
         let (sizes, pending) = mpsc::channel::<Winsize>();
@@ -114,6 +117,7 @@ impl PtyLink {
             input,
             sizes,
             winsize,
+            stop: Some(stop),
         })
     }
 
@@ -161,6 +165,14 @@ impl PtyLink {
     /// the master over.
     pub(crate) fn snapshot(&self) -> (String, usize) {
         (self.surface.serialize(), self.surface.display_offset())
+    }
+
+    /// Stops reading the master: after this no byte reaches the surface from
+    /// here, so a snapshot and the keeper's ring see every later one.
+    pub(crate) fn stop_reader(&mut self) {
+        if let Some(stop) = &mut self.stop {
+            stop.stop();
+        }
     }
 
     /// Take the master, so a keeper can hold it: the next instance adopts it.
@@ -250,17 +262,68 @@ fn snap_to_bottom(shared: &Shared, surface: &Surface) {
     }
 }
 
+/// The reader's end: ask it to stop, and wait for it.
+struct ReaderStop {
+    stop: Option<File>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl ReaderStop {
+    fn stop(&mut self) {
+        if let Some(mut stop) = self.stop.take() {
+            let _ = stop.write_all(&[1]);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn reader_thread(
     mut reader: File,
     surface: Arc<Surface>,
     shared: Arc<Shared>,
     id: SurfaceId,
-) -> io::Result<()> {
-    thread::Builder::new()
+) -> io::Result<ReaderStop> {
+    let mut fds = [0i32; 2];
+    // SAFETY: fds has room for the two descriptors a pipe makes.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both are fresh descriptors, owned here from now on.
+    let (wake, stop) = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+    let handle = thread::Builder::new()
         .name(format!("pty-read-{id}"))
         .spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
+                let mut poll = [
+                    libc::pollfd {
+                        fd: reader.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: wake.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // SAFETY: two live descriptors in a pollfd array of two.
+                let ready = unsafe { libc::poll(poll.as_mut_ptr(), 2, -1) };
+                if ready < 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if poll[1].revents != 0 {
+                    // Handed over: the keeper reads from here, so no Close.
+                    return;
+                }
+                if poll[0].revents == 0 {
+                    continue;
+                }
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
@@ -281,8 +344,11 @@ fn reader_thread(
                 }
             }
             shared.closed(id);
-        })
-        .map(|_| ())
+        })?;
+    Ok(ReaderStop {
+        stop: Some(stop),
+        handle: Some(handle),
+    })
 }
 
 fn writer_thread(
@@ -446,6 +512,55 @@ mod tests {
             within(5, || link.running().as_deref() == Some("sleep")),
             "{:?}",
             link.running()
+        );
+    }
+
+    /// After the stop no byte from the master reaches the surface: the keeper
+    /// reads them instead.
+    #[test]
+    fn a_stopped_reader_takes_no_more_output() {
+        let shared = Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            cols: 40,
+            rows: 12,
+            ..SurfaceDesc::default()
+        };
+        let surface = Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = PtyLink::spawn(Arc::clone(&surface), &desc, shared).expect("spawn");
+        let shown = |surface: &term_vt::Surface| {
+            let mut render = term_vt::RenderState::new(surface);
+            render.update();
+            (0..render.lines())
+                .map(|line| render.text_row(line))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let wait_for = |needle: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !shown(&surface).contains(needle) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{needle:?} never reached the surface: {:?}",
+                    shown(&surface)
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        link.input
+            .send(b"echo $((6*7))\r".to_vec())
+            .expect("write");
+        wait_for("42");
+        link.stop_reader();
+        link.input
+            .send(b"echo $((6*7+1))\r".to_vec())
+            .expect("write");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !shown(&surface).contains("43"),
+            "a stopped reader took output: {:?}",
+            shown(&surface)
         );
     }
 

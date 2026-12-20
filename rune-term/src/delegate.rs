@@ -968,8 +968,13 @@ pub(crate) fn handover_all() {
         return;
     };
     let active = shared.active_surface();
-    let links: Vec<(SurfaceId, crate::link::PtyLink)> =
+    let mut links: Vec<(SurfaceId, crate::link::PtyLink)> =
         shared.links.lock().expect("links").drain().collect();
+    // No byte may move behind a snapshot: every reader stops first, and the
+    // keepers read from there.
+    for (_, link) in links.iter_mut() {
+        link.stop_reader();
+    }
     for (id, mut link) in links {
         let (grid, offset) = link.snapshot();
         let Some((master, shell)) = link.hand_over() else {
@@ -2191,13 +2196,36 @@ mod tests {
 mod pty_tests {
     use super::*;
 
-    /// The quit event, where the handover notes are made once.
+    /// The quit event, one of the places the handover notes are made.
     fn quit(model: &mut Model) {
         model.shared.push(HostEvent::Quit);
         poll(model, 0.0, &mut Tx::default());
     }
     use crate::model;
     use std::time::{Duration, Instant};
+
+    /// A quit request makes the notes too: a Cmd-Q or a window close would
+    /// otherwise hand over a mode of 0 and no tab tree.
+    #[test]
+    fn a_quit_request_makes_the_notes() {
+        let mut model = crate::model::init();
+        setup(&mut model, std::sync::Arc::new(|| {}));
+        let surface = model
+            .terminal
+            .focus_primary()
+            .expect("a surface")
+            .surface
+            .id();
+        model
+            .terminal
+            .focus_primary_mut()
+            .expect("a surface")
+            .surface
+            .inject_output(b"\x1b[?1000h");
+        assert_eq!(model.shared.mode_of(surface), 0, "nothing noted yet");
+        let _ = crate::app::before_quit(&mut model, &mut Tx::default());
+        assert_ne!(model.shared.mode_of(surface), 0, "the state was noted");
+    }
 
     /// The local cwd source: the foreground process's cwd on the pane's
     /// pty, no OSC 7 needed — what the grouped caption shows.

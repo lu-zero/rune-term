@@ -78,6 +78,7 @@ pub fn app() -> App<Model> {
     App::new(spec())
         .compositor(GridCompositor::default())
         .on_ime(ime::on_ime)
+        .on_quit_request(before_quit)
         .on_popup_menu(|model: &mut Model, request, tx| {
             let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
             if let Some(w) = model.window_mut(window) {
@@ -94,6 +95,16 @@ pub fn app() -> App<Model> {
             }
         })
         .titlebar(Titlebar::new(chrome::TITLEBAR_H))
+}
+
+/// Before any quit, refresh what a hand-over would save: the notes are
+/// otherwise made only for our own Quit event, and a Cmd-Q or a window close
+/// would hand over a mode of 0 and no tab tree.
+pub(crate) fn before_quit(model: &mut Model, _tx: &mut Tx) -> rune::QuitResponse {
+    #[cfg(feature = "pty")]
+    crate::delegate::refresh_handover_notes(model, 0);
+    let _ = model;
+    rune::QuitResponse::Quit
 }
 
 fn spec() -> AppSpec<Model> {
