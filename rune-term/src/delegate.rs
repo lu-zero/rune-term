@@ -515,6 +515,19 @@ impl Shared {
             .insert(id, (input, pane));
     }
 
+    /// Send a named key to a mux pane, so the multiplexer encodes it for the
+    /// pane's own terminal type. False when the surface is not a mux pane or
+    /// the command could not be queued.
+    pub(crate) fn send_mux_key(&self, id: SurfaceId, name: &str) -> bool {
+        let input = self.mux_input.lock().expect("mux input");
+        let Some((sender, pane)) = input.get(&id) else {
+            return false;
+        };
+        sender
+            .send(term_mux::tmux::send_key(*pane, name).into_bytes())
+            .is_ok()
+    }
+
     pub(crate) fn push_mux(
         &self,
         group: crate::chrome::TabGroupId,

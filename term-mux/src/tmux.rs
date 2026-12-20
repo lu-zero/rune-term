@@ -9,7 +9,8 @@ mod client;
 
 pub use client::{
     capture, kill_pane, kill_window, new_window, panes, passthrough, refresh_client, resize_pane,
-    select, select_layout, send_keys, sizes, split_window, Client, Update, Window, LIST_WINDOWS,
+    select, select_layout, send_key, send_keys, sizes, split_window, Client, Update, Window,
+    LIST_WINDOWS,
     SHOW_OPTIONS,
 };
 

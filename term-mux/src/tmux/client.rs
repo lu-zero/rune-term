@@ -302,6 +302,12 @@ pub fn passthrough(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// One key by tmux's name, so the multiplexer encodes it for the pane's own
+/// terminal type instead of taking the client's bytes literally.
+pub fn send_key(pane: u32, name: &str) -> String {
+    format!("send-keys -t %{pane} {name}\n")
+}
+
 /// Input for a pane, as hex so no byte is taken for tmux syntax. Long input is
 /// several commands.
 pub fn send_keys(pane: u32, bytes: &[u8]) -> String {
@@ -577,6 +583,11 @@ mod tests {
             panic!("a close is a new window list");
         };
         assert!(windows.is_empty());
+    }
+
+    #[test]
+    fn a_named_key_is_left_for_the_multiplexer_to_encode() {
+        assert_eq!(send_key(3, "S-Home"), "send-keys -t %3 S-Home\n");
     }
 
     #[test]

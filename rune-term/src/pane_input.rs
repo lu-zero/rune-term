@@ -363,6 +363,24 @@ fn deliver(
     else {
         return false;
     };
+    // A mux is the pane's terminal and has the terminfo Home/End, arrows and
+    // F-keys belong to, so it encodes a named key for the pane's own TERM
+    // instead of taking ours literally. Kitty sequences are already
+    // unambiguous and stay bytes.
+    if mapped.action != term_input::KeyAction::Release
+        && !mapped.composing
+        && model.shared.is_mux(surface)
+        && model
+            .terminal
+            .get(surface)
+            .is_some_and(|host| host.surface.kitty_flags().is_empty())
+    {
+        if let Some(name) = mux_key_name(mapped.key, mapped.mods) {
+            if model.shared.send_mux_key(surface, &name) {
+                return true;
+            }
+        }
+    }
     // A remote TUI cannot read the user's clipboard itself. When a program is
     // in front, inject a clipboard image; every other Ctrl+V stays a key so
     // the program's own text/image paste handling still runs.
@@ -398,6 +416,41 @@ fn deliver(
         tx.wake_after(Duration::ZERO);
     }
     wrote || rang
+}
+
+/// The multiplexer's name for a key whose legacy bytes come from terminfo,
+/// so the mux encodes it for the pane's terminal rather than the client's.
+fn mux_key_name(key: Option<term_input::Key>, mods: term_input::Modifiers) -> Option<String> {
+    use term_input::{Key, Modifiers};
+    if mods.contains(Modifiers::SUPER) {
+        return None;
+    }
+    let name = match key? {
+        Key::Up => "Up".to_owned(),
+        Key::Down => "Down".to_owned(),
+        Key::Left => "Left".to_owned(),
+        Key::Right => "Right".to_owned(),
+        Key::Home => "Home".to_owned(),
+        Key::End => "End".to_owned(),
+        Key::PageUp => "PPage".to_owned(),
+        Key::PageDown => "NPage".to_owned(),
+        Key::Insert => "IC".to_owned(),
+        Key::Delete => "DC".to_owned(),
+        Key::F(n) if (1..=12).contains(&n) => format!("F{n}"),
+        _ => return None,
+    };
+    let mut out = String::new();
+    for (bit, prefix) in [
+        (Modifiers::CTRL, "C-"),
+        (Modifiers::ALT, "M-"),
+        (Modifiers::SHIFT, "S-"),
+    ] {
+        if mods.contains(bit) {
+            out.push_str(prefix);
+        }
+    }
+    out.push_str(&name);
+    Some(out)
 }
 
 fn handle_app_chord(
@@ -522,6 +575,70 @@ mod tests {
             rune::Mods::default()
         ));
         assert_eq!(model.shared.take_output(), b"a");
+    }
+
+    fn route_to_mux(model: &mut Model) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let surface = model.terminal.focus_primary().unwrap().surface.id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        model.shared.route_to_mux(surface, tx, 7);
+        rx
+    }
+
+    #[test]
+    fn a_mux_pane_gets_named_keys_and_text_stays_bytes() {
+        let mut model = host();
+        let rx = route_to_mux(&mut model);
+        assert!(press(
+            &mut model,
+            Code::Home,
+            rune::Mods::default(),
+            None,
+            rune::Mods::default()
+        ));
+        assert_eq!(rx.try_recv().unwrap(), b"send-keys -t %7 Home\n");
+        assert!(press(
+            &mut model,
+            Code::KeyA,
+            rune::Mods::default(),
+            Some("a"),
+            rune::Mods::default()
+        ));
+        assert_eq!(rx.try_recv().unwrap(), b"send-keys -t %7 -H 61\n");
+    }
+
+    #[test]
+    fn a_kitty_pane_keeps_its_own_encoding() {
+        let mut model = host();
+        let rx = route_to_mux(&mut model);
+        model
+            .terminal
+            .focus_primary_mut()
+            .unwrap()
+            .surface
+            .inject_output(b"\x1b[>1u");
+        assert!(press(
+            &mut model,
+            Code::ArrowRight,
+            rune::Mods::default(),
+            None,
+            rune::Mods::default()
+        ));
+        assert_eq!(rx.try_recv().unwrap(), b"send-keys -t %7 -H 1b 5b 43\n");
+    }
+
+    #[test]
+    fn mux_key_names_carry_modifiers_and_skip_super() {
+        use term_input::{Key, Modifiers};
+        assert_eq!(
+            mux_key_name(Some(Key::F(5)), Modifiers::CTRL | Modifiers::SHIFT).as_deref(),
+            Some("C-S-F5")
+        );
+        assert_eq!(
+            mux_key_name(Some(Key::Left), Modifiers::ALT).as_deref(),
+            Some("M-Left")
+        );
+        assert_eq!(mux_key_name(Some(Key::Char('a')), Modifiers::empty()), None);
+        assert_eq!(mux_key_name(Some(Key::Home), Modifiers::SUPER), None);
     }
 
     #[test]

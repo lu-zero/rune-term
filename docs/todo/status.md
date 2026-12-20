@@ -258,7 +258,10 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       lists, other than those already attached here. The session is a tab
       group, each window a tab, each pane a surface fed in tmux's order, with
       panes that predate the client redrawn from `capture-pane`. Keys go back
-      as `send-keys -H`. The size goes as `refresh-client -C`, and focus as
+      as `send-keys -H`, except the keys terminfo defines (arrows, Home/End,
+      paging, Ins/Del, F1-F12): those go as tmux key names, so the multiplexer
+      encodes them for the pane's own TERM, whose `khome`/`kend` need not be
+      the client terminal's. The size goes as `refresh-client -C`, and focus as
       `select-window` and `select-pane`. A new tab in the group is
       `new-window`, and the menu splits. Closing a tab hides its window, and
       the menu shows it again from a Hidden Windows submenu, by window index.

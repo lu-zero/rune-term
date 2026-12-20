@@ -1289,6 +1289,11 @@ impl Surface {
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The kitty keyboard flags the running program has enabled.
+    pub fn kitty_flags(&self) -> term_input::KittyFlags {
+        kitty_flags(self.terminal.lock().keyboard_mode())
+    }
+
     /// Encode and send a key event; false when it sends nothing.
     pub fn key(&self, event: &KeyEvent) -> bool {
         // The encoding depends on terminal state the embedder does not track,
