@@ -277,6 +277,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 modes,
                 texts,
                 ssh: mux.target.ssh.clone(),
+                profile: Some(mux.profile.clone()),
             })
         })
         .collect()
@@ -330,6 +331,9 @@ pub(crate) fn restore_saved(model: &mut Model) {
             Ok(group) => {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                     mux.restored = true;
+                    if let Some(profile) = saved.profile.clone() {
+                        mux.profile = profile;
+                    }
                     mux.saved_index = (saved.index != usize::MAX).then_some(saved.index);
                     mux.saved_modes = saved
                         .modes
@@ -1551,12 +1555,15 @@ fn open_pane(
     let saved_text = mux.saved_text.remove(&pane);
     model.shared.route_to_mux(id, mux.input.clone(), pane);
     let mut panes = mux.panes.lock().expect("panes");
+    // Modes before the capture: a program on the alternate screen handed its
+    // cells over on that screen, so the switch comes first or ?1049h clears
+    // what was just written (the same order as open_adopted).
+    if let Some((mode, kitty)) = saved {
+        surface.restore_input_modes(mode, kitty);
+    }
     if let Some(early) = panes.early.remove(&pane) {
         surface.inject_output(&early);
         model.shared.raise(id);
-    }
-    if let Some((mode, kitty)) = saved {
-        surface.restore_input_modes(mode, kitty);
     }
     panes.live.insert(pane, surface);
     panes.sizes.insert(pane, (cols, rows));

@@ -956,7 +956,11 @@ pub(crate) fn handover_all() {
     let Some(shared) = PUBLISHED.lock().expect("harness").clone() else {
         return;
     };
-    crate::session_state::save(&shared.sessions());
+    // Only a quit that refreshed the notes knows the sessions; an empty
+    // default would wipe the file for the next launch.
+    if shared.handover_refreshes.load(Ordering::Relaxed) > 0 {
+        crate::session_state::save(&shared.sessions());
+    }
     if !crate::handover::requested() {
         return;
     }

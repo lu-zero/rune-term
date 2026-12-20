@@ -47,6 +47,10 @@ pub(crate) struct SavedSession {
     /// The ssh options the profile adds, before the host.
     #[serde(default)]
     pub ssh: Vec<String>,
+    /// The profile the group was opened with, so its font, theme and close
+    /// behavior come back.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -88,6 +92,7 @@ mod tests {
         assert!(saved.modes.is_empty());
         assert!(saved.texts.is_empty());
         assert!(!saved.collapsed);
+        assert!(saved.profile.is_none());
     }
 
     #[test]
@@ -115,6 +120,7 @@ mod tests {
                 nested: Some(("3".into(), status)),
             }],
             ssh: vec!["-A".into()],
+            profile: Some("Work".into()),
         };
         let text = serde_json::to_string(&session).expect("serializes");
         let back: SavedSession = serde_json::from_str(&text).expect("reads back");

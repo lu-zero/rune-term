@@ -1691,6 +1691,11 @@ impl Surface {
             out.push_str("\x1b]8;;\x1b\\");
         }
         out.push_str("\x1b[0m");
+        // The dump leaves the cursor after the last written row; put it back
+        // where the program believes it is, or the next line typed appends to
+        // the previous output and a TUI's relative motions start from nowhere.
+        let cursor = grid.cursor.pos;
+        out.push_str(&format!("\x1b[{};{}H", cursor.row.0 + 1, cursor.col.0 + 1));
         out
     }
 
@@ -1930,6 +1935,23 @@ mod tests {
 
     impl SurfaceDelegate for Quiet {
         fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    #[test]
+    fn a_replayed_dump_puts_the_cursor_back() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc::default();
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(b"one\r\ntwo\r\nthree");
+        let cursor = |surface: &Surface| {
+            let mut render = RenderState::new(surface);
+            render.update();
+            render.cursor()
+        };
+        let was = cursor(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        assert_eq!(cursor(&b), was, "the cursor survives the replay");
     }
 
     #[test]
