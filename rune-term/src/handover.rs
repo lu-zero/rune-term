@@ -1136,7 +1136,9 @@ mod tests {
             let fd = wait_for_master(stream.as_raw_fd()).expect("the master");
             drop(unsafe { File::from_raw_fd(fd) });
         }
-        let adopted = within(5, || adopt_all(&dir).pop());
+        // The keeper needs a moment to be back in its accept loop.
+        std::thread::sleep(Duration::from_millis(100));
+        let adopted = within(10, || adopt_all(&dir).pop());
         assert!(adopted.is_some(), "the keeper served a second adopter");
         let _ = fs::remove_dir_all(&dir);
     }

@@ -926,10 +926,10 @@ pub(crate) fn open_adopted(
         set_query_palette(model, &surface, profile);
         model.shared.note_profile(id, profile.clone());
     }
-    // Modes before the grid: a program on the alternate screen hands its
-    // cells over on that screen, so the switch must happen before the
-    // replay, or ?1049h clears what was just written.
-    surface.restore_modes(ad.mode);
+    // Modes before the grid, except the alternate screen: the grid dump
+    // carries both screens and switches itself, and a replayed ?1049h would
+    // swap back and clear what was just written.
+    surface.restore_modes_without_alt(ad.mode);
     surface.inject_output(&ad.scrollback);
     surface.inject_output(&ad.blob);
     surface.scroll(ad.offset as i32);

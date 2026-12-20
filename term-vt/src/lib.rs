@@ -842,6 +842,115 @@ fn mode_kitty_flags(mode: Mode) -> u8 {
     flags.bits()
 }
 
+/// Appends `grid`'s history and screen rows to `out`, from its first row
+/// with content to its last, styles and links included.
+fn dump_grid(grid: &rio_vt::crosswords::grid::Grid<Square>, history: i32, rows: i32, out: &mut String) {
+    use rio_vt::crosswords::grid::{Dimensions, GridSquare};
+    use rio_vt::crosswords::square::{CellFlags, Wide};
+
+    let cols = grid.columns();
+    out.push_str("\x1b[0m");
+    let mut style = Style::default();
+    let mut link: Option<String> = None;
+
+    // Trim trailing all-empty screen rows, like dump().
+    let mut last = rows - 1;
+    'trim: while last > -history {
+        let row = &grid[Line(last)];
+        for col in 0..cols {
+            if !row[PosColumn(col)].is_empty() {
+                break 'trim;
+            }
+        }
+        last -= 1;
+    }
+
+    // Blank rows before the first content are nothing to restore - a cleared
+    // screen is all of them - so the replay starts at the first line that has
+    // something.
+    let first = (-history..=last)
+        .find(|&line| {
+            let row = &grid[Line(line)];
+            (0..cols).any(|col| !row[PosColumn(col)].is_empty())
+        })
+        .unwrap_or(last);
+    // A screen whose content starts below the top is written from its own
+    // row, or the replay would shift it up. With history above it, the rows
+    // are written in order and scroll in as they did.
+    if first > 0 {
+        out.push_str(&format!("\x1b[{};1H", first + 1));
+    }
+    for line in first..=last {
+        let row = &grid[Line(line)];
+        let wrapped = row[PosColumn(cols - 1)]
+            .cell_flags()
+            .contains(CellFlags::WRAPLINE);
+
+        // Within a row, drop the trailing run of default empty cells
+        // (unless the row wraps, where every cell is content).
+        let mut end = cols;
+        if !wrapped {
+            while end > 0 {
+                if !row[PosColumn(end - 1)].is_empty() {
+                    break;
+                }
+                end -= 1;
+            }
+        }
+
+        for col in 0..end {
+            let square = row[PosColumn(col)];
+            match square.wide() {
+                Wide::Spacer | Wide::LeadingSpacer => continue,
+                _ => {}
+            }
+
+            let cell_style = grid.style_of(&square);
+            if cell_style != style {
+                rio_vt::crosswords::formatter::write_sgr(out, &cell_style);
+                style = cell_style;
+            }
+
+            let cell_link = square
+                .extras_id_checked()
+                .and_then(|id| grid.extras_table.get(id))
+                .and_then(|extras| extras.hyperlink.as_ref())
+                .map(|h| h.uri().to_string());
+            if cell_link != link {
+                match &cell_link {
+                    Some(uri) => {
+                        out.push_str("\x1b]8;;");
+                        out.push_str(uri);
+                        out.push_str("\x1b\\");
+                    }
+                    None => out.push_str("\x1b]8;;\x1b\\"),
+                }
+                link = cell_link;
+            }
+
+            let c = square.c();
+            out.push(if c == '\0' { ' ' } else { c });
+            if let Some(extras) = square
+                .extras_id_checked()
+                .and_then(|id| grid.extras_table.get(id))
+            {
+                for z in &extras.zerowidth {
+                    out.push(*z);
+                }
+            }
+        }
+
+        if !wrapped && line < last {
+            out.push_str("\r\n");
+        }
+    }
+
+    if link.is_some() {
+        out.push_str("\x1b]8;;\x1b\\");
+    }
+    out.push_str("\x1b[0m");
+}
+
 impl Surface {
     /// A surface over `pty`, which this crate reads and writes on its own
     /// threads: [`Engine::create_surface`] spawns it and
@@ -1164,6 +1273,12 @@ impl Surface {
         if !out.is_empty() {
             self.inject_output(out.as_bytes());
         }
+    }
+
+    /// Replay `mode` except the alternate screen, which [`Self::serialize`]
+    /// carries itself: both screens, and the switch between them.
+    pub fn restore_modes_without_alt(&self, mode: u32) {
+        self.restore_modes(mode & !Mode::ALT_SCREEN.bits());
     }
 
     /// Replay modes saved by [`Self::input_modes`] into a fresh surface.
@@ -1584,129 +1699,70 @@ impl Surface {
     /// same-width terminal (`inject_output`). The style state machine is
     /// reset-then-set per change: verbose but unambiguous.
     pub fn serialize(&self) -> String {
-        use rio_vt::crosswords::grid::{Dimensions, GridSquare};
-        use rio_vt::crosswords::square::{CellFlags, Wide};
-
         let term = self.terminal.lock();
-        let grid = &term.grid;
-        let cols = grid.columns();
+        let alt = term.mode().contains(Mode::ALT_SCREEN);
+        let rows = term.screen_lines() as i32;
+        let mut out = String::new();
+        if alt {
+            use rio_vt::crosswords::grid::Dimensions as _;
+            // Inject this before the alternate-screen mode is replayed: the
+            // switch below is this dump's own, and a second one would swap
+            // back and clear it.
+            // The screen behind is written while it is still the one shown:
+            // the switch to the alternate screen clears it, and a program
+            // that leaves it later must find its content again.
+            let behind = term.inactive_grid();
+            let history = behind.history_size() as i32;
+            dump_grid(behind, history, rows, &mut out);
+            let cursor = behind.cursor.pos;
+            out.push_str(&format!("\x1b[{};{}H", cursor.row.0 + 1, cursor.col.0 + 1));
+            out.push_str("\x1b[?1049h");
+        }
         // A full-screen program's history is not the console's to scroll:
         // only the visible screen comes back, so a restored pane has nothing
         // to scroll behind the program's screen.
-        let history = if term.mode().contains(Mode::ALT_SCREEN) {
-            0
-        } else {
-            term.history_size() as i32
-        };
-        let rows = term.screen_lines() as i32;
+        let history = if alt { 0 } else { term.history_size() as i32 };
+        dump_grid(&term.grid, history, rows, &mut out);
 
-        // Trim trailing all-empty screen rows, like dump().
-        let mut last = rows - 1;
-        'trim: while last > -history {
-            let row = &grid[Line(last)];
-            for col in 0..cols {
-                let square = row[PosColumn(col)];
-                if !square.is_empty() {
-                    break 'trim;
-                }
+        // State the rows do not carry.
+        use rio_vt::crosswords::pos::{CharsetIndex, StandardCharset};
+        let region = term.scroll_region();
+        if region != (Line(0)..Line(rows)) {
+            out.push_str(&format!("\x1b[{};{}r", region.start.0 + 1, region.end.0));
+        }
+        let charsets = term.grid.cursor.charsets;
+        for (index, designator) in [
+            (CharsetIndex::G0, '('),
+            (CharsetIndex::G1, ')'),
+            (CharsetIndex::G2, '*'),
+            (CharsetIndex::G3, '+'),
+        ] {
+            let code = match charsets[index] {
+                StandardCharset::Ascii => 'B',
+                StandardCharset::SpecialCharacterAndLineDrawing => '0',
+            };
+            out.push_str(&format!("\x1b{designator}{code}"));
+        }
+        match term.active_charset() {
+            CharsetIndex::G0 => out.push('\x0f'),
+            CharsetIndex::G1 => out.push('\x0e'),
+            CharsetIndex::G2 => out.push_str("\x1bn"),
+            CharsetIndex::G3 => out.push_str("\x1bo"),
+        }
+        // The kitty stack: Rune restores its current flags, this rebuilds what
+        // is under them so a later pop finds the right entry.
+        let stack = term.keyboard_mode_stack();
+        if let Some((top, below)) = stack.split_last() {
+            for flags in below {
+                out.push_str(&format!("\x1b[>{flags}u"));
             }
-            last -= 1;
+            out.push_str(&format!("\x1b[={top}u"));
         }
 
-        let mut out = String::new();
-        let mut style = Style::default();
-        let mut link: Option<String> = None;
-        out.push_str("\x1b[0m");
-
-        // Blank rows before the first content are nothing to restore - a
-        // cleared screen is all of them - so the replay starts at the first
-        // line that has something.
-        let first = (-history..=last)
-            .find(|&line| {
-                let row = &grid[Line(line)];
-                (0..cols).any(|col| !row[PosColumn(col)].is_empty())
-            })
-            .unwrap_or(last);
-        // A screen whose content starts below the top is written from its
-        // own row, or the replay would shift it up. With history above it,
-        // the rows are written in order and scroll in as they did.
-        if first > 0 {
-            out.push_str(&format!("\x1b[{};1H", first + 1));
-        }
-        for line in first..=last {
-            let row = &grid[Line(line)];
-            let wrapped = row[PosColumn(cols - 1)]
-                .cell_flags()
-                .contains(CellFlags::WRAPLINE);
-
-            // Within a row, drop the trailing run of default empty cells
-            // (unless the row wraps, where every cell is content).
-            let mut end = cols;
-            if !wrapped {
-                while end > 0 {
-                    let square = row[PosColumn(end - 1)];
-                    if !square.is_empty() {
-                        break;
-                    }
-                    end -= 1;
-                }
-            }
-
-            for col in 0..end {
-                let square = row[PosColumn(col)];
-                match square.wide() {
-                    Wide::Spacer | Wide::LeadingSpacer => continue,
-                    _ => {}
-                }
-
-                let cell_style = grid.style_of(&square);
-                if cell_style != style {
-                    rio_vt::crosswords::formatter::write_sgr(&mut out, &cell_style);
-                    style = cell_style;
-                }
-
-                let cell_link = square
-                    .extras_id_checked()
-                    .and_then(|id| grid.extras_table.get(id))
-                    .and_then(|extras| extras.hyperlink.as_ref())
-                    .map(|h| h.uri().to_string());
-                if cell_link != link {
-                    match &cell_link {
-                        Some(uri) => {
-                            out.push_str("\x1b]8;;");
-                            out.push_str(uri);
-                            out.push_str("\x1b\\");
-                        }
-                        None => out.push_str("\x1b]8;;\x1b\\"),
-                    }
-                    link = cell_link;
-                }
-
-                let c = square.c();
-                out.push(if c == '\0' { ' ' } else { c });
-                if let Some(extras) = square
-                    .extras_id_checked()
-                    .and_then(|id| grid.extras_table.get(id))
-                {
-                    for z in &extras.zerowidth {
-                        out.push(*z);
-                    }
-                }
-            }
-
-            if !wrapped && line < last {
-                out.push_str("\r\n");
-            }
-        }
-
-        if link.is_some() {
-            out.push_str("\x1b]8;;\x1b\\");
-        }
-        out.push_str("\x1b[0m");
         // The dump leaves the cursor after the last written row; put it back
         // where the program believes it is, or the next line typed appends to
         // the previous output and a TUI's relative motions start from nowhere.
-        let cursor = grid.cursor.pos;
+        let cursor = term.grid.cursor.pos;
         out.push_str(&format!("\x1b[{};{}H", cursor.row.0 + 1, cursor.col.0 + 1));
         out
     }
@@ -1947,6 +2003,28 @@ mod tests {
 
     impl SurfaceDelegate for Quiet {
         fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    #[test]
+    fn a_replayed_dump_brings_both_screens_back() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc::default();
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(b"primary text\r\n");
+        a.inject_output(b"\x1b[?1049h");
+        a.inject_output(b"alt text");
+        let dump = a.serialize();
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(dump.as_bytes());
+        let row = |surface: &Surface, line: usize| {
+            let mut render = RenderState::new(surface);
+            render.update();
+            render.text_row(line)
+        };
+        // `1049h` keeps the cursor's row, so the alt text sits one row down.
+        assert!(row(&b, 1).contains("alt text"), "{:?}", row(&b, 1));
+        b.inject_output(b"\x1b[?1049l");
+        assert!(row(&b, 0).contains("primary text"), "{:?}", row(&b, 0));
     }
 
     #[test]
