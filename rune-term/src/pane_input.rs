@@ -253,7 +253,7 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
             crate::settings_ui::open_profile(model, &name);
             tx.live_only();
         }
-        "search" => crate::search::toggle(model, window),
+        "search" => crate::search::toggle(model, window, tx),
         "new-tab" => {
             if !crate::mux::open_window(model) {
                 crate::tabs::open(model, window);
@@ -279,7 +279,7 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
 pub fn on_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
     let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
     if crate::search::is_chord(&event.key, event.mods) {
-        crate::search::open(model, window);
+        crate::search::open(model, window, tx);
         return true;
     }
     if tx.focused().is_some() {
@@ -417,7 +417,7 @@ fn handle_app_chord(
     }
     if code == term_input::PhysicalKeyCode::KeyF {
         let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
-        crate::search::open(model, window);
+        crate::search::open(model, window, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::Comma {

@@ -484,7 +484,8 @@ fn name_prompt(prompt: &crate::mux::NamePrompt, window: crate::model::WindowId, 
         })
         .on_submit(move |model: &mut Model, _tx| crate::mux::submit_name(model, window))
         .build(k)
-        .key("session-name");
+        .key("session-name")
+        .autofocus();
     let buttons = row()
         .w_full()
         .gap(8.0)
@@ -3413,6 +3414,10 @@ mod tests {
         let mut rt = Runtime::new(model, view, (800.0, 500.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("session-name").is_some(), "the field is drawn");
+        let mut focused = None;
+        rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+        // The focusable node is the TextInput's inner one, keyed `input`.
+        assert_eq!(focused.as_deref(), Some("input"), "the field takes focus");
         rt.key(rune::KeyEvent {
             key: rune::Key::Text("work".into()),
             mods: rune::Mods::default(),

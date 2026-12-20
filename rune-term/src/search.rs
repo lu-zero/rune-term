@@ -17,9 +17,11 @@ pub struct SearchUi {
 }
 
 impl SearchUi {
-    /// Whether the field is open and focused, so it shows and takes keys.
+    /// Whether the field is up, so it shows. Focus is Rune's and must not be
+    /// able to unmount the field: its sync clears the model flag when the
+    /// field is not chosen, which used to strand the pending focus request.
     pub fn showing(&self) -> bool {
-        self.open && self.query.focused
+        self.open
     }
 }
 
@@ -43,11 +45,13 @@ pub fn shown(model: &Model, window: crate::model::WindowId) -> String {
     }
 }
 
-pub fn open(model: &mut Model, window: crate::model::WindowId) {
+pub fn open(model: &mut Model, window: crate::model::WindowId, tx: &mut rune::Tx) {
     if let Some(w) = model.window_mut(window) {
         w.search.open = true;
         w.search.query.focused = true;
     }
+    // The field mounts on the next frame; this waits for it and focuses it.
+    tx.focus_when_shown("search", false);
 }
 
 pub fn close(model: &mut Model, window: crate::model::WindowId) {
@@ -57,12 +61,16 @@ pub fn close(model: &mut Model, window: crate::model::WindowId) {
     }
 }
 
-pub fn toggle(model: &mut Model, window: crate::model::WindowId) {
-    let was_open = model.window(window).is_some_and(|w| w.search.showing());
-    if was_open {
+pub fn toggle(model: &mut Model, window: crate::model::WindowId, tx: &mut rune::Tx) {
+    let (shown, focused) = model
+        .window(window)
+        .map_or((false, false), |w| (w.search.open, w.search.query.focused));
+    if shown && focused {
         close(model, window);
     } else {
-        open(model, window);
+        // A field that lost focus is reopened, not closed: the chord is how
+        // it comes back.
+        open(model, window, tx);
     }
 }
 
@@ -164,12 +172,39 @@ mod tests {
         assert!(model.shared.take_output().is_empty());
     }
 
+    /// Where the search field's focus is lost, step by step.
+    #[test]
+    fn the_search_field_takes_focus_when_it_opens() {
+        let mut rt = Runtime::new(
+            host(),
+            crate::chrome::view,
+            (800.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|model, tx| {
+            let event = PhysicalInput::Key {
+                key: PhysicalKeyCode::KeyF,
+                mods: chord_mods(),
+                pressed: true,
+                repeat: false,
+                text: None,
+                consumed_mods: Mods::default(),
+            };
+            assert!(crate::pane_input::on_physical(model, &event, tx));
+        });
+        rt.frame(0.0);
+        let mut focused = None;
+        rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+        assert_eq!(focused.as_deref(), Some("search"), "the field takes focus");
+    }
+
     #[test]
     fn the_search_action_reopens_a_field_that_lost_focus() {
         let mut model = host();
-        open(&mut model, 0);
+        open(&mut model, 0, &mut Tx::default());
         model.window_mut(0).unwrap().search.query.focused = false;
-        toggle(&mut model, 0);
+        toggle(&mut model, 0, &mut Tx::default());
         let search = &model.window(0).unwrap().search;
         assert!(search.open, "the search closed instead of reopening");
         assert!(
@@ -181,8 +216,8 @@ mod tests {
     #[test]
     fn the_search_action_closes_a_focused_field() {
         let mut model = host();
-        open(&mut model, 0);
-        toggle(&mut model, 0);
+        open(&mut model, 0, &mut Tx::default());
+        toggle(&mut model, 0, &mut Tx::default());
         let search = &model.window(0).unwrap().search;
         assert!(!search.open, "the focused search stayed open");
         assert!(!search.query.focused, "the closed field kept focus");
