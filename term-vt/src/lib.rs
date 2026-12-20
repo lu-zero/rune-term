@@ -1621,6 +1621,12 @@ impl Surface {
                 (0..cols).any(|col| !row[PosColumn(col)].is_empty())
             })
             .unwrap_or(last);
+        // A screen whose content starts below the top is written from its
+        // own row, or the replay would shift it up. With history above it,
+        // the rows are written in order and scroll in as they did.
+        if first > 0 {
+            out.push_str(&format!("\x1b[{};1H", first + 1));
+        }
         for line in first..=last {
             let row = &grid[Line(line)];
             let wrapped = row[PosColumn(cols - 1)]
@@ -1935,6 +1941,50 @@ mod tests {
 
     impl SurfaceDelegate for Quiet {
         fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    #[test]
+    fn a_replayed_dump_keeps_rows_where_they_were() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 20,
+            rows: 6,
+            ..SurfaceDesc::default()
+        };
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(b"\r\n\r\nhello");
+        let shown = |surface: &Surface| {
+            let mut render = RenderState::new(surface);
+            render.update();
+            let rows: Vec<String> = (0..render.lines()).map(|line| render.text_row(line)).collect();
+            (rows, render.cursor())
+        };
+        let was = shown(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        assert_eq!(shown(&b), was, "rows and cursor replay where they were");
+    }
+
+    #[test]
+    fn a_replayed_dump_keeps_history() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 10,
+            rows: 3,
+            ..SurfaceDesc::default()
+        };
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let shown = |surface: &Surface| {
+            let mut render = RenderState::new(surface);
+            render.update();
+            let rows: Vec<String> = (0..render.lines()).map(|line| render.text_row(line)).collect();
+            (rows, render.cursor())
+        };
+        let was = shown(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        assert_eq!(shown(&b), was, "the visible rows come back over the history");
     }
 
     #[test]
