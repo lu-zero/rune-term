@@ -267,6 +267,8 @@ pub(crate) fn adopt(model: &mut Model) {
 
     // (the surface a tab sorts by, the shell focused in it)
     let mut order: Vec<(SurfaceId, Option<u32>)> = Vec::new();
+    // Each restored tab's first surface and strip index, for the settle pass.
+    let mut restore: Vec<(SurfaceId, usize)> = Vec::new();
     for (at, mut group) in groups.into_iter().enumerate() {
         let initial = at == 0;
         // The keeper records the window the tab was in, but until Rune can
@@ -291,6 +293,7 @@ pub(crate) fn adopt(model: &mut Model) {
             let mut first_pane = true;
             while let Some(ad) = group.pop() {
                 let shell = ad.shell;
+                let index = ad.index;
                 let initial_pane = initial && first_pane && model.terminal.focus_primary().is_none();
                 first_pane = false;
                 if initial_pane {
@@ -299,6 +302,9 @@ pub(crate) fn adopt(model: &mut Model) {
                     let status = ad.status.clone();
                     let id = delegate::open_adopted(model, PANE_MARK, ad);
                     order.push((id, focused_shell));
+                    if index != usize::MAX {
+                        restore.push((id, index));
+                    }
                     crate::chrome_view::attach_initial(model, 0, id);
                     let active = model.active(0);
                     if let Some(tab) = model.window_mut(0).and_then(|w| w.tabs.get_mut(active)) {
@@ -318,6 +324,9 @@ pub(crate) fn adopt(model: &mut Model) {
                         if let Some(tab) = model.window(saved_window).and_then(|w| w.tabs.last()) {
                             if let Some(surface) = crate::tabs::surface_of(tab) {
                                 order.push((surface, Some(shell)));
+                                if index != usize::MAX {
+                                    restore.push((surface, index));
+                                }
                             }
                         }
                     }
@@ -329,6 +338,7 @@ pub(crate) fn adopt(model: &mut Model) {
         // A split tab: rebuild the tree from the shape. The keepers that
         // died are already pruned from it.
         let shape = shape.expect("a multi-leaf shape");
+        let saved_index = group.first().map_or(usize::MAX, |ad| ad.index);
         let mut kept: std::collections::BTreeMap<u32, Adopted> =
             group.drain(..).map(|ad| (ad.leaf, ad)).collect();
         let Some((root, focused_surface)) = open_split(model, &shape, &mut kept, initial) else {
@@ -382,6 +392,12 @@ pub(crate) fn adopt(model: &mut Model) {
             window.active = last;
         }
         order.push((focused_surface, focused_shell));
+        let tab_surface = model
+            .window(saved_window)
+            .and_then(|window| crate::tabs::surface_of(&window.tabs[window.active]));
+        if let (Some(surface), true) = (tab_surface, saved_index != usize::MAX) {
+            restore.push((surface, saved_index));
+        }
     }
 
     // The tab holding the pane the old instance focused, else where the
@@ -410,6 +426,9 @@ pub(crate) fn adopt(model: &mut Model) {
             .iter()
             .position(|tab| crate::tabs::surfaces_of(&tab.root).contains(&surface))
     });
+    if let Some(window_state) = model.window_mut(0) {
+        window_state.restore = restore;
+    }
     if let Some(index) = at {
         model.set_active(window, index);
         // The active tab's profile decides the font and theme at startup.

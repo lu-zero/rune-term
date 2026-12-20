@@ -148,9 +148,11 @@ pub(crate) struct Mux {
     retries: u32,
     /// The session's name once the multiplexer reports it.
     session: Option<String>,
-    /// Where the group's tab block sat before the restart, until its first
-    /// tab is placed.
+    /// Where the group's tab block sat before the restart, until the strip
+    /// settles.
     saved_index: Option<usize>,
+    /// Its block has not been placed yet; the strip settles when it is.
+    settling: bool,
     /// The group window whose tab was active, until it exists again.
     saved_active: Option<u32>,
     /// The profile its tabs take.
@@ -353,6 +355,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
                     mux.hidden = saved.hidden.iter().copied().collect();
                     mux.saved_active = saved.active;
                     mux.saved_index = (saved.index != usize::MAX).then_some(saved.index);
+                    mux.settling = true;
                     mux.saved_modes = saved
                         .modes
                         .iter()
@@ -850,6 +853,7 @@ fn attach_via(
         retries: 0,
         session: None,
         saved_index: None,
+        settling: false,
         saved_active: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
@@ -1294,24 +1298,72 @@ fn tab_of(
 
 /// One tab per shown window, each tree rebuilt from tmux's layout. The
 /// selected tab stays selected when tabs before it come or go.
-/// Where a restored group's tab block starts: the index it had before the
-/// restart, once, when the block has no tabs yet. After that the block grows
-/// in place and this is None.
-fn group_position(
-    model: &mut Model,
-    at: crate::model::WindowId,
-    index: usize,
-    group: TabGroupId,
-) -> Option<usize> {
-    let has_tabs = model
-        .window(at)
-        .is_some_and(|window| window.tabs.iter().any(|tab| tab.group == Some(group)));
-    if has_tabs {
-        return None;
+/// Puts restored tabs in the strip order they had, once their blocks exist:
+/// a group's tabs by its saved index plus their offset, a local tab by its own
+/// index. Stable, so tabs with no key keep their order at the end.
+fn settle_restore(model: &mut Model, at: crate::model::WindowId) {
+    let Some(window) = model.window(at) else {
+        return;
+    };
+    let mut offsets: HashMap<TabGroupId, usize> = HashMap::new();
+    let mut keyed: Vec<(Option<usize>, Tab)> = Vec::with_capacity(window.tabs.len());
+    let mut any = false;
+    for tab in &window.tabs {
+        let offset = tab.group.map(|group| {
+            let offset = *offsets.entry(group).or_default();
+            offsets.insert(group, offset + 1);
+            offset
+        });
+        let key = match (tab.group, offset) {
+            (Some(group), Some(offset)) => model
+                .muxes
+                .iter()
+                .find(|mux| mux.group == group)
+                .and_then(|mux| mux.saved_index)
+                .map(|base| base + offset),
+            _ => crate::tabs::surface_of(tab).and_then(|surface| {
+                window
+                    .restore
+                    .iter()
+                    .find(|(known, _)| *known == surface)
+                    .map(|(_, index)| *index)
+            }),
+        };
+        any |= key.is_some();
+        keyed.push((key, tab.clone()));
     }
-    let saved = model.muxes[index].saved_index.take()?;
-    let len = model.window(at).map_or(0, |window| window.tabs.len());
-    Some(saved.min(len))
+    if !any {
+        return;
+    }
+    let active = window
+        .tabs
+        .get(window.active)
+        .and_then(crate::tabs::surface_of);
+    keyed.sort_by_key(|(key, _)| key.unwrap_or(usize::MAX));
+    let tabs: Vec<Tab> = keyed.into_iter().map(|(_, tab)| tab).collect();
+    let position = active.and_then(|surface| {
+        tabs.iter()
+            .position(|tab| crate::tabs::surface_of(tab) == Some(surface))
+    });
+    if let Some(window) = model.window_mut(at) {
+        window.tabs = tabs;
+        if let Some(position) = position {
+            window.active = position;
+        }
+    }
+    if model.muxes.iter().all(|mux| !mux.settling) {
+        clear_restore_keys(model);
+    }
+}
+
+/// The saved indices are no longer true once every block has settled.
+fn clear_restore_keys(model: &mut Model) {
+    for window in model.windows.values_mut() {
+        window.restore.clear();
+    }
+    for mux in &mut model.muxes {
+        mux.saved_index = None;
+    }
 }
 
 fn sync_tabs(model: &mut Model, index: usize) {
@@ -1411,16 +1463,14 @@ fn sync_tabs(model: &mut Model, index: usize) {
                 tab.focused = focused;
             }
             None => {
-                // Taken here, not before the loop: an empty first listing must
-                // not lose the saved index.
-                let position = group_position(model, at, index, group).unwrap_or_else(|| {
+                let position = {
                     let window = model.window(at).expect("a window");
                     window
                         .tabs
                         .iter()
                         .rposition(|tab| tab.group == Some(group))
                         .map_or(window.tabs.len(), |last| last + 1)
-                });
+                };
                 let profile = model.muxes[index].profile.clone();
                 model.window_mut(at).expect("a window").tabs.insert(
                     position,
@@ -1439,6 +1489,10 @@ fn sync_tabs(model: &mut Model, index: usize) {
                 );
             }
         }
+    }
+    // The block is in; put every restored tab back in the strip order it had.
+    if std::mem::take(&mut model.muxes[index].settling) {
+        settle_restore(model, at);
     }
     // A rebuilt tab takes its title and status from what its panes last
     // reported: the surfaces may be fresh ones, but open_pane restored their
@@ -2977,6 +3031,7 @@ pub(crate) fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<V
         retries: 0,
         session: None,
         saved_index: None,
+        settling: false,
         saved_active: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
@@ -4092,6 +4147,46 @@ mod tests {
         assert_eq!(label(&model, a), "work@box", "alone again");
     }
 
+    /// Restored blocks end in their saved order whatever order the listings
+    /// arrive in, and the saved keys are dropped once every block settled.
+    #[test]
+    fn restored_blocks_keep_their_order_whatever_arrives_first() {
+        let mut model = model();
+        let (a, _) = attach_by_hand(&mut model);
+        let (b, _) = attach_by_hand(&mut model);
+        let surface = crate::tabs::surface_of(&model.window(0).expect("a window").tabs[0])
+            .expect("a surface");
+        model
+            .window_mut(0)
+            .expect("a window")
+            .restore
+            .push((surface, 2));
+        for (group, index) in [(a, 0), (b, 1)] {
+            let mux = model
+                .muxes
+                .iter_mut()
+                .find(|mux| mux.group == group)
+                .expect("the mux");
+            mux.saved_index = Some(index);
+            mux.settling = true;
+        }
+        // B's listing arrives first, A's second.
+        push(&mut model, b, Update::Windows(vec![window(0, 0, true)]));
+        push(&mut model, a, Update::Windows(vec![window(0, 0, true)]));
+        let groups: Vec<Option<TabGroupId>> = model
+            .window(0)
+            .expect("a window")
+            .tabs
+            .iter()
+            .map(|tab| tab.group)
+            .collect();
+        assert_eq!(groups, [Some(a), Some(b), None], "the saved strip order");
+        assert!(
+            model.muxes.iter().all(|mux| mux.saved_index.is_none()),
+            "the keys are dropped once settled"
+        );
+    }
+
     /// A restored group comes back on the tmux window that was active.
     #[test]
     fn a_restored_group_takes_its_saved_active_window() {
@@ -4113,34 +4208,6 @@ mod tests {
         assert!(model.muxes[index].saved_active.is_none(), "taken once");
     }
 
-    /// A restored group's block starts at the index it had, once; after
-    /// that the block grows in place.
-    #[test]
-    fn a_restored_group_starts_at_its_saved_index() {
-        let mut model = model();
-        let (group, _rx) = attach_by_hand(&mut model);
-        let index = model
-            .muxes
-            .iter()
-            .position(|mux| mux.group == group)
-            .expect("the mux");
-        model.muxes[index].saved_index = Some(0);
-        assert_eq!(group_position(&mut model, 0, index, group), Some(0));
-        assert_eq!(
-            group_position(&mut model, 0, index, group),
-            None,
-            "placed once"
-        );
-        model.muxes[index].saved_index = Some(0);
-        let mut tab = model.window(0).expect("a window").tabs[0].clone();
-        tab.group = Some(group);
-        model.window_mut(0).expect("a window").tabs.push(tab);
-        assert_eq!(
-            group_position(&mut model, 0, index, group),
-            None,
-            "with a tab of its own the block grows in place"
-        );
-    }
 
     /// A host nothing answers on says so where the menu can show it.
     #[test]

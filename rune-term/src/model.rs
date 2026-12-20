@@ -35,6 +35,9 @@ pub struct Window {
     pub(crate) strip: crate::tabs::StripGesture,
     pub(crate) menu_shape: Option<(crate::menu::Shape, Vec<crate::mux::MenuTree>)>,
     pub(crate) menu_built: Option<std::time::Instant>,
+    /// Restored tabs by their first surface, with the index each had before
+    /// the restart, until the strip settles.
+    pub(crate) restore: Vec<(term_vt::SurfaceId, usize)>,
     /// The caret's vertical tab panel is open in this window.
     pub vertical_tabs_open: bool,
     /// The panel's search field, filtering its rows by title and caption.
@@ -59,6 +62,7 @@ impl Window {
             strip: crate::tabs::StripGesture::Idle,
             menu_shape: None,
             menu_built: None,
+            restore: Vec::new(),
             vertical_tabs_open: false,
             tab_search: rune::TextEdit::new(""),
         }
