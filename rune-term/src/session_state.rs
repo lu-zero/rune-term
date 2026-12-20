@@ -51,6 +51,9 @@ pub(crate) struct SavedSession {
     /// behavior come back.
     #[serde(default)]
     pub profile: Option<String>,
+    /// tmux windows whose tabs were hidden, so they stay hidden.
+    #[serde(default)]
+    pub hidden: Vec<u32>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -106,6 +109,7 @@ mod tests {
         assert!(saved.texts.is_empty());
         assert!(!saved.collapsed);
         assert!(saved.profile.is_none());
+        assert!(saved.hidden.is_empty());
     }
 
     fn one() -> SavedSession {
@@ -133,6 +137,7 @@ mod tests {
             }],
             ssh: vec!["-A".into()],
             profile: Some("Work".into()),
+            hidden: vec![1],
         }
     }
 

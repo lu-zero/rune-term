@@ -278,6 +278,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 texts,
                 ssh: mux.target.ssh.clone(),
                 profile: Some(mux.profile.clone()),
+                hidden: mux.hidden.iter().copied().collect(),
             })
         })
         .collect()
@@ -334,6 +335,8 @@ pub(crate) fn restore_saved(model: &mut Model) {
                     if let Some(profile) = saved.profile.clone() {
                         mux.profile = profile;
                     }
+                    // Their tabs are not rebuilt at all, as when they were hidden.
+                    mux.hidden = saved.hidden.iter().copied().collect();
                     mux.saved_index = (saved.index != usize::MAX).then_some(saved.index);
                     mux.saved_modes = saved
                         .modes
@@ -2203,9 +2206,18 @@ pub(crate) fn report_restored(model: &mut Model) {
             .filter(|(cols, rows)| *cols > 0 && *rows > 0);
         if let Some((cols, rows)) = size {
             model.muxes[index].reported = Some((cols, rows));
-            let _ = model.muxes[index]
-                .input
-                .send(tmux::refresh_client(cols, rows).into_bytes());
+            let mut commands = tmux::refresh_client(cols, rows);
+            // tmux's attach redraw can arrive before the pane exists; capture
+            // the active window's panes now that the group has a size.
+            {
+                let mux = &model.muxes[index];
+                if let Some(window) = mux.windows.iter().find(|window| window.active) {
+                    for pane in tmux::panes(&window.layout) {
+                        commands.push_str(&tmux::capture(pane));
+                    }
+                }
+            }
+            let _ = model.muxes[index].input.send(commands.into_bytes());
         }
     }
 }
@@ -3248,6 +3260,7 @@ mod tests {
         assert_ne!(model.window(0).unwrap().tabs[active].group, Some(group));
         let sent = drain(&rx);
         assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert!(sent.contains("capture-pane"), "the panes are redrawn: {sent}");
         assert_eq!(model.muxes[0].reported, Some((80, 24)));
         // Once reported, it is the focused report's job again.
         report_restored(&mut model);
