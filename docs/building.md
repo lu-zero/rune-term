@@ -8,6 +8,10 @@
   Wayland or X11 client libraries, fontconfig and dbus may be needed as well,
   depending on the session and the features built. Package names vary by
   distribution.
+- **Local network discovery** (`--features mdns`) lists ssh hosts announced on
+  the local network (`_ssh._tcp` over mDNS) in the Session menu, beside the
+  hosts a profile names. It is off by default, so a normal build opens no
+  network socket of its own.
 - **Headless GPU tests** (`grid_pipeline`, and `headless` without default
   features) render through Rune's GPU backend and need a graphics adapter:
   Metal on macOS, Vulkan or OpenGL drivers on Linux, or a software one such as

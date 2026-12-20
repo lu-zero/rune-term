@@ -53,6 +53,7 @@ fn with_settings_window(mut app: App<Model>) -> App<Model> {
         model.settings = Some(settings.clone());
         model.terminal_handle = Some(menu.clone());
         crate::mux::prefetch(&model);
+        crate::discovery::start();
         term_grid::monospace_families();
         model
     })

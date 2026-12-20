@@ -7,6 +7,7 @@ mod chrome_view;
 pub mod cli;
 mod closing;
 mod delegate;
+mod discovery;
 mod geometry;
 mod grid_pass;
 #[cfg(all(unix, feature = "pty"))]

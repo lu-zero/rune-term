@@ -2414,6 +2414,10 @@ fn remote_hosts(model: &Model) -> Vec<(String, Vec<Target>)> {
     for name in model.config.hosts.keys() {
         hosts.entry(name.clone()).or_default();
     }
+    // Hosts announced on the local network, when the mdns feature is in.
+    for name in crate::discovery::hosts() {
+        hosts.entry(name).or_default();
+    }
     for (host, targets) in hosts.iter_mut() {
         let config = model.config.host(Some(host));
         // Both programs are offered, so one installed on the host shows even
@@ -4053,13 +4057,24 @@ mod tests {
         let mut ids = Vec::new();
         collect_ids(items, &mut ids);
         assert!(ids.iter().any(|id| id.ends_with("@rune-term-test.invalid")), "{ids:?}");
-        let marks = marked(&tree);
+        let marks: Vec<(String, String)> = marked(&tree)
+            .into_iter()
+            .filter(|(id, _)| id.ends_with(&format!("unreachable@{host}")))
+            .collect();
         assert_eq!(marks.len(), 2, "both programs are marked: {marks:?}");
+        assert!(marks.iter().all(|(_, mark)| mark == "offline"), "{marks:?}");
+    }
+
+    /// A host announced on the local network is listed like a named one.
+    #[cfg(feature = "mdns")]
+    #[test]
+    fn a_host_found_on_the_network_is_in_the_menu() {
+        crate::discovery::seed("mdns-test._ssh._tcp.local.", "rune-term-mdns.invalid");
+        let model = crate::model::init();
+        let tree = session_tree(&model);
         assert!(
-            marks
-                .iter()
-                .all(|(id, mark)| id.ends_with(&format!("unreachable@{host}")) && mark == "offline"),
-            "{marks:?}"
+            submenu(&tree, "rune-term-mdns.invalid").is_some(),
+            "the found host is listed"
         );
     }
 

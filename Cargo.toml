@@ -89,6 +89,7 @@ tiny-skia = "0.12"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 toml = "0.8"
 ruzstd = "0.9"
+mdns-sd = "0.23"
 winnow-args = { version = "0.6.4", default-features = false, features = ["derive", "help-text"] }
 winnow-args-man = "0.6.4"
 winnow-args-markdown = "0.6.4"
