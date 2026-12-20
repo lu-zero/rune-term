@@ -1933,6 +1933,22 @@ mod tests {
     }
 
     #[test]
+    fn mouse_modes_follow_the_program() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let surface = engine
+            .create_surface(&SurfaceDesc::default())
+            .expect("create surface");
+        surface.inject_output(b"\x1b[?1000h\x1b[?1006h");
+        assert_ne!(surface.mode_bits() & 1, 0, "mouse reporting is on");
+        surface.inject_output(b"\x1b[?1000l\x1b[?1006l");
+        assert_eq!(
+            surface.mode_bits() & 1,
+            0,
+            "and the program's reset turns it off"
+        );
+    }
+
+    #[test]
     fn the_replay_picks_one_mouse_mode_and_the_best_encoding() {
         let engine = Engine::new(Arc::new(Quiet));
         let surface = engine
