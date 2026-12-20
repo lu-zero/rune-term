@@ -937,6 +937,11 @@ pub(crate) fn open_adopted(
             host.title = title;
         }
     }
+    // The surface has the master's state now, so the keeper may go; one that
+    // never hears this keeps the shell and serves the next instance.
+    if let Some(mut ack) = ad.ack {
+        let _ = std::io::Write::write_all(&mut ack, &[1]);
+    }
     id
 }
 

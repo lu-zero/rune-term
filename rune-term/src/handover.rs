@@ -52,6 +52,10 @@ pub(crate) struct Adopted {
     pub(crate) offset: usize,
     pub(crate) winsize: Winsize,
     pub(crate) blob: Vec<u8>,
+    /// The keeper's side of the connection, acked once the surface is
+    /// restored: until then the keeper still owns the shell and may serve
+    /// another adopter.
+    pub(crate) ack: Option<UnixStream>,
 }
 
 /// The shape of a tab's split tree with the surfaces stripped: a leaf is
@@ -226,7 +230,16 @@ pub(crate) fn adopt_all(dir: &Path) -> Vec<Adopted> {
     let adopted: Vec<Option<Adopted>> = std::thread::scope(|scope| {
         let handles: Vec<_> = socks
             .iter()
-            .map(|sock| scope.spawn(move || connect_and_adopt(sock)))
+            .map(|sock| {
+                scope.spawn(move || {
+                    connect_and_adopt(sock).or_else(|| {
+                        // The keeper keeps serving a failed attempt, so one
+                        // retry is worth it.
+                        std::thread::sleep(Duration::from_millis(50));
+                        connect_and_adopt(sock)
+                    })
+                })
+            })
             .collect();
         handles
             .into_iter()
@@ -739,7 +752,6 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         eprintln!("rune-term: the keeper's answer has no shell field; not adopting it");
         return None;
     };
-    reader.get_ref().write_all(&[1]).ok()?;
     Some(Adopted {
         fd: master,
         shell,
@@ -756,6 +768,7 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         offset: fields.offset(),
         winsize: crate::link::winsize_of(fd),
         blob,
+        ack: Some(reader.into_inner()),
     })
 }
 
@@ -1072,6 +1085,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An adoption that never acks leaves the shell with its keeper, so the
+    /// next instance can still take it.
+    #[test]
+    fn a_keeper_stays_for_a_second_adopter() {
+        let dir = std::env::temp_dir().join(format!("rune-term-reack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = crate::link::PtyLink::spawn(
+            std::sync::Arc::clone(&surface),
+            &desc,
+            std::sync::Arc::clone(&shared),
+        )
+        .expect("spawn the shell");
+        let (grid, offset) = link.snapshot();
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            String::new(),
+            String::new(),
+            0,
+            false,
+            0,
+            0,
+            1,
+            "1",
+            grid.as_bytes(),
+            offset,
+            &dir,
+        );
+        let sock = fs::read_dir(&dir)
+            .expect("the keepers dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
+            .expect("the keeper socket");
+        // A first adopter takes the master and goes away without its ack.
+        {
+            let stream = UnixStream::connect(&sock).expect("connect");
+            let fd = wait_for_master(stream.as_raw_fd()).expect("the master");
+            drop(unsafe { File::from_raw_fd(fd) });
+        }
+        let adopted = within(5, || adopt_all(&dir).pop());
+        assert!(adopted.is_some(), "the keeper served a second adopter");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

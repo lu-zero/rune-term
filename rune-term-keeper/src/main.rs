@@ -20,7 +20,7 @@ use libc::{poll, pollfd, POLLERR, POLLHUP, POLLIN};
 use rune_term_keeper::{recv_master, send_fd};
 
 /// The most output the keeper holds for an adoption that comes back late.
-const RING: usize = 8 * 1024;
+const RING: usize = 1024 * 1024;
 /// The poll timeout while nobody is connected.
 const POLL_MS: i32 = 500;
 /// How long serving the master waits for the adoption's ack.
@@ -142,6 +142,9 @@ fn serve(
         let _ = fs::set_permissions(socket, fs::Permissions::from_mode(0o600));
     }
     let mut ring: Vec<u8> = Vec::with_capacity(RING);
+    // More than the ring arrived: its tail starts mid-stream, so it is not
+    // replayed at all (the adopter's repaint nudge is the recovery).
+    let mut overflowed = false;
     let mut fds = [
         pollfd {
             fd: master.as_raw_fd(),
@@ -168,16 +171,20 @@ fn serve(
                 // The shell is gone: nothing to hold.
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    if overflowed {
+                        continue;
+                    }
                     ring.extend_from_slice(&buf[..n]);
                     if ring.len() > RING {
-                        ring.drain(..ring.len() - RING);
+                        overflowed = true;
+                        ring.clear();
                     }
                 }
             }
         }
         if fds[1].revents & (POLLIN | POLLERR) != 0 {
             if let Ok((mut stream, _)) = listener.accept() {
-                serve_connection(
+                let acked = serve_connection(
                     &mut stream,
                     &master,
                     &ring,
@@ -194,7 +201,11 @@ fn serve(
                     scrollback,
                     offset,
                 );
-                break;
+                // Only an adoption that acked has the master; otherwise the
+                // shell is still ours and the next instance may adopt it.
+                if acked {
+                    break;
+                }
             }
         }
     }
@@ -204,7 +215,7 @@ fn serve(
 
 /// Serve the master to one adopter: the master, the ring, the shell and its
 /// profile, then wait for the adoption's ack so the next writer is sure the
-/// master moved.
+/// master moved. False when it never came, so the keeper keeps serving.
 #[allow(clippy::too_many_arguments)]
 fn serve_connection(
     stream: &mut UnixStream,
@@ -222,9 +233,9 @@ fn serve_connection(
     tree: &str,
     scrollback: &[u8],
     offset: usize,
-) {
+) -> bool {
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
-        return;
+        return false;
     }
     let _ = stream.write_all(&(ring.len() as u32).to_ne_bytes());
     let _ = stream.write_all(ring);
@@ -240,5 +251,5 @@ fn serve_connection(
     );
     let _ = stream.set_read_timeout(Some(ACK_TIMEOUT));
     let mut ack = [0u8; 1];
-    let _ = stream.read_exact(&mut ack);
+    stream.read_exact(&mut ack).is_ok()
 }
