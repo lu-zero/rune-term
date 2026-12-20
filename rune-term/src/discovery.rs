@@ -10,7 +10,7 @@ fn ssh_name(hostname: &str) -> Option<String> {
 }
 
 #[cfg(feature = "mdns")]
-pub(crate) use found::{hosts, start};
+pub(crate) use found::{hosts, set_enabled};
 
 #[cfg(all(feature = "mdns", test))]
 pub(crate) use found::seed;
@@ -43,18 +43,53 @@ mod found {
         hosts
     }
 
-    /// Starts browsing `_ssh._tcp` in the background. Later calls do nothing.
-    pub(crate) fn start() {
-        if FOUND.get().is_some() {
+    /// The service browsed: ssh hosts announcing themselves.
+    const SERVICE: &str = "_ssh._tcp.local.";
+
+    /// The daemon and whether a browse is out.
+    struct Mdns {
+        daemon: ServiceDaemon,
+        browsing: bool,
+    }
+
+    static MDNS: OnceLock<Mutex<Option<Mdns>>> = OnceLock::new();
+
+    fn mdns() -> &'static Mutex<Option<Mdns>> {
+        MDNS.get_or_init(Default::default)
+    }
+
+    /// Starts or stops browsing `_ssh._tcp`. Stopping drops what was found,
+    /// so the menu keeps no host from a browse that ended.
+    pub(crate) fn set_enabled(on: bool) {
+        let mut state = mdns()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !on {
+            if let Some(mdns) = state.as_mut() {
+                if mdns.browsing {
+                    let _ = mdns.daemon.stop_browse(SERVICE);
+                    mdns.browsing = false;
+                }
+            }
+            lock().clear();
             return;
         }
-        let Ok(daemon) = ServiceDaemon::new() else {
+        if state.as_ref().is_some_and(|mdns| mdns.browsing) {
             return;
+        }
+        let daemon = match state.take() {
+            Some(mdns) => mdns.daemon,
+            None => match ServiceDaemon::new() {
+                Ok(daemon) => daemon,
+                Err(_) => return,
+            },
         };
-        let Ok(events) = daemon.browse("_ssh._tcp.local.") else {
+        let Ok(events) = daemon.browse(SERVICE) else {
+            *state = Some(Mdns { daemon, browsing: false });
             return;
         };
         found();
+        *state = Some(Mdns { daemon, browsing: true });
         std::thread::Builder::new()
             .name("mdns-ssh".to_owned())
             .spawn(move || {
@@ -95,7 +130,7 @@ mod found {
 }
 
 #[cfg(not(feature = "mdns"))]
-pub(crate) fn start() {}
+pub(crate) fn set_enabled(_on: bool) {}
 
 #[cfg(not(feature = "mdns"))]
 pub(crate) fn hosts() -> Vec<String> {

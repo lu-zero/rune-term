@@ -84,6 +84,19 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
         .build(kit)
         .key("system-notifications");
 
+    #[cfg(feature = "mdns")]
+    let discover = Switch::new(settings.discover_hosts)
+        .label("Find ssh hosts on the local network")
+        .hide_label()
+        .on_toggle(|m: &mut SettingsModel| {
+            change(m, |settings| {
+                settings.discover_hosts = !settings.discover_hosts
+            });
+            crate::discovery::set_enabled(m.config.settings.discover_hosts);
+        })
+        .build(kit)
+        .key("discover-hosts");
+
     let confirm_paste = Switch::new(settings.confirm_paste)
         .label("Ask before a multi-line paste")
         .hide_label()
@@ -304,6 +317,18 @@ pub fn editor(kit: &Kit, model: &SettingsModel) -> El {
                 confirm_paste,
             )],
         ));
+    #[cfg(feature = "mdns")]
+    let body = body.child(section(
+        kit,
+        "general-hosts",
+        "Hosts",
+        vec![setting(
+            kit,
+            "Find ssh hosts on the local network",
+            "Browse mDNS for announced ssh services and list them with the other hosts.",
+            discover,
+        )],
+    ));
     super::with_actions(None, Vec::new(), body)
 }
 

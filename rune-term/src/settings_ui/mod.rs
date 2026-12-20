@@ -1629,6 +1629,20 @@ mod tests {
         assert_eq!(config.on_close("missing"), OnClose::Detach);
     }
 
+    #[cfg(feature = "mdns")]
+    #[test]
+    fn the_general_tab_toggles_host_discovery() {
+        let mut rt = runtime(model("discover-hosts"));
+        show_tab(&mut rt.state, Tab::General);
+        rt.frame(2.0);
+        rt.wheel(440.0, 280.0, -2000.0);
+        rt.frame(0.0);
+        assert!(rt.state.config.settings.discover_hosts, "on by default");
+        press(&mut rt, "discover-hosts");
+        let written = ConfigFile::open(&rt.state.config.dir()).unwrap();
+        assert!(!written.settings.discover_hosts);
+    }
+
     #[test]
     fn the_general_tab_saves_the_tab_style() {
         let mut rt = runtime(model("tab-style"));

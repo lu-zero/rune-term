@@ -120,6 +120,8 @@ pub struct Settings {
     pub scroll_to_bottom_on_input: bool,
     /// When to draw the scrollbar beside a pane.
     pub scrollbar: ScrollbarPolicy,
+    /// List ssh hosts announced on the local network in the Session menu.
+    pub discover_hosts: bool,
 }
 
 impl Default for Settings {
@@ -141,6 +143,7 @@ impl Default for Settings {
             scrollback_lines: 10_000,
             scroll_to_bottom_on_input: false,
             scrollbar: ScrollbarPolicy::Auto,
+            discover_hosts: true,
         }
     }
 }
