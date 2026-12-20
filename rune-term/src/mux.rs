@@ -361,6 +361,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
     if !failed.is_empty() {
         crate::session_state::save(&failed);
     }
+    crate::session_state::finish();
 }
 
 /// The profile `setup` opens: a session one attaches, any other is the first tab's.
