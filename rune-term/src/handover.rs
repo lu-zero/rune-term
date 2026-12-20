@@ -683,8 +683,28 @@ impl Fields {
     }
 }
 
+/// Connects to a keeper, waiting for it to listen: it binds only after
+/// reading the grid the app wrote it, so a fast relaunch can arrive first.
+fn connect_when_listening(sock: &Path) -> Option<UnixStream> {
+    let deadline = std::time::Instant::now() + ADOPT_TIMEOUT;
+    loop {
+        match UnixStream::connect(sock) {
+            Ok(stream) => return Some(stream),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
-    let stream = UnixStream::connect(sock).ok()?;
+    let stream = connect_when_listening(sock)?;
     stream.set_read_timeout(Some(ADOPT_TIMEOUT)).ok()?;
     let fd = wait_for_master(stream.as_raw_fd())?;
     // Owned from here, so a failed adoption closes the master instead of
@@ -803,6 +823,13 @@ pub(crate) fn hand_over_fd(
     let _ = sender.write_all(scrollback);
     let _ = sender.write_all(&(offset as u32).to_ne_bytes());
     drop(sender);
+    // The keeper binds once it has read the grid, and the next instance
+    // scans this directory as soon as we exit: without this wait it could
+    // miss the shell entirely and leave the keeper holding it forever.
+    let deadline = std::time::Instant::now() + ADOPT_TIMEOUT;
+    while !sock.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The keepers directory: the user's runtime dir if it has one, else state.
@@ -1378,6 +1405,27 @@ mod tests {
             0,
             "the restored pane opens on the live screen"
         );
+    }
+
+    #[test]
+    fn a_keeper_that_is_not_listening_yet_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("rune-term-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("the dir");
+        let sock = dir.join("late.sock");
+        let bound = sock.clone();
+        let keeper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let listener = std::os::unix::net::UnixListener::bind(&bound).expect("bind");
+            std::thread::sleep(Duration::from_millis(200));
+            drop(listener);
+        });
+        assert!(
+            connect_when_listening(&sock).is_some(),
+            "connected once the keeper listened"
+        );
+        keeper.join().ok();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

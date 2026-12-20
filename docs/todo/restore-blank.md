@@ -38,3 +38,17 @@ Next: instrument `handover_all` (snapshot length, mode bits) and
 `open_adopted` (injected bytes, mode after replay, grid after the first
 refresh) so the next rerun says whether the snapshot or the replay is at
 fault.
+
+## The rerun race
+
+A rerun can lose a tab outright: the app spawns a keeper per shell at exit,
+each binds its socket only after reading the grid, and the next instance
+scans the keepers directory and connects immediately. A keeper that had not
+bound yet was invisible to the scan (or refused the connect), so its shell
+was dropped and the keeper held it forever - a second rerun adopted it,
+which is why another rerun "fixed" it.
+
+Both halves are closed now: the hand-over waits (bounded) for each keeper's
+socket to exist before the app exits, and adoption retries a connect while
+the socket is missing or not yet accepting.
+
