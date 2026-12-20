@@ -1,0 +1,5 @@
+[
+  {"t": 0.05, "type": "click", "key": "section-hosts"},
+  {"t": 0.6, "type": "click", "key": "add-row"},
+  {"t": 1.0, "type": "mark", "name": "end"}
+]

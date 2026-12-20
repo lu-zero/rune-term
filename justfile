@@ -132,11 +132,13 @@ shots:
     settings settings-general settle.json light
     settings settings-profiles profiles.json light
     settings settings-theme-menu theme-menu.json light
+    settings settings-hosts hosts.json light
     settings settings-themes themes.json light
     settings settings-color color.json light
     settings settings-general-dark settle.json dark
     settings settings-profiles-dark profiles.json dark
     settings settings-theme-menu-dark theme-menu.json dark
+    settings settings-hosts-dark hosts.json dark
     settings settings-themes-dark themes.json dark
     settings settings-color-dark color.json dark
     # 960×560 at scale 2, Maple Mono NF 14pt. The pane is 106×30 cells.

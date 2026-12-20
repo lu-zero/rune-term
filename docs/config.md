@@ -173,6 +173,12 @@ The editor has two tabs. General holds what every profile has: its name, theme, 
 
 ![The theme menu, the same width as its field.](images/settings-theme-menu.png)
 
+### Hosts
+
+![Hosts: one entry per host, with its ssh, transport and each multiplexer's defaults.](images/settings-hosts.png)
+
+The hosts tab edits the `[hosts.<name>]` table: add a host with `+`, pick it in the list, and edit its name, ssh options, transport, shared connection and each multiplexer's `enabled` and `socket`. A field is written when it is finished (Enter, Tab, or a click elsewhere); Save writes the whole draft and Revert restores the last stored values. Delete removes the selected host, the last one included.
+
 ### Themes
 
 ![The theme editor: Name, Author, and Source, then Basic beside UI, ANSI, the cube, and the gray ramp.](images/settings-themes.png)

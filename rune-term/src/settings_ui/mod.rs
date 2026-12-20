@@ -5,6 +5,7 @@
 //! window, which owns the running grid.
 
 pub mod general;
+pub mod hosts;
 pub mod profiles;
 pub mod themes;
 
@@ -77,6 +78,8 @@ pub enum Tab {
     General,
     /// Profiles and their creation.
     Profiles,
+    /// Hosts and their defaults.
+    Hosts,
     /// Themes and palettes.
     Themes,
 }
@@ -93,6 +96,8 @@ pub struct SettingsModel {
     pub profile_tab: profiles::ProfileTab,
     /// Draft profile in the editor.
     pub profile: profiles::ProfileDraft,
+    /// Draft host in the editor.
+    pub host: hosts::HostDraft,
     /// Draft theme in the editor.
     pub theme: themes::ThemeDraft,
     /// Whether a paired theme follows the desktop or is pinned to one variant.
@@ -129,6 +134,7 @@ impl SettingsModel {
             .map_or(themes::ThemeMode::Dark, themes::initial_mode);
         Self {
             profile: profile_draft(&config),
+            host: host_draft(&config),
             theme: theme_draft(&config, selected, theme_mode),
             theme_mode,
             config,
@@ -162,6 +168,7 @@ pub fn window(terminal: AppHandle<Model>) -> WindowSpec<SettingsModel> {
 fn save_on_close(model: &mut SettingsModel, _tx: &mut Tx) {
     let changed = match model.tab {
         Tab::Profiles => profiles::commit(model),
+        Tab::Hosts => hosts::commit(model),
         Tab::Themes => themes::commit(model),
         Tab::General => false,
     };
@@ -196,6 +203,13 @@ fn profile_draft(config: &ConfigFile) -> profiles::ProfileDraft {
         .unwrap_or_else(|| settings::DEFAULT_PROFILE.to_owned());
     let profile = config.profile(&name).cloned().unwrap_or_default();
     profiles::ProfileDraft::from_profile(&name, &profile)
+}
+
+/// The draft for the first host in the config.
+fn host_draft(config: &ConfigFile) -> hosts::HostDraft {
+    let name = config.hosts.keys().next().cloned().unwrap_or_default();
+    let host = config.hosts.get(&name).cloned().unwrap_or_default();
+    hosts::HostDraft::from_host(&name, &host)
 }
 
 /// The draft for the theme in use, or the first one in the list.
@@ -270,6 +284,7 @@ fn on_key(model: &mut SettingsModel, event: &KeyEvent, tx: &mut Tx) -> bool {
 fn list_len(model: &SettingsModel) -> usize {
     match model.tab {
         Tab::Profiles => model.config.profiles.len(),
+        Tab::Hosts => model.config.hosts.len(),
         Tab::Themes => themes::entries(&model.config).len(),
         Tab::General => 0,
     }
@@ -279,6 +294,7 @@ fn list_len(model: &SettingsModel) -> usize {
 fn row_key(model: &SettingsModel, index: usize) -> String {
     match model.tab {
         Tab::Profiles => format!("profile-{index}"),
+        Tab::Hosts => format!("host-{index}"),
         Tab::Themes => format!("theme-{index}"),
         Tab::General => String::new(),
     }
@@ -309,6 +325,7 @@ fn select(model: &mut SettingsModel, index: usize, tx: &mut Tx) {
 fn reload_draft(model: &mut SettingsModel) {
     match model.tab {
         Tab::Profiles => model.profile = profiles::ProfileDraft::from_selected(model),
+        Tab::Hosts => model.host = hosts::HostDraft::from_selected(model),
         Tab::Themes => model.theme = themes::ThemeDraft::from_selected(model),
         Tab::General => {}
     }
@@ -319,6 +336,7 @@ fn reload_draft(model: &mut SettingsModel) {
 fn preview_selected(model: &mut SettingsModel) {
     match model.tab {
         Tab::Profiles => profiles::preview_theme(model),
+        Tab::Hosts => restore(model),
         Tab::Themes => themes::preview_selected(model),
         Tab::General => restore(model),
     }
@@ -329,6 +347,7 @@ pub fn show_tab(model: &mut SettingsModel, tab: Tab) {
     model.tab = tab;
     model.selected = match tab {
         Tab::Profiles => 0,
+        Tab::Hosts => 0,
         Tab::Themes => themes::index_of(&model.config, &model.config.settings.theme),
         Tab::General => 0,
     };
@@ -387,6 +406,14 @@ fn toolbar(kit: &Kit, model: &SettingsModel, cx: &mut Cx<SettingsModel>) -> El {
             model.tab == Tab::Profiles,
             tab_h,
             Tab::Profiles,
+        ))
+        .child(section(
+            kit,
+            "Hosts",
+            "section-hosts",
+            model.tab == Tab::Hosts,
+            tab_h,
+            Tab::Hosts,
         ))
         .child(section(
             kit,
@@ -464,6 +491,11 @@ fn list(kit: &Kit, model: &SettingsModel) -> El {
                 list = list.child(profile_row(kit, model, index, name, default));
             }
         }
+        Tab::Hosts => {
+            for (index, name) in model.config.hosts.keys().enumerate() {
+                list = list.child(host_row(kit, model, index, name));
+            }
+        }
         Tab::Themes => {
             for (index, entry) in themes::entries(&model.config).iter().enumerate() {
                 list = list.child(theme_row(kit, model, index, entry));
@@ -491,6 +523,7 @@ fn add_row(kit: &Kit) -> El {
         .focusable(true)
         .on_press(move |m: &mut SettingsModel| match m.tab {
             Tab::Profiles => profiles::create(m),
+            Tab::Hosts => hosts::create(m),
             Tab::Themes => themes::create_theme(m),
             Tab::General => {}
         })
@@ -534,6 +567,41 @@ fn profile_row(kit: &Kit, model: &SettingsModel, index: usize, name: &str, defau
         )
         .child(make_default(kit, profile, default));
     row
+}
+
+fn host_row(kit: &Kit, model: &SettingsModel, index: usize, name: &str) -> El {
+    let selected = model.selected == index;
+    row()
+        .key(format!("host-{index}"))
+        .role("option")
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .focusable(true)
+        .focus_selected(selected)
+        .focus_highlight(kit.c.surface_raised_hover)
+        .on_press(move |m: &mut SettingsModel| {
+            if m.selected != index {
+                if hosts::commit(m) {
+                    write_config(m);
+                }
+                m.selected = index;
+                m.status = None;
+                m.host = hosts::HostDraft::from_selected(m);
+            }
+        })
+        .child(marker(kit, selected))
+        .child(
+            text(name.to_owned())
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
 }
 
 fn theme_row(kit: &Kit, model: &SettingsModel, index: usize, entry: &themes::ThemeEntry) -> El {
@@ -661,6 +729,7 @@ pub(crate) fn with_actions(leading: Option<El>, actions: Vec<El>, body: El) -> E
 fn editor(kit: &Kit, model: &SettingsModel, overlays: &mut Vec<El>, cx: &Cx<SettingsModel>) -> El {
     match model.tab {
         Tab::Profiles => profiles::editor(kit, model, overlays, cx),
+        Tab::Hosts => hosts::editor(kit, model),
         Tab::Themes => themes::editor(kit, model, overlays),
         Tab::General => general::editor(kit, model),
     }
@@ -1130,6 +1199,32 @@ mod tests {
             .into_iter()
             .find(|el| el.key.as_deref() == Some(key))
             .and_then(|el| el.help)
+    }
+
+    #[test]
+    fn the_hosts_tab_adds_edits_and_deletes_a_host() {
+        let mut rt = runtime(model("hosts-tab"));
+        rt.frame(0.0);
+        press(&mut rt, "section-hosts");
+        assert_eq!(rt.state.tab, Tab::Hosts);
+        assert!(rt.state.config.hosts.is_empty(), "no hosts at first");
+        press(&mut rt, "add-row");
+        assert!(rt.state.config.hosts.contains_key("Host"));
+        assert!(rt.find("host-0").is_some(), "the row is listed");
+
+        let name = rt.state.host.original.clone();
+        rt.state.host.tmux_socket.text = "work".to_owned();
+        hosts::reflect_mux(&mut rt.state);
+        assert_eq!(
+            rt.state.config.hosts[&name].tmux.socket.as_deref(),
+            Some("work")
+        );
+        rt.state.host.rmux_enabled = false;
+        hosts::reflect_mux(&mut rt.state);
+        assert!(!rt.state.config.hosts[&name].rmux.enabled);
+
+        hosts::delete(&mut rt.state);
+        assert!(rt.state.config.hosts.is_empty(), "the last one goes too");
     }
 
     #[test]
