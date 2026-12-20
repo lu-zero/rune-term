@@ -366,6 +366,9 @@ pub(crate) fn restore_saved(model: &mut Model) {
                         .iter()
                         .map(|text| (text.pane, text.clone()))
                         .collect();
+                    // A tab shows while tmux answers, and the first listing
+                    // takes it over.
+                    placeholder(model, group, &target.label(&session));
                 }
                 restore_collapsed(model, group, saved.collapsed);
             }
@@ -1298,6 +1301,52 @@ fn tab_of(
 
 /// One tab per shown window, each tree rebuilt from tmux's layout. The
 /// selected tab stays selected when tabs before it come or go.
+/// A tab that stands in for a restored group until its listing arrives.
+fn placeholder(model: &mut Model, group: TabGroupId, label: &str) {
+    let window = 0;
+    let (cols, rows) = model
+        .window(window)
+        .and_then(|w| w.tabs.get(w.active))
+        .and_then(crate::tabs::surface_of)
+        .and_then(|id| model.terminal.get(id))
+        .map(|host| (host.cols.max(1), host.rows.max(1)))
+        .unwrap_or((80, 24));
+    let desc = term_vt::SurfaceDesc {
+        cols,
+        rows,
+        ..term_vt::SurfaceDesc::default()
+    };
+    let (leaf, mark) = crate::tabs::next_ids(model);
+    let surface = crate::delegate::open_bare(model, mark, cols, rows, &desc);
+    let id = surface.id();
+    let profile = model
+        .muxes
+        .iter()
+        .find(|mux| mux.group == group)
+        .map(|mux| mux.profile.clone())
+        .unwrap_or_default();
+    if let Some(window) = model.window_mut(window) {
+        window.tabs.push(Tab {
+            title: label.to_owned(),
+            profile,
+            root: Node::Leaf(Leaf {
+                id: LeafId(leaf),
+                surface: id,
+                mark,
+                cols,
+                rows,
+            }),
+            focused: LeafId(leaf),
+            group: Some(group),
+            window: None,
+            window_name: None,
+            fit: None,
+            status: None,
+            mru: Some(id),
+        });
+    }
+}
+
 /// Puts restored tabs in the strip order they had, once their blocks exist:
 /// a group's tabs by its saved index plus their offset, a local tab by its own
 /// index. Stable, so tabs with no key keep their order at the end.
@@ -1390,7 +1439,10 @@ fn sync_tabs(model: &mut Model, index: usize) {
         .collect();
     if let Some(window) = model.window_mut(at) {
         window.tabs.retain(|tab| {
-            tab.group != Some(group) || shown.iter().any(|window| Some(window.id) == tab.window)
+            // A placeholder has no window yet; the first listing takes it.
+            tab.group != Some(group)
+                || tab.window.is_none()
+                || shown.iter().any(|window| Some(window.id) == tab.window)
         });
     }
     let wanted: HashSet<u32> = shown
@@ -1463,6 +1515,40 @@ fn sync_tabs(model: &mut Model, index: usize) {
                 tab.focused = focused;
             }
             None => {
+                let standby = model.window(at).and_then(|window| {
+                    window
+                        .tabs
+                        .iter()
+                        .position(|tab| tab.group == Some(group) && tab.window.is_none())
+                });
+                if let Some(position) = standby {
+                    let profile = model.muxes[index].profile.clone();
+                    let old = model.window_mut(at).and_then(|state| {
+                        let tab = state.tabs.get_mut(position)?;
+                        Some(std::mem::replace(
+                            tab,
+                            Tab {
+                                title: String::new(),
+                                profile,
+                                root,
+                                focused,
+                                group: Some(group),
+                                window: Some(window.id),
+                                window_name: Some(window.name.clone()),
+                                fit: None,
+                                status: None,
+                                mru: None,
+                            },
+                        ))
+                    });
+                    if let Some(old) = old {
+                        for surface in crate::tabs::surfaces_of(&old.root) {
+                            model.shared.forget(surface);
+                            model.terminal.remove(surface);
+                        }
+                    }
+                    continue;
+                }
                 let position = {
                     let window = model.window(at).expect("a window");
                     window
@@ -1862,11 +1948,25 @@ fn end(model: &mut Model, index: usize, tx: &mut Tx) {
     relabel_groups(model);
     let group = mux.group;
     crate::closing::forget(model, |close| close.group() == Some(group));
+    let known: std::collections::HashSet<SurfaceId> = mux.surfaces.values().copied().collect();
     for id in mux.surfaces.values() {
         model.shared.forget(*id);
         model.terminal.remove(*id);
     }
     let window = model.window_ids().into_iter().next().unwrap_or(0);
+    // A placeholder's surface is not in the mux's map.
+    let placeholder: Vec<SurfaceId> = model
+        .window(window)
+        .into_iter()
+        .flat_map(|window| &window.tabs)
+        .filter(|tab| tab.group == Some(group))
+        .flat_map(|tab| crate::tabs::surfaces_of(&tab.root))
+        .filter(|id| !known.contains(id))
+        .collect();
+    for id in placeholder {
+        model.shared.forget(id);
+        model.terminal.remove(id);
+    }
     let selected = model
         .active_tab(window)
         .map(|tab| crate::tabs::surfaces_of(&tab.root));
@@ -4145,6 +4245,26 @@ mod tests {
         model.muxes.retain(|mux| mux.group != b);
         relabel_groups(&mut model);
         assert_eq!(label(&model, a), "work@box", "alone again");
+    }
+
+    /// A restored group's placeholder becomes its first real tab.
+    #[test]
+    fn a_listing_takes_over_the_placeholder() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        placeholder(&mut model, group, "work@box");
+        let before = model.window(0).expect("a window").tabs.len();
+        let standin = crate::tabs::surface_of(&model.window(0).expect("a window").tabs[before - 1])
+            .expect("a placeholder surface");
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let tabs = &model.window(0).expect("a window").tabs;
+        assert_eq!(tabs.len(), before, "the placeholder was reused, not kept");
+        assert!(
+            tabs.iter()
+                .any(|tab| tab.group == Some(group) && tab.window == Some(0)),
+            "the placeholder became the real tab"
+        );
+        assert!(model.terminal.get(standin).is_none(), "its surface went");
     }
 
     /// Restored blocks end in their saved order whatever order the listings
