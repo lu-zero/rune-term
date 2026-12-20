@@ -285,7 +285,9 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       submenu in Rune. The menu has Hosts - the local one first, named for
       the machine and holding vibe too, then one entry per host offering both
       tmux and rmux (each program and server it runs), so a host with both is
-      listed once - and New Tab, a new tab in any profile. A host's program submenu starts a session
+      listed once, and a Discovered submenu for the mDNS ones, never marked
+      offline since their advertisement is the sign they are up - and New
+      Tab, a new tab in any profile. A host's program submenu starts a session
       there, named or not,
       and Connect to Host… names a host no profile does, which the menu then
       lists for the rest of the run. A profile's Server, tmux's `-L` name,

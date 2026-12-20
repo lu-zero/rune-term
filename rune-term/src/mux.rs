@@ -2271,8 +2271,42 @@ pub(crate) fn menu_sections(model: &Model, live: bool) -> Vec<MenuTree> {
         sections.push(hidden);
     }
     let mut hosts = vec![local_host(model, live)];
-    for (host, targets) in remote_hosts(model) {
-        hosts.push(remote_host(model, &host, &targets, live));
+    let named = remote_hosts(model);
+    for (host, targets) in &named {
+        hosts.push(remote_host(model, host, targets, live, true));
+    }
+    let discovered: Vec<(String, Vec<Target>)> = crate::discovery::hosts()
+        .into_iter()
+        .filter(|host| !named.iter().any(|(name, _)| name == host))
+        .map(|host| {
+            let ssh = model
+                .config
+                .host(Some(&host))
+                .map(|config| config.ssh.to_args())
+                .unwrap_or_default();
+            let targets = [Program::Tmux, Program::Rmux]
+                .into_iter()
+                .map(|program| Target {
+                    program,
+                    host: Some(host.clone()),
+                    socket: None,
+                    ssh: ssh.clone(),
+                })
+                .collect();
+            (host, targets)
+        })
+        .collect();
+    if !discovered.is_empty() {
+        // Advertised, not configured: kept apart, and never called offline -
+        // a service that goes away stops being listed at all.
+        hosts.push(MenuTree::Submenu {
+            label: "Discovered".to_owned(),
+            enabled: true,
+            items: discovered
+                .iter()
+                .map(|(host, targets)| remote_host(model, host, targets, live, false))
+                .collect(),
+        });
     }
     hosts.push(MenuTree::Separator);
     hosts.push(MenuTree::Item {
@@ -2414,10 +2448,6 @@ fn remote_hosts(model: &Model) -> Vec<(String, Vec<Target>)> {
     for name in model.config.hosts.keys() {
         hosts.entry(name.clone()).or_default();
     }
-    // Hosts announced on the local network, when the mdns feature is in.
-    for name in crate::discovery::hosts() {
-        hosts.entry(name).or_default();
-    }
     for (host, targets) in hosts.iter_mut() {
         let config = model.config.host(Some(host));
         // Both programs are offered, so one installed on the host shows even
@@ -2460,11 +2490,19 @@ fn program_rank(program: Program) -> u8 {
 }
 
 /// One host's entry: each program and server it runs, as its own section.
-fn remote_host(model: &Model, host: &str, targets: &[Target], live: bool) -> MenuTree {
+/// `mark` says whether an unreachable host may be called offline in the label.
+fn remote_host(
+    model: &Model,
+    host: &str,
+    targets: &[Target],
+    live: bool,
+    mark: bool,
+) -> MenuTree {
     // The menu API has no badge, so an unreachable host says so in its label.
-    let offline = targets
-        .iter()
-        .all(|target| matches!(remote::cached(target), remote::Listed::Unreachable(_)));
+    let offline = mark
+        && targets
+            .iter()
+            .all(|target| matches!(remote::cached(target), remote::Listed::Unreachable(_)));
     MenuTree::Submenu {
         label: match offline {
             true => format!("{host} (offline)"),
@@ -4065,16 +4103,39 @@ mod tests {
         assert!(marks.iter().all(|(_, mark)| mark == "offline"), "{marks:?}");
     }
 
-    /// A host announced on the local network is listed like a named one.
+    /// A host announced on the local network is listed apart, and an ssh
+    /// that cannot reach it does not call it offline: the advertisement is
+    /// the sign it is up.
     #[cfg(feature = "mdns")]
     #[test]
-    fn a_host_found_on_the_network_is_in_the_menu() {
+    fn a_host_found_on_the_network_is_listed_apart_and_never_offline() {
         crate::discovery::seed("mdns-test._ssh._tcp.local.", "rune-term-mdns.invalid");
         let model = crate::model::init();
+        for program in [Program::Tmux, Program::Rmux] {
+            remote::seed(
+                &Target {
+                    program,
+                    host: Some("rune-term-mdns.invalid".to_owned()),
+                    socket: None,
+                    ssh: Vec::new(),
+                },
+                remote::Listed::Unreachable("no route".to_owned()),
+            );
+        }
         let tree = session_tree(&model);
+        let Some(MenuTree::Submenu { items, .. }) = submenu(&tree, "Discovered") else {
+            panic!("a Discovered submenu");
+        };
         assert!(
-            submenu(&tree, "rune-term-mdns.invalid").is_some(),
-            "the found host is listed"
+            items.iter().any(|item| matches!(
+                item,
+                MenuTree::Submenu { label, .. } if label == "rune-term-mdns.invalid"
+            )),
+            "the found host is listed: {items:?}"
+        );
+        assert!(
+            submenu(&tree, "rune-term-mdns.invalid (offline)").is_none(),
+            "it is advertised, so not called offline"
         );
     }
 
