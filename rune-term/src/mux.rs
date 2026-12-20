@@ -151,6 +151,8 @@ pub(crate) struct Mux {
     /// Where the group's tab block sat before the restart, until its first
     /// tab is placed.
     saved_index: Option<usize>,
+    /// The group window whose tab was active, until it exists again.
+    saved_active: Option<u32>,
     /// The profile its tabs take.
     profile: String,
     input: mpsc::Sender<Vec<u8>>,
@@ -260,6 +262,17 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 }
             }
             let texts = texts.into_values().collect();
+            let active = model.shared.active_surface().and_then(|surface| {
+                model
+                    .window(window)?
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.group == Some(mux.group)
+                            && crate::tabs::surfaces_of(&tab.root).contains(&surface)
+                    })
+                    .and_then(|tab| tab.window)
+            });
             let collapsed = model
                 .window(window)?
                 .tab_groups
@@ -279,6 +292,7 @@ pub(crate) fn snapshot(model: &Model) -> Vec<crate::session_state::SavedSession>
                 ssh: mux.target.ssh.clone(),
                 profile: Some(mux.profile.clone()),
                 hidden: mux.hidden.iter().copied().collect(),
+                active,
             })
         })
         .collect()
@@ -337,6 +351,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
                     }
                     // Their tabs are not rebuilt at all, as when they were hidden.
                     mux.hidden = saved.hidden.iter().copied().collect();
+                    mux.saved_active = saved.active;
                     mux.saved_index = (saved.index != usize::MAX).then_some(saved.index);
                     mux.saved_modes = saved
                         .modes
@@ -835,6 +850,7 @@ fn attach_via(
         retries: 0,
         session: None,
         saved_index: None,
+        saved_active: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
         panes,
@@ -1454,7 +1470,22 @@ fn sync_tabs(model: &mut Model, index: usize) {
             let count = model.window(at).map_or(1, |w| w.tabs.len()).max(1);
             model.active(at).min(count - 1)
         });
-    model.set_active(at, found);
+    // A restored group comes back on the window that was active there; it is
+    // taken once its tab exists.
+    let restored_active = model.muxes[index].saved_active.and_then(|window| {
+        model
+            .window(at)?
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group) && tab.window == Some(window))
+    });
+    match restored_active {
+        Some(position) => {
+            model.muxes[index].saved_active = None;
+            model.set_active(at, position);
+        }
+        None => model.set_active(at, found),
+    }
 }
 
 struct Ids<'a> {
@@ -2946,6 +2977,7 @@ pub(crate) fn attach_by_hand(model: &mut Model) -> (TabGroupId, mpsc::Receiver<V
         retries: 0,
         session: None,
         saved_index: None,
+        saved_active: None,
         profile: model.config.default_profile_name().to_owned(),
         input,
         panes: Arc::new(Mutex::new(Panes::default())),
@@ -4058,6 +4090,27 @@ mod tests {
         model.muxes.retain(|mux| mux.group != b);
         relabel_groups(&mut model);
         assert_eq!(label(&model, a), "work@box", "alone again");
+    }
+
+    /// A restored group comes back on the tmux window that was active.
+    #[test]
+    fn a_restored_group_takes_its_saved_active_window() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        let index = model
+            .muxes
+            .iter()
+            .position(|mux| mux.group == group)
+            .expect("the mux");
+        model.muxes[index].saved_active = Some(2);
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, false), window(1, 1, false), window(2, 2, true)]),
+        );
+        let tab = &model.window(0).expect("a window").tabs[model.active(0)];
+        assert_eq!(tab.window, Some(2), "the active window is shown");
+        assert!(model.muxes[index].saved_active.is_none(), "taken once");
     }
 
     /// A restored group's block starts at the index it had, once; after
