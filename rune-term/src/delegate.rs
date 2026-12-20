@@ -95,6 +95,9 @@ pub struct Shared {
     /// does not run it.
     #[cfg(feature = "pty")]
     handover_refreshes: AtomicUsize,
+    /// Bumped by every output burst, so a hand-over can tell when a shell has
+    /// gone quiet.
+    output_serial: AtomicUsize,
     waker: Mutex<Option<Waker>>,
     flags: Mutex<Flags>,
     output: Mutex<Vec<u8>>,
@@ -249,6 +252,7 @@ impl Shared {
             scroll_to_bottom: AtomicBool::new(false),
             #[cfg(feature = "pty")]
             handover_refreshes: AtomicUsize::new(0),
+            output_serial: AtomicUsize::new(0),
         })
     }
 
@@ -351,6 +355,12 @@ impl Shared {
     #[cfg(feature = "pty")]
     pub(crate) fn scroll_to_bottom(&self) -> bool {
         self.scroll_to_bottom.load(Ordering::Relaxed)
+    }
+
+    /// Moves on every output burst, for the hand-over's quiet check.
+    #[cfg(feature = "pty")]
+    pub(crate) fn output_serial(&self) -> usize {
+        self.output_serial.load(Ordering::Relaxed)
     }
 
     /// The surface whose tab is active, so its keeper can restore the selection.
@@ -614,6 +624,7 @@ impl Shared {
 
     /// `wakeup` sets the flag and wakes only on the false→true edge.
     pub(crate) fn raise(&self, id: SurfaceId) {
+        self.output_serial.fetch_add(1, Ordering::Relaxed);
         let mut flags = self.flags.lock().expect("flags");
         if let Some(flag) = flags.live.get(&id).cloned() {
             drop(flags);
@@ -956,6 +967,30 @@ pub fn focus_from_notification(surface: Option<SurfaceId>) {
     shared.push(HostEvent::Notification { surface });
 }
 
+/// Waits, bounded, until `syncing` is false and `serial` has not moved for a
+/// quiet moment: a program mid synchronized frame would be captured torn.
+#[cfg(any(feature = "pty", test))]
+fn settle(
+    mut syncing: impl FnMut() -> bool,
+    mut serial: impl FnMut() -> usize,
+    bound: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + bound;
+    loop {
+        let before = serial();
+        if !syncing() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if serial() == before {
+                return;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[cfg(all(unix, feature = "pty"))]
 pub(crate) fn handover_all() {
     let Some(shared) = PUBLISHED.lock().expect("harness").clone() else {
@@ -975,6 +1010,13 @@ pub(crate) fn handover_all() {
     let active = shared.active_surface();
     let mut links: Vec<(SurfaceId, crate::link::PtyLink)> =
         shared.links.lock().expect("links").drain().collect();
+    // A program mid synchronized frame, or one still writing, would be
+    // captured torn: wait for both to settle, bounded.
+    settle(
+        || links.iter().any(|(_, link)| link.synchronized_output()),
+        || shared.output_serial(),
+        std::time::Duration::from_millis(200),
+    );
     // No byte may move behind a snapshot: every reader stops first, and the
     // keepers read from there.
     for (_, link) in links.iter_mut() {
@@ -1423,6 +1465,37 @@ mod tests {
     use crate::split::Axis;
     use rune::{Env, Runtime, Shell};
     use term_vt::{ProgramState, ProgramStatus};
+
+    /// The hand-over waits for a synchronized frame to end and the output
+    /// to stop, and never longer than its bound.
+    #[test]
+    fn settling_waits_for_a_frame_to_end_and_the_output_to_stop() {
+        let started = std::time::Instant::now();
+        let syncing_until = started + std::time::Duration::from_millis(20);
+        let busy_until = started + std::time::Duration::from_millis(40);
+        let mut calls = 0usize;
+        settle(
+            || std::time::Instant::now() < syncing_until,
+            || {
+                calls += 1;
+                if std::time::Instant::now() < busy_until {
+                    calls
+                } else {
+                    0
+                }
+            },
+            std::time::Duration::from_millis(200),
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_millis(40),
+            "returned while output was still coming: {waited:?}"
+        );
+        assert!(
+            waited < std::time::Duration::from_millis(200),
+            "not bounded: {waited:?}"
+        );
+    }
 
     fn host() -> Model {
         let mut model = model::init();

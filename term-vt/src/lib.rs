@@ -1113,6 +1113,12 @@ impl Surface {
         self.terminal.lock().mode().contains(Mode::BRACKETED_PASTE)
     }
 
+    /// Whether the program is inside a synchronized update (DEC 2026), whose
+    /// half-drawn frame would be captured torn.
+    pub fn synchronized_output(&self) -> bool {
+        self.terminal.lock().synchronized_output()
+    }
+
     /// All terminal mode bits, for a host that has to restore a session later.
     pub fn full_mode(&self) -> u32 {
         self.terminal.lock().mode().bits()
@@ -2002,6 +2008,19 @@ mod tests {
         let b = engine.create_surface(&desc).expect("surface");
         b.inject_output(a.serialize().as_bytes());
         assert_eq!(cursor(&b), was, "the cursor survives the replay");
+    }
+
+    #[test]
+    fn a_synchronized_update_is_visible_then_clear() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let surface = engine
+            .create_surface(&SurfaceDesc::default())
+            .expect("create surface");
+        assert!(!surface.synchronized_output());
+        surface.inject_output(b"\x1b[?2026h");
+        assert!(surface.synchronized_output(), "the frame is open");
+        surface.inject_output(b"\x1b[?2026l");
+        assert!(!surface.synchronized_output(), "and closed");
     }
 
     #[test]

@@ -161,6 +161,11 @@ impl PtyLink {
         }
     }
 
+    /// Whether the shell has a synchronized frame open.
+    pub(crate) fn synchronized_output(&self) -> bool {
+        self.surface.synchronized_output()
+    }
+
     /// The grid and viewport to carry to the next instance, before handing
     /// the master over.
     pub(crate) fn snapshot(&self) -> (String, usize) {
