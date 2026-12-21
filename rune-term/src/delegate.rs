@@ -1335,11 +1335,17 @@ fn drop_leaf(model: &mut Model, surface: SurfaceId) {
                 return;
             }
             split::Detach::Empty => {
-                let (left, active) = {
+                let (left, active, group) = {
                     let w = model.window_mut(window).expect("a window");
+                    let group = w.tabs[index].group;
                     w.tabs.remove(index);
-                    (w.tabs.len(), w.active)
+                    (w.tabs.len(), w.active, group)
                 };
+                // The close button prunes here too; a shell exit must not
+                // leave the group's label behind once its last tab is gone.
+                if let Some(group) = group {
+                    crate::tabs::prune_group(model, window, group);
+                }
                 model.set_active(window, crate::tabs::active_after_removal(active, index, left));
                 return;
             }
@@ -2149,6 +2155,25 @@ mod tests {
         assert_eq!(
             rt.state.window(0).unwrap().tabs[0].focused,
             crate::chrome::LEAF
+        );
+    }
+
+    #[test]
+    fn a_shell_exit_prunes_the_group_label_its_last_tab_leaves() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().group = Some("work".to_owned());
+        assert!(crate::tabs::open(&mut model, 0));
+        let grouped =
+            crate::tabs::surface_of(&model.window(0).unwrap().tabs[1]).expect("the new tab's pane");
+        assert!(model.window(0).unwrap().tabs[1].group.is_some());
+        assert_eq!(model.window(0).unwrap().tab_groups.len(), 1);
+        model.shared.delegate().close_surface(grouped);
+        let rt = latch(model, true);
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1);
+        assert!(
+            rt.state.window(0).unwrap().tab_groups.is_empty(),
+            "the group label lingered after its last tab exited"
         );
     }
 
