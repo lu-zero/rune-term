@@ -2044,20 +2044,20 @@ pub(crate) fn hide(model: &mut Model, at: crate::model::WindowId, index: usize) 
 
 /// `group:window`, from the menu. The window's tab comes back selected and
 /// its panes redraw from tmux.
-pub(crate) fn show(model: &mut Model, id: &str) -> bool {
+pub(crate) fn show(model: &mut Model, id: &str) -> Option<crate::model::WindowId> {
     let Some((group, window)) = id
         .split_once(':')
         .and_then(|(group, window)| Some((group.parse().ok()?, window.parse().ok()?)))
     else {
-        return false;
+        return None;
     };
     let group = TabGroupId(group);
     let Some(index) = model.muxes.iter().position(|mux| mux.group == group) else {
-        return false;
+        return None;
     };
     let mux = &mut model.muxes[index];
     if !mux.hidden.remove(&window) {
-        return false;
+        return None;
     }
     let panes = mux
         .windows
@@ -2075,13 +2075,12 @@ pub(crate) fn show(model: &mut Model, id: &str) -> bool {
         let _ = mux.input.send(tmux::capture(pane).into_bytes());
     }
     sync_tabs(model, index);
-    if let Some(at_window) = model.window_of_group(group) {
-        if let Some(at) = tab_of(model, at_window, group, window) {
-            model.set_active(at_window, at);
-            crate::tabs::show_active(model, at_window);
-        }
+    let at_window = model.window_of_group(group)?;
+    if let Some(at) = tab_of(model, at_window, group, window) {
+        model.set_active(at_window, at);
+        crate::tabs::show_active(model, at_window);
     }
-    true
+    Some(at_window)
 }
 
 /// The selected tab's session, window, and focused pane.
@@ -3921,7 +3920,7 @@ mod tests {
         assert!(stashed.status.is_some());
         assert!(!model.muxes[0].surfaces.contains_key(&0));
 
-        assert!(show(&mut model, &format!("{}:0", group.0)));
+        assert!(show(&mut model, &format!("{}:0", group.0)).is_some());
         let tab = &model.window(0).unwrap().tabs[at];
         assert_ne!(
             crate::tabs::surface_of(tab).unwrap(),
@@ -4012,7 +4011,7 @@ mod tests {
         crate::tabs::close(&mut model, 0, at, &mut Tx::default());
         assert_eq!(model.muxes[0].saved_modes.get(&0), Some(&saved));
 
-        assert!(show(&mut model, &format!("{}:0", group.0)));
+        assert!(show(&mut model, &format!("{}:0", group.0)).is_some());
         let at = model
             .window(0)
             .unwrap()
@@ -4095,7 +4094,7 @@ mod tests {
             "the hidden window's panes are gone"
         );
 
-        assert!(show(&mut model, &format!("{}:0", group.0)));
+        assert!(show(&mut model, &format!("{}:0", group.0)).is_some());
         assert_eq!(model.window(0).unwrap().tabs.len(), 3);
         let active = model.active(0);
         assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
@@ -4103,7 +4102,7 @@ mod tests {
             drain(&rx).contains("capture-pane"),
             "the shown window redraws from a capture"
         );
-        assert!(!show(&mut model, &format!("{}:0", group.0)), "shown once");
+        assert!(show(&mut model, &format!("{}:0", group.0)).is_none(), "shown once");
     }
 
     /// Detaching drops the tabs and tells the multiplexer; its session keeps

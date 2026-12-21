@@ -138,8 +138,8 @@ fn leaf(id: &str, label: String, enabled: bool) -> MenuItem<Model> {
     let captured = id.to_owned();
     MenuItem::with_action(label, move |model: &mut Model, tx: &mut Tx| {
         if let Some(rest) = captured.strip_prefix("show-window:") {
-            if crate::mux::show(model, rest) {
-                crate::tabs::reveal(model, 0, tx);
+            if let Some(at) = crate::mux::show(model, rest) {
+                crate::tabs::reveal(model, at, tx);
             }
         } else {
             let window = crate::model::window_id(tx.window_key()).unwrap_or(0);

@@ -265,8 +265,8 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         "close-pane" => crate::tabs::close_pane(model, window, tx),
         _ if crate::mux::menu_action(model, window, id) => {}
         _ if id.starts_with("show-window:") => {
-            if crate::mux::show(model, &id["show-window:".len()..]) {
-                crate::tabs::reveal(model, 0, tx);
+            if let Some(at) = crate::mux::show(model, &id["show-window:".len()..]) {
+                crate::tabs::reveal(model, at, tx);
             }
         }
         _ => {}
