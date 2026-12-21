@@ -2241,8 +2241,8 @@ pub(crate) fn host_of(model: &Model, group: TabGroupId) -> Option<&str> {
         .and_then(|mux| mux.target.host.as_deref())
 }
 
-pub(crate) fn open_window(model: &mut Model) -> bool {
-    let Some((index, ..)) = focused(model, 0) else {
+pub(crate) fn open_window(model: &mut Model, at: crate::model::WindowId) -> bool {
+    let Some((index, ..)) = focused(model, at) else {
         return false;
     };
     let _ = model.muxes[index]
@@ -3626,7 +3626,7 @@ mod tests {
         push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
         let active = model.active(0);
         assert_eq!(model.window(0).unwrap().tabs[active].window, Some(0));
-        assert!(open_window(&mut model));
+        assert!(open_window(&mut model, 0));
         assert!(model.muxes[0].new_window_pending);
         // The new window is in the listing but the old one still shows active.
         push(

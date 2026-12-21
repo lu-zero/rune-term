@@ -255,14 +255,14 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         }
         "search" => crate::search::toggle(model, window, tx),
         "new-tab" => {
-            if !crate::mux::open_window(model) {
+            if !crate::mux::open_window(model, window) {
                 crate::tabs::open(model, window);
             }
             crate::tabs::reveal(model, window, tx);
         }
-        "split-right" => crate::tabs::split(model, 0, crate::split::Axis::Horizontal, tx),
-        "split-down" => crate::tabs::split(model, 0, crate::split::Axis::Vertical, tx),
-        "close-pane" => crate::tabs::close_pane(model, 0, tx),
+        "split-right" => crate::tabs::split(model, window, crate::split::Axis::Horizontal, tx),
+        "split-down" => crate::tabs::split(model, window, crate::split::Axis::Vertical, tx),
+        "close-pane" => crate::tabs::close_pane(model, window, tx),
         _ if crate::mux::menu_action(model, id) => {}
         _ if id.starts_with("show-window:") => {
             if crate::mux::show(model, &id["show-window:".len()..]) {
@@ -464,12 +464,12 @@ fn handle_app_chord(
     if !pressed {
         return code == term_input::PhysicalKeyCode::Tab;
     }
+    let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
     if code == term_input::PhysicalKeyCode::KeyC {
         crate::selection::copy(model, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyF {
-        let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
         crate::search::open(model, window, tx);
         return true;
     }
@@ -482,15 +482,15 @@ fn handle_app_chord(
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyT {
-        if !crate::mux::open_window(model) {
-            crate::tabs::open(model, 0);
+        if !crate::mux::open_window(model, window) {
+            crate::tabs::open(model, window);
         }
-        crate::tabs::reveal(model, 0, tx);
+        crate::tabs::reveal(model, window, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyW {
-        crate::tabs::close_pane(model, 0, tx);
-        crate::tabs::reveal(model, 0, tx);
+        crate::tabs::close_pane(model, window, tx);
+        crate::tabs::reveal(model, window, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::KeyD {
@@ -499,18 +499,18 @@ fn handle_app_chord(
         } else {
             crate::split::Axis::Horizontal
         };
-        crate::tabs::split(model, 0, axis, tx);
+        crate::tabs::split(model, window, axis, tx);
         return true;
     }
     if let Some(digit) = core_input::tab_digit(code) {
-        crate::tabs::select_digit(model, 0, digit);
-        crate::tabs::reveal(model, 0, tx);
+        crate::tabs::select_digit(model, window, digit);
+        crate::tabs::reveal(model, window, tx);
         return true;
     }
     if code == term_input::PhysicalKeyCode::Tab {
         let delta = if mods.shift { -1 } else { 1 };
-        crate::tabs::cycle(model, 0, delta);
-        crate::tabs::reveal(model, 0, tx);
+        crate::tabs::cycle(model, window, delta);
+        crate::tabs::reveal(model, window, tx);
         return true;
     }
     false
@@ -1056,6 +1056,40 @@ mod tests {
             assert!(!took);
             assert_eq!(model.window(0).unwrap().tabs.len(), 1);
         }
+    }
+
+    /// A chord acts on the window it arrived in, not the primary one.
+    #[test]
+    fn an_app_chord_acts_on_its_own_window() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let mut model = host();
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        let mut rt = Runtime::new(model, crate::chrome::view, (800.0, 500.0), Env::new(true, 1.0));
+        let key = format!("window-{other}");
+        rt.set_window_key(Some(&key));
+        rt.update(|model, tx| {
+            let event = PhysicalInput::Key {
+                key: Code::KeyT,
+                mods: rune::Mods {
+                    logo: true,
+                    cmd: true,
+                    ..rune::Mods::default()
+                },
+                pressed: true,
+                repeat: false,
+                text: None,
+                consumed_mods: rune::Mods::default(),
+            };
+            assert!(on_physical(model, &event, tx));
+        });
+        assert_eq!(
+            rt.state.window(other).unwrap().tabs.len(),
+            2,
+            "the chord opened its tab in another window"
+        );
+        assert_eq!(rt.state.window(0).unwrap().tabs.len(), 1);
     }
 
     /// The key goes through the pane's own menu item, not the chord, so this
