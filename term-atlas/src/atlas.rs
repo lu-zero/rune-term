@@ -143,10 +143,11 @@ pub struct Atlas {
     /// Cell columns in the atlas. Dynamic glyphs pack after the ASCII rows.
     cols: u32,
     cursor: u32,
-    /// Set when `extra` gains a gray bitmap. The renderer uploads once, then clears it.
+    /// Set when a gray slot is handed out. The renderer uploads once, then clears it.
     dirty: bool,
     /// Premultiplied color pixels in `format`. Empty until the first color glyph.
     color: Vec<u8>,
+    /// Set when a color slot is handed out, like `dirty` for the gray atlas.
     color_dirty: bool,
     format: PixelFormat,
     context: ScaleContext,
@@ -501,9 +502,6 @@ impl Atlas {
         rendered.sort_by_key(|item| item.0);
         for (_, key, ch, image, advance) in rendered {
             if let Some(rect) = self.stamp_outline(ch, key.cells, image, advance) {
-                if rect.atlas == 0 {
-                    self.dirty = true;
-                }
                 self.extra.insert(key, rect);
             }
         }
@@ -527,9 +525,6 @@ impl Atlas {
             return Some(rect);
         }
         let rect = self.rasterize(ch, cells);
-        if rect.is_some_and(|rect| rect.atlas == 0) {
-            self.dirty = true;
-        }
         // A miss is not cached: a glyph that fails while the system font
         // collection is still scanning would stay blank forever. Retrying
         // costs one lookup plus a cached discovery answer.
@@ -679,7 +674,6 @@ impl Atlas {
                         stamp_color(&mut self.color, origin, col, row, sample);
                     }
                 }
-                self.color_dirty = true;
                 GlyphRect {
                     x: origin.0,
                     y: origin.1,
@@ -701,7 +695,6 @@ impl Atlas {
                         );
                     }
                 }
-                self.dirty = true;
                 GlyphRect {
                     x: origin.0,
                     y: origin.1,
@@ -741,12 +734,12 @@ impl Atlas {
         rect
     }
 
-    /// True once since the last call, when a new gray bitmap was inserted.
+    /// True once since the last call, when a gray slot was handed out.
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
     }
 
-    /// True once since the last call, when a color bitmap was inserted.
+    /// True once since the last call, when a color slot was handed out.
     pub fn take_color_dirty(&mut self) -> bool {
         std::mem::take(&mut self.color_dirty)
     }
@@ -1037,7 +1030,6 @@ impl Atlas {
             // origin can fall outside it and paint nothing.
             let origin = self.alloc_color(cells)?;
             self.paint_color(origin, slot_w, slot_h, &drawn);
-            self.color_dirty = true;
             return Some(GlyphRect {
                 x: origin.0,
                 y: origin.1,
@@ -1131,7 +1123,6 @@ impl Atlas {
             image.height,
             &image.rgba,
         );
-        self.color_dirty = true;
         Some(GlyphRect {
             x: origin.0,
             y: origin.1,
@@ -1232,6 +1223,12 @@ impl Atlas {
                 self.cursor = cursor;
             }
             self.clear_slot(origin_x, origin_y, need, color);
+            // A handed-out slot may gain ink, so the renderer must upload.
+            if color {
+                self.color_dirty = true;
+            } else {
+                self.dirty = true;
+            }
             return Some((origin_x, origin_y));
         }
         None
