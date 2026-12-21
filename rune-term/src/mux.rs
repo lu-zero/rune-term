@@ -2602,7 +2602,6 @@ fn local_program(model: &Model, program: Program, live: bool) -> Option<MenuTree
             enabled: true,
         })
         .collect();
-    let open = !attach.is_empty();
     let mut items = vec![
         MenuTree::Item {
             id: format!("{name}-new"),
@@ -2614,13 +2613,17 @@ fn local_program(model: &Model, program: Program, live: bool) -> Option<MenuTree
             label: "New Named Session…".to_owned(),
             enabled: true,
         },
-        MenuTree::Separator,
-        MenuTree::Submenu {
-            label: "Attach Session".to_owned(),
-            enabled: open,
-            items: attach,
-        },
     ];
+    // Nothing to attach to: no submenu at all, as with the hidden-windows
+    // section when there is nothing hidden.
+    if !attach.is_empty() {
+        items.push(MenuTree::Separator);
+        items.push(MenuTree::Submenu {
+            label: "Attach Session".to_owned(),
+            enabled: true,
+            items: attach,
+        });
+    }
     // Other servers here stay under their program; the ones on a host are
     // under that host.
     let servers: Vec<Target> = remote_targets(model)
@@ -2914,9 +2917,11 @@ fn host_section(model: &Model, target: &Target, live: bool) -> MenuTree {
             label: "New Named Session…".to_owned(),
             enabled: true,
         },
-        MenuTree::Separator,
     ];
-    items.extend(sessions);
+    if !sessions.is_empty() {
+        items.push(MenuTree::Separator);
+        items.extend(sessions);
+    }
     MenuTree::Submenu {
         label: place,
         enabled: true,
@@ -4176,6 +4181,48 @@ mod tests {
             "the open session was offered again: {ids:?}"
         );
         assert!(ids.contains(&attach("play")));
+    }
+
+    /// A program with no sessions to attach to shows no Attach Session
+    /// submenu at all, and a server with none keeps no dangling separator.
+    #[test]
+    fn a_program_with_no_sessions_offers_nothing_to_attach() {
+        let mut model = crate::model::init();
+        remote::seed(
+            &Target::local(Program::Rmux),
+            remote::Listed::Sessions(Vec::new()),
+        );
+        let server = Target {
+            program: Program::Tmux,
+            host: None,
+            socket: Some(format!("rune-term-{}-empty", std::process::id())),
+            ssh: Vec::new(),
+        };
+        model.hosts.push(server.clone());
+        remote::seed(&server, remote::Listed::Sessions(Vec::new()));
+        let tree = session_tree(&model);
+
+        let machine = submenu(&tree, &machine_name()).expect("the machine entry");
+        let MenuTree::Submenu { items, .. } = machine else {
+            panic!("a submenu");
+        };
+        let program = submenu(items, "rmux").expect("the rmux entry");
+        let MenuTree::Submenu { items, .. } = program else {
+            panic!("a submenu");
+        };
+        assert_eq!(
+            items.len(),
+            2,
+            "an empty Attach Session submenu was offered: {items:?}"
+        );
+
+        let socket = server.socket.as_deref().unwrap();
+        let section = submenu(&tree, &format!("tmux ({socket})")).expect("the server entry");
+        let MenuTree::Submenu { items, .. } = section else {
+            panic!("a submenu");
+        };
+        assert_eq!(items.len(), 2, "a dangling separator: {items:?}");
+        assert!(items.iter().all(|item| !matches!(item, MenuTree::Separator)));
     }
 
     /// One remote host is one entry, however many programs it runs.
