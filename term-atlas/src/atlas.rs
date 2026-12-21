@@ -164,20 +164,6 @@ pub struct Atlas {
     face: Face,
 }
 
-/// TEMP: log the first time a character takes each path.
-fn trace_once(ch: char, line: impl FnOnce() -> String) {
-    use std::sync::Mutex;
-    static SEEN: Mutex<Option<std::collections::HashSet<char>>> = Mutex::new(None);
-    if SEEN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(Default::default)
-        .insert(ch)
-    {
-        eprintln!("rune-term: {}", line());
-    }
-}
-
 impl Atlas {
     /// Rasterize at 8×16. The renderer rebuilds this for the live cell.
     pub fn new() -> Self {
@@ -521,8 +507,8 @@ impl Atlas {
     }
 
     /// Rasterize `ch` into a slot `cells` wide (1 or 2). ASCII is already
-    /// placed. Misses are cached up to a bound, so a stream of novel
-    /// codepoints cannot grow the table without limit.
+    /// placed. Hits are cached until the next reclaim; a miss is not, so a
+    /// later try can succeed.
     pub fn ensure(&mut self, ch: char, cells: u8) -> Option<GlyphRect> {
         let cells = if cells >= 2 { 2 } else { 1 };
         let code = u32::from(ch);
@@ -571,12 +557,6 @@ impl Atlas {
             }
         }
         let rect = self.rasterize_cluster(text, cells);
-        // TEMP: every first draw of a cluster, and what it got.
-        eprintln!(
-            "rune-term: cluster {text:?} cells={cells} face={} drawn={}",
-            crate::face::emoji_font().is_some(),
-            rect.is_some()
-        );
         if let Some(rect) = rect {
             self.clusters.insert(key, (text.into(), Some(rect)));
         }
@@ -861,7 +841,7 @@ impl Atlas {
     /// A codepoint the face lacks: try the compact bundled subset, then a
     /// system font found by `term-font`. On macOS CoreText is the last resort.
     fn place_fallback(&mut self, ch: char, cells: u8) -> Option<GlyphRect> {
-        for (at, blob) in crate::fallback_bytes().into_iter().enumerate() {
+        for blob in crate::fallback_bytes() {
             let Some(font) = swash::FontRef::from_index(blob.data(), 0) else {
                 continue;
             };
@@ -886,22 +866,17 @@ impl Atlas {
                     coords,
                 },
             );
-            trace_once(ch, || format!("fallback {ch:?} from tier {at}, drawn={}", rect.is_some()));
             return rect;
         }
         if let Some(rect) = self.place_system_font(ch, cells) {
-            trace_once(ch, || format!("fallback {ch:?} from the system font"));
             return Some(rect);
         }
         #[cfg(all(target_os = "macos", feature = "bundled-font"))]
         {
-            let rect = self.place_system(ch, cells);
-            trace_once(ch, || format!("fallback {ch:?} from coretext, drawn={}", rect.is_some()));
-            rect
+            self.place_system(ch, cells)
         }
         #[cfg(not(all(target_os = "macos", feature = "bundled-font")))]
         {
-            trace_once(ch, || format!("fallback {ch:?} nowhere"));
             None
         }
     }
