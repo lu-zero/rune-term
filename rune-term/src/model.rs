@@ -20,6 +20,8 @@ use rune_term_core::hyperlink::HoverLink;
 pub struct Window {
     pub tabs: Vec<Tab>,
     pub tab_groups: Vec<TabGroup>,
+    /// The selected tab's index. `set_active` does not clamp: callers keep
+    /// it below `tabs.len()` (0 when the strip is empty).
     pub active: usize,
     pub titlebar_h: f32,
     /// The window's own overlay and input state: each is drawn and answered in

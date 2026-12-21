@@ -220,7 +220,9 @@ fn apply_profile_for_new_tab(model: &mut Model, window: crate::model::WindowId, 
     }
 }
 
-/// Select `index`. False when it is missing or already selected.
+/// Select `index`. False when it is missing or already selected. Moves the
+/// selection, profile and shown surface; keyboard focus and strip scroll
+/// are the caller's (`focus_active`, `reveal`).
 pub fn select(model: &mut Model, window: crate::model::WindowId, index: usize) -> bool {
     let active = model.active(window);
     if index >= model.window(window).map_or(0, |w| w.tabs.len()) || index == active {
@@ -352,13 +354,26 @@ pub fn close(model: &mut Model, window: crate::model::WindowId, index: usize, tx
     }
     let active = model.active(window);
     let count = model.window(window).map_or(0, |w| w.tabs.len());
-    if index < active {
-        model.set_active(window, active - 1);
-    } else if active >= count {
-        model.set_active(window, count - 1);
-    }
+    model.set_active(window, active_after_removal(active, index, count));
     show_active(model, window);
     focus_active(model, window, tx);
+}
+
+/// The selected index after the tab at `index` leaves a strip of `len`
+/// tabs (the new length): a removal before the selection shifts it down,
+/// and a selection past the new end clamps to the last tab. Both tab
+/// removal paths — the close button and a shell exit — go through here.
+pub(crate) fn active_after_removal(active: usize, index: usize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if index < active {
+        active - 1
+    } else if active >= len {
+        len - 1
+    } else {
+        active
+    }
 }
 
 /// Remove a group entry when no tabs belong to it. A session's group stays

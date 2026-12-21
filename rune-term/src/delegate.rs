@@ -1340,11 +1340,7 @@ fn drop_leaf(model: &mut Model, surface: SurfaceId) {
                     w.tabs.remove(index);
                     (w.tabs.len(), w.active)
                 };
-                if left == 0 {
-                    model.set_active(window, 0);
-                } else if active > index || active >= left {
-                    model.set_active(window, active.saturating_sub(1));
-                }
+                model.set_active(window, crate::tabs::active_after_removal(active, index, left));
                 return;
             }
         }
