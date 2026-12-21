@@ -406,7 +406,7 @@ pub fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                         if let Some(w) = model.window_mut(window) {
                             w.notices.remove(i);
                         }
-                        crate::mux::retry(model, &retry);
+                        crate::mux::retry(model, window, &retry);
                     },
                 ),
                 (None, None) => base,

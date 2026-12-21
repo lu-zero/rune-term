@@ -340,6 +340,7 @@ pub(crate) fn restore_saved(model: &mut Model) {
         };
         match attach_via(
             model,
+            window,
             &target,
             via,
             &session_args(Session::Attach(&session)),
@@ -445,7 +446,7 @@ pub(crate) fn attach_queued(model: &mut Model) {
     match QUEUED.lock().expect("tmux").take() {
         Some(Queued::Session(target, via, args)) => {
             let transport = via.transport();
-            if let Err(err) = attach_via(model, &target, via, &args, None) {
+            if let Err(err) = attach_via(model, window, &target, via, &args, None) {
                 let title = format!("Could not start {}", target.program.name());
                 note(
                     model,
@@ -466,7 +467,7 @@ pub(crate) fn attach_queued(model: &mut Model) {
             }
         }
         Some(Queued::Profile(name)) => {
-            open_profile(model, &name);
+            open_profile(model, window, &name);
         }
         None => {}
     }
@@ -601,8 +602,7 @@ fn default_program(model: &Model) -> Program {
 
 /// A profile whose backend is tmux or rmux: its session, here or on its host.
 /// False for any other backend.
-pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
-    let window = 0;
+pub(crate) fn open_profile(model: &mut Model, window: crate::model::WindowId, name: &str) -> bool {
     let Some(profile) = model.config.profile(name) else {
         return false;
     };
@@ -617,7 +617,7 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
         None => Session::New,
     };
     let args = session_args(session);
-    match attach_via(model, &target, via, &args, Some(name)) {
+    match attach_via(model, window, &target, via, &args, Some(name)) {
         Ok(group) => {
             if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
                 mux.profile = name.to_owned();
@@ -647,15 +647,19 @@ pub(crate) fn open_profile(model: &mut Model, name: &str) -> bool {
 }
 
 /// From the menu. The session's windows arrive as tabs once tmux lists them.
-pub(crate) fn open_session(model: &mut Model, target: &Target, session: Session) {
-    let window = 0;
+pub(crate) fn open_session(
+    model: &mut Model,
+    window: crate::model::WindowId,
+    target: &Target,
+    session: Session,
+) {
     let via = model
         .config
         .host(target.host.as_deref())
         .map(|host| Via::of(host.transport))
         .unwrap_or(Via::Pipes);
     let args = session_args(session);
-    if let Err(err) = attach_via(model, target, via, &args, None) {
+    if let Err(err) = attach_via(model, window, target, via, &args, None) {
         let title = format!("Could not start {}", target.program.name());
         note(
             model,
@@ -710,7 +714,7 @@ pub(crate) fn submit_name(model: &mut Model, window: crate::model::WindowId) {
     match &prompt.naming {
         Naming::Session(target) => {
             if !name.is_empty() {
-                open_session(model, target, Session::Named(&name));
+                open_session(model, window, target, Session::Named(&name));
             }
         }
         Naming::Host(program) => {
@@ -735,7 +739,7 @@ pub(crate) fn submit_name(model: &mut Model, window: crate::model::WindowId) {
             if !model.hosts.contains(&target) {
                 model.hosts.push(target.clone());
             }
-            open_session(model, &target, Session::New);
+            open_session(model, window, &target, Session::New);
         }
         Naming::Profile(group) => {
             if let Err(err) = save_profile(model, *group, &name) {
@@ -810,6 +814,7 @@ fn share_ssh(
 
 fn attach_via(
     model: &mut Model,
+    window: crate::model::WindowId,
     target: &Target,
     via: Via,
     args: &[String],
@@ -837,7 +842,6 @@ fn attach_via(
         // pane gets, and the panes' programs read it there.
         let _ = input.send(b"set-environment -g COLORTERM truecolor\n".to_vec());
     }
-    let window = model.window_ids().into_iter().next().expect("a window");
     model
         .window_mut(window)
         .expect("a window")
@@ -1303,7 +1307,7 @@ fn tab_of(
 /// selected tab stays selected when tabs before it come or go.
 /// A tab that stands in for a restored group until its listing arrives.
 fn placeholder(model: &mut Model, group: TabGroupId, label: &str) {
-    let window = 0;
+    let window = model.window_of_group(group).unwrap_or(0);
     let (cols, rows) = model
         .window(window)
         .and_then(|w| w.tabs.get(w.active))
@@ -1860,9 +1864,9 @@ pub(crate) fn reconnect_group(model: &mut Model, group: TabGroupId) {
 }
 
 /// The failed-open toast's try again: opens the remote with what it used.
-pub(crate) fn retry(model: &mut Model, retry: &crate::chrome::Retry) {
+pub(crate) fn retry(model: &mut Model, window: crate::model::WindowId, retry: &crate::chrome::Retry) {
     let via = Via::of(retry.transport);
-    match attach_via(model, &retry.target, via, &retry.args, retry.profile.as_deref()) {
+    match attach_via(model, window, &retry.target, via, &retry.args, retry.profile.as_deref()) {
         Ok(group) => {
             if let Some(profile) = &retry.profile {
                 if let Some(mux) = model.muxes.iter_mut().find(|mux| mux.group == group) {
@@ -1874,7 +1878,7 @@ pub(crate) fn retry(model: &mut Model, retry: &crate::chrome::Retry) {
             let title = format!("Could not start {}", retry.target.program.name());
             note(
                 model,
-                0,
+                window,
                 crate::chrome::Notice {
                     title,
                     detail: err.to_string(),
@@ -2934,24 +2938,24 @@ fn sessions_of(target: &Target, live: bool) -> Option<Vec<String>> {
 }
 
 /// A menu id from [`program_menu`]. True when it was one.
-pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
+pub(crate) fn menu_action(model: &mut Model, window: crate::model::WindowId, id: &str) -> bool {
     if id == "vibe-new" {
-        crate::vibe::open(model, &[], None);
+        crate::vibe::open(model, window, &[], None);
         return true;
     }
     if id == "host-connect" {
         let program = default_program(model);
-        if let Some(w) = model.window_mut(0) {
+        if let Some(w) = model.window_mut(window) {
             w.name_prompt = Some(NamePrompt::new(Naming::Host(program), ""));
         }
         return true;
     }
     if let Some(name) = id.strip_prefix("session-new-tab:") {
-        crate::tabs::open_with_profile(model, 0, name);
+        crate::tabs::open_with_profile(model, window, name);
         return true;
     }
     if let Some(session) = id.strip_prefix("vibe-resume:") {
-        open_vibe_session(model, session);
+        open_vibe_session(model, window, session);
         return true;
     }
     let Some((program, action)) = id.split_once('-') else {
@@ -2964,9 +2968,9 @@ pub(crate) fn menu_action(model: &mut Model, id: &str) -> bool {
         return false;
     };
     match action {
-        Action::New => open_session(model, &target, Session::New),
-        Action::Named => ask_name(model, 0, target),
-        Action::Attach(session) => open_session(model, &target, Session::Attach(session)),
+        Action::New => open_session(model, window, &target, Session::New),
+        Action::Named => ask_name(model, window, target),
+        Action::Attach(session) => open_session(model, window, &target, Session::Attach(session)),
         Action::Retry => {
             // A live ask: it clears the host's backoff and asks now.
             remote::listing(&target);
@@ -2984,12 +2988,13 @@ enum Action<'a> {
 
 /// Reopen a logged vibe session in a fresh tab: `vibe --resume <id>` in
 /// the directory the session ran in, found again from the listing.
-fn open_vibe_session(model: &mut Model, id: &str) {
+fn open_vibe_session(model: &mut Model, window: crate::model::WindowId, id: &str) {
     let Some(session) = crate::vibe::listing().into_iter().find(|s| s.id == id) else {
         return;
     };
     crate::vibe::open(
         model,
+        window,
         &["--resume".to_owned(), id.to_owned()],
         session.cwd.as_deref(),
     );
@@ -4564,8 +4569,44 @@ mod tests {
             matches!(item, MenuTree::Item { id, .. } if id.starts_with("session-new-tab:Default"))
         }));
         let before = model.window(0).unwrap().tabs.len();
-        assert!(menu_action(&mut model, "session-new-tab:Default"));
+        assert!(menu_action(&mut model, 0, "session-new-tab:Default"));
         assert_eq!(model.window(0).unwrap().tabs.len(), before + 1);
+    }
+
+    /// A menu item acts on the window it was picked in, not the primary one.
+    #[test]
+    fn a_menu_new_tab_opens_in_its_own_window() {
+        let mut model = model();
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        let before = model.window(other).unwrap().tabs.len();
+        assert!(menu_action(&mut model, other, "session-new-tab:Default"));
+        assert_eq!(model.window(other).unwrap().tabs.len(), before + 1);
+        assert_eq!(
+            model.window(0).unwrap().tabs.len(),
+            1,
+            "the tab opened in the primary window"
+        );
+    }
+
+    /// A group attached in a second window keeps its placeholder there.
+    #[test]
+    fn a_placeholder_lands_in_the_window_holding_its_group() {
+        let mut model = model();
+        let other = model.open_window(model.tab(0, 0).expect("the tab"), 38.0);
+        let group = TabGroupId(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
+        model.window_mut(other).unwrap().tab_groups.push(TabGroup {
+            id: group,
+            label: "work@box".to_owned(),
+            collapsed: false,
+            lost: false,
+        });
+        placeholder(&mut model, group, "work@box");
+        assert_eq!(model.window(other).unwrap().tabs.len(), 2);
+        assert_eq!(
+            model.window(0).unwrap().tabs.len(),
+            1,
+            "the placeholder landed in the primary window"
+        );
     }
 
     fn collect_ids(tree: &[MenuTree], ids: &mut Vec<String>) {
@@ -4628,7 +4669,7 @@ mod tests {
     #[test]
     fn a_host_connected_to_stays_in_the_menu_with_its_own_sessions() {
         let mut model = crate::model::init();
-        assert!(menu_action(&mut model, "host-connect"));
+        assert!(menu_action(&mut model, 0, "host-connect"));
         model.window_mut(0).unwrap().name_prompt.as_mut().unwrap().edit.text = "a host".to_owned();
         submit_name(&mut model, 0);
         assert!(model.window(0).unwrap().name_prompt.as_ref().unwrap().error.is_some());

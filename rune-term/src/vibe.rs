@@ -163,9 +163,9 @@ pub(crate) fn label(session: &Session) -> String {
 
 /// A tab whose pane runs vibe directly: the profile's settings, vibe's
 /// arguments, the session's directory.
-pub(crate) fn open(model: &mut Model, args: &[String], cwd: Option<&str>) {
+pub(crate) fn open(model: &mut Model, window: crate::model::WindowId, args: &[String], cwd: Option<&str>) {
     let profile = model.config.default_profile_name().to_owned();
-    crate::tabs::open_program(model, 0, &profile, "vibe", args, cwd);
+    crate::tabs::open_program(model, window, &profile, "vibe", args, cwd);
     invalidate();
 }
 

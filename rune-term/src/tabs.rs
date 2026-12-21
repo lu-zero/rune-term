@@ -31,7 +31,7 @@ pub fn open_with_profile(model: &mut Model, window: crate::model::WindowId, prof
         profile = model.config.default_profile_name().to_owned();
     }
     apply_profile_for_new_tab(model, window, &profile);
-    if crate::mux::open_profile(model, &profile) {
+    if crate::mux::open_profile(model, window, &profile) {
             return true;
     }
     let inherited = inherited_cwd(model, window);

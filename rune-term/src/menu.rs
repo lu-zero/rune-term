@@ -142,7 +142,8 @@ fn leaf(id: &str, label: String, enabled: bool) -> MenuItem<Model> {
                 crate::tabs::reveal(model, 0, tx);
             }
         } else {
-            crate::mux::menu_action(model, &captured);
+            let window = crate::model::window_id(tx.window_key()).unwrap_or(0);
+            crate::mux::menu_action(model, window, &captured);
         }
     })
     .id(id.to_owned())
