@@ -333,8 +333,8 @@ pub(crate) fn adopt(model: &mut Model) {
                         tab.mru = Some(id);
                     }
                 } else {
-                    if crate::tabs::open_adopted(model, saved_window, ad) {
-                        if let Some(tab) = model.window(saved_window).and_then(|w| w.tabs.last()) {
+                    if let Some(at) = crate::tabs::open_adopted(model, saved_window, ad) {
+                        if let Some(tab) = model.window(saved_window).and_then(|w| w.tabs.get(at)) {
                             if let Some(surface) = crate::tabs::surface_of(tab) {
                                 order.push((surface, Some(shell)));
                                 if index != usize::MAX {
@@ -388,21 +388,24 @@ pub(crate) fn adopt(model: &mut Model) {
         } else {
             let profile =
                 profile.unwrap_or_else(|| model.config.default_profile_name().to_string());
+            let at = crate::tabs::strip_insert_at(model, saved_window);
             let window = model.window_mut(saved_window).expect("a window");
-            window.tabs.push(Tab {
-                title,
-                profile,
-                root,
-                focused: focused_leaf.expect("the focused leaf"),
-                group: None,
-                window: None,
-                window_name: None,
-                fit: None,
-                status,
-                mru: Some(focused_surface),
-            });
-            let last = window.tabs.len() - 1;
-            window.active = last;
+            window.tabs.insert(
+                at,
+                Tab {
+                    title,
+                    profile,
+                    root,
+                    focused: focused_leaf.expect("the focused leaf"),
+                    group: None,
+                    window: None,
+                    window_name: None,
+                    fit: None,
+                    status,
+                    mru: Some(focused_surface),
+                },
+            );
+            window.active = at;
         }
         order.push((focused_surface, focused_shell));
         let tab_surface = model

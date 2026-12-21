@@ -62,6 +62,25 @@ pub fn open_program(
     open_local(model, window, &profile, Some(program), args, cwd.as_deref())
 }
 
+/// Where a new tab goes in the strip: beside the selected tab, not at the
+/// end of a long strip; after that tab's whole group run when it is
+/// grouped, so the group stays one block the drag reorder can find.
+pub(crate) fn strip_insert_at(model: &Model, window: crate::model::WindowId) -> usize {
+    let active = model.active(window);
+    model.window(window).map_or(0, |w| {
+        if w.tabs.is_empty() {
+            return 0;
+        }
+        let mut at = active + 1;
+        if let Some(group) = w.tabs.get(active).and_then(|tab| tab.group) {
+            while at < w.tabs.len() && w.tabs[at].group == Some(group) {
+                at += 1;
+            }
+        }
+        at
+    })
+}
+
 fn open_local(
     model: &mut Model,
     window: crate::model::WindowId,
@@ -74,10 +93,8 @@ fn open_local(
     let id = LeafId(leaf_n);
     let group = local_group(model, window, profile);
     let tab_profile = profile.to_owned();
-    // Beside the tab you are on, not at the end of a long strip. Read before
-    // the insert, which shifts the active index.
-    let at = model.active(window)
-        + usize::from(!model.window(window).is_some_and(|w| w.tabs.is_empty()));
+    // Read before the insert, which shifts the active index.
+    let at = strip_insert_at(model, window);
     model.window_mut(window).expect("a window").tabs.insert(
         at,
         Tab {
@@ -125,12 +142,13 @@ fn open_local(
 }
 
 /// A tab whose pane is a shell a keeper holds: no shell is spawned.
+/// Returns the strip index the tab took.
 #[cfg(all(unix, feature = "pty"))]
 pub(crate) fn open_adopted(
     model: &mut Model,
     window: crate::model::WindowId,
     ad: crate::handover::Adopted,
-) -> bool {
+) -> Option<usize> {
     let profile = ad
         .profile
         .clone()
@@ -152,28 +170,31 @@ pub(crate) fn open_adopted(
         kept_title
     };
     let status = kept_status.filter(|status| *status != TabStatus::default());
-    model.window_mut(window).expect("a window").tabs.push(Tab {
-        title,
-        profile,
-        root: Node::Leaf(Leaf {
-            id,
-            surface,
-            mark,
-            cols,
-            rows,
-        }),
-        focused: id,
-        group,
-        window: None,
-        window_name: None,
-        fit: None,
-        status,
-        mru: Some(surface),
-    });
-    let last = model.window(window).map_or(0, |w| w.tabs.len()) - 1;
-    model.set_active(window, last);
+    let at = strip_insert_at(model, window);
+    model.window_mut(window).expect("a window").tabs.insert(
+        at,
+        Tab {
+            title,
+            profile,
+            root: Node::Leaf(Leaf {
+                id,
+                surface,
+                mark,
+                cols,
+                rows,
+            }),
+            focused: id,
+            group,
+            window: None,
+            window_name: None,
+            fit: None,
+            status,
+            mru: Some(surface),
+        },
+    );
+    model.set_active(window, at);
     model.terminal.show_focus(surface);
-    true
+    Some(at)
 }
 
 /// The group a local tab joins when its profile declares one: the group
@@ -1098,6 +1119,24 @@ mod tests {
         assert!(select(&mut model, 0, 1));
         assert_eq!(shown(&model), s1);
         assert!(!select(&mut model, 0, 99));
+    }
+
+    #[test]
+    fn a_new_tab_beside_a_grouped_tab_follows_the_whole_run() {
+        let mut model = host();
+        let profile = model.config.default_profile_name().to_owned();
+        model.config.profile_mut(&profile).unwrap().group = Some("work".to_owned());
+        open(&mut model, 0);
+        open(&mut model, 0);
+        model.config.profile_mut(&profile).unwrap().group = None;
+        assert!(select(&mut model, 0, 1));
+        open(&mut model, 0);
+        let tabs = &model.window(0).unwrap().tabs;
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(tabs[1].group, tabs[2].group, "the group's run split");
+        assert!(tabs[1].group.is_some());
+        assert_eq!(tabs[3].group, None, "the new tab joined the group");
+        assert_eq!(model.active(0), 3, "the new tab is not the selected one");
     }
 
     #[test]
