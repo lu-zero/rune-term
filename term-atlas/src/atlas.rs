@@ -118,11 +118,11 @@ const UNDERLINE: u32 = u32::MAX;
 pub struct Atlas {
     pixels: Vec<u8>,
     ascii: [Option<GlyphRect>; 95],
-    extra: HashMap<GlyphKey, Option<GlyphRect>>,
+    extra: HashMap<GlyphKey, GlyphRect>,
     /// Grapheme clusters that span more than one codepoint, keyed by a hash
     /// of the text and the cell count. The text is kept to rule out a hash
     /// collision returning another cluster's glyph.
-    clusters: HashMap<u64, (Box<str>, Option<GlyphRect>)>,
+    clusters: HashMap<u64, (Box<str>, GlyphRect)>,
     /// Glyphs warm-up leaves to `ensure`: color images and CoreText draws.
     warm_skipped: HashSet<GlyphKey>,
     /// Scratch buffers reused by cluster rasterization, so a miss does not
@@ -504,7 +504,7 @@ impl Atlas {
                 if rect.atlas == 0 {
                     self.dirty = true;
                 }
-                self.extra.insert(key, Some(rect));
+                self.extra.insert(key, rect);
             }
         }
     }
@@ -520,10 +520,10 @@ impl Atlas {
         }
         let key = GlyphKey { code, cells };
         if let Some(hit) = self.extra.get(&key) {
-            return *hit;
+            return Some(*hit);
         }
         if let Some(rect) = crate::sprite::raster(self, ch, cells) {
-            self.extra.insert(key, Some(rect));
+            self.extra.insert(key, rect);
             return Some(rect);
         }
         let rect = self.rasterize(ch, cells);
@@ -534,7 +534,7 @@ impl Atlas {
         // collection is still scanning would stay blank forever. Retrying
         // costs one lookup plus a cached discovery answer.
         if let Some(rect) = rect {
-            self.extra.insert(key, Some(rect));
+            self.extra.insert(key, rect);
         }
         rect
     }
@@ -556,12 +556,12 @@ impl Atlas {
         let key = hasher.finish();
         if let Some((known, hit)) = self.clusters.get(&key) {
             if known.as_ref() == text {
-                return *hit;
+                return Some(*hit);
             }
         }
         let rect = self.rasterize_cluster(text, cells);
         if let Some(rect) = rect {
-            self.clusters.insert(key, (text.into(), Some(rect)));
+            self.clusters.insert(key, (text.into(), rect));
         }
         rect
     }
@@ -725,7 +725,7 @@ impl Atlas {
             cells,
         };
         if let Some(hit) = self.extra.get(&key) {
-            return *hit;
+            return Some(*hit);
         }
         let rect = self.alloc(cells).map(|at| {
             let (w, h) = (self.cell.0 * u32::from(cells), self.cell.1);
@@ -735,7 +735,9 @@ impl Atlas {
             bitmap[(top * w) as usize..((top + thick) * w) as usize].fill(255);
             self.insert(&bitmap, w, h, at)
         });
-        self.extra.insert(key, rect);
+        if let Some(rect) = rect {
+            self.extra.insert(key, rect);
+        }
         rect
     }
 
@@ -1733,7 +1735,7 @@ mod tests {
         };
         atlas
             .clusters
-            .insert(hasher.finish(), ("other".into(), Some(bogus)));
+            .insert(hasher.finish(), ("other".into(), bogus));
         assert_ne!(atlas.ensure_str(text, 2), Some(bogus));
     }
 
