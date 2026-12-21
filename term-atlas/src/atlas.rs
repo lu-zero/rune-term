@@ -387,12 +387,17 @@ impl Atlas {
         self.hint_fallback = enabled;
     }
 
+    /// Whether the atlas has a face and a size to rasterize with.
+    fn usable(&self) -> bool {
+        self.has_font && self.ppem > 0.0
+    }
+
     /// Rasterize the outlines of `keys` that are not cached yet, in parallel.
     /// Slot allocation and painting stay on the calling thread, so rects and
     /// atlas contents remain deterministic. Color and CoreText glyphs are
     /// left to [`Self::ensure`].
     pub fn warm_glyphs(&mut self, keys: impl IntoIterator<Item = (char, u8)>) {
-        if !self.has_font || self.ppem <= 0.0 {
+        if !self.usable() {
             return;
         }
         let ppem = self.ppem;
@@ -555,6 +560,9 @@ impl Atlas {
         text.hash(&mut hasher);
         cells.hash(&mut hasher);
         let key = hasher.finish();
+        // A hash collision with different text falls through, and the insert
+        // below evicts the other cluster: colliding clusters thrash, but the
+        // text check means one never draws as the other.
         if let Some((known, hit)) = self.clusters.get(&key) {
             if known.as_ref() == text {
                 return Some(*hit);
@@ -582,7 +590,7 @@ impl Atlas {
         bytes: &[u8],
         index: u32,
     ) -> Option<GlyphRect> {
-        if !self.has_font || self.ppem <= 0.0 {
+        if !self.usable() {
             return None;
         }
         let face = rustybuzz::Face::from_slice(bytes, index)?;
@@ -765,7 +773,7 @@ impl Atlas {
         if is_block_element(ch) {
             return self.fill_block(ch, cells);
         }
-        if !self.has_font || self.ppem <= 0.0 {
+        if !self.usable() {
             return None;
         }
         let face = self.face.clone();
@@ -931,7 +939,7 @@ impl Atlas {
         cells: u8,
         scale: FallbackScale,
     ) -> Option<GlyphRect> {
-        if !self.has_font || self.ppem <= 0.0 {
+        if !self.usable() {
             return None;
         }
         let mut scaler = self
