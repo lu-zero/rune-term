@@ -711,22 +711,18 @@ pub fn shown_status(model: &Model, surface: SurfaceId) -> Option<TabStatus> {
 /// Recompute the status the tab that owns `surface` shows from all its panes,
 /// and return whether it changed.
 pub fn refresh_status(model: &mut Model, surface: SurfaceId) -> bool {
+    let Some(window) = model.window_of_surface(surface) else {
+        return false;
+    };
     let Some(index) = tab_of_surface(model, surface) else {
         return false;
     };
-    refresh_tab_status(model, index)
+    refresh_tab_status(model, window, index)
 }
 
 /// The most pressing status among a tab's panes, so a pane that clears its
 /// record does not hide what another pane is doing.
-fn refresh_tab_status(model: &mut Model, index: usize) -> bool {
-    let window = model
-        .window_ids()
-        .into_iter()
-        .find(|id| index < model.window(*id).map_or(0, |w| w.tabs.len()));
-    let Some(window) = window else {
-        return false;
-    };
+fn refresh_tab_status(model: &mut Model, window: crate::model::WindowId, index: usize) -> bool {
     let Some(tab) = model.window(window).map(|w| &w.tabs[index]) else {
         return false;
     };
@@ -966,6 +962,55 @@ mod tests {
         let mut model = host();
         open(&mut model, 0);
         assert_eq!(model.window(0).unwrap().tabs.last().unwrap().group, None);
+    }
+
+    #[test]
+    fn a_status_report_updates_the_tab_in_its_own_window() {
+        let mut model = host();
+        // A second window whose only tab holds a surface of its own, at the
+        // same index as a tab in the first window.
+        let foreign = 9999;
+        let tab = Tab {
+            title: String::new(),
+            profile: model.config.default_profile_name().to_owned(),
+            root: Node::Leaf(Leaf {
+                id: LeafId(9),
+                surface: foreign,
+                mark: 0,
+                cols: 80,
+                rows: 24,
+            }),
+            focused: LeafId(9),
+            group: None,
+            window: None,
+            window_name: None,
+            fit: None,
+            status: None,
+            mru: None,
+        };
+        let other = model.open_window(tab, 38.0);
+        model.pane_program.insert(
+            foreign,
+            model::PaneProgram {
+                status: Some(TabStatus {
+                    title: String::new(),
+                    subtitle: String::new(),
+                    indicator: "running".to_owned(),
+                    color: None,
+                    detail: String::new(),
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(refresh_status(&mut model, foreign));
+        assert!(
+            model.window(other).unwrap().tabs[0].status.is_some(),
+            "the report's own window missed it"
+        );
+        assert!(
+            model.window(0).unwrap().tabs[0].status.is_none(),
+            "a same-index tab in another window took the status"
+        );
     }
 
     fn active_surface(model: &Model) -> SurfaceId {
