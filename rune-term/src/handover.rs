@@ -165,6 +165,8 @@ type Winsize = (u16, u16, u16, u16);
 
 /// How long an adoption waits for the keeper to answer.
 const ADOPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one keeper may take across retries before it is given up on.
+const ADOPT_BUDGET: Duration = Duration::from_secs(15);
 
 /// How long the fields wait for more after their first line. An old keeper
 /// sends no terminator and then waits for the ack, so silence ends it.
@@ -232,12 +234,24 @@ pub(crate) fn adopt_all(dir: &Path) -> Vec<Adopted> {
             .iter()
             .map(|sock| {
                 scope.spawn(move || {
-                    connect_and_adopt(sock).or_else(|| {
-                        // The keeper keeps serving a failed attempt, so one
-                        // retry is worth it.
-                        std::thread::sleep(Duration::from_millis(50));
-                        connect_and_adopt(sock)
-                    })
+                    // A keeper that is slow to answer is retried while its
+                    // socket exists; one that is gone is not waited for.
+                    let started = std::time::Instant::now();
+                    let mut wait = Duration::from_millis(50);
+                    loop {
+                        if let Some(adopted) = connect_and_adopt(sock) {
+                            return Some(adopted);
+                        }
+                        if !sock.exists() || started.elapsed() >= ADOPT_BUDGET {
+                            eprintln!(
+                                "rune-term: no answer from {}; not adopting it",
+                                sock.display()
+                            );
+                            return None;
+                        }
+                        std::thread::sleep(wait);
+                        wait = (wait * 2).min(Duration::from_millis(500));
+                    }
                 })
             })
             .collect();
@@ -1110,6 +1124,7 @@ mod tests {
         )
         .expect("spawn the shell");
         let (grid, offset) = link.snapshot();
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
             master,
@@ -1172,6 +1187,7 @@ mod tests {
             grid.len() > 64 * 1024,
             "the payload exceeds a socket buffer"
         );
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
             master,
@@ -1288,6 +1304,7 @@ mod tests {
         }
         surface.scroll(10);
         let (grid, offset) = link.snapshot();
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
             master,
@@ -1345,10 +1362,20 @@ mod tests {
             (0..render.lines()).any(|line| render.text_row(line).contains("line-00")),
             "the first scrollback line is reachable after replay"
         );
-        adopted
-            .fd
-            .write_all(b"hi\r")
-            .expect("write the adopted master");
+        // The surface has the master's state now, so the keeper may go; one
+        // that never hears the ack keeps reading and races the link below.
+        if let Some(mut ack) = adopted.ack.take() {
+            let _ = ack.write_all(&[1]);
+        }
+        let link = crate::link::PtyLink::adopted(
+            std::sync::Arc::clone(&surface),
+            std::sync::Arc::clone(&shared),
+            adopted.fd,
+            adopted.shell,
+            adopted.winsize,
+        )
+        .expect("the adopted link");
+        link.write(b"hi\r");
         surface.scroll_to_bottom();
         let mut render = term_vt::RenderState::new(&surface);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1390,6 +1417,7 @@ mod tests {
             )
             .expect("spawn the shell");
             let (grid, offset) = link.snapshot();
+            link.stop_reader();
             let (master, shell) = link.hand_over().expect("hand the master over");
             hand_over_fd(
                 master,
@@ -1451,6 +1479,7 @@ mod tests {
         within(5, || (surface.full_mode() & want == want).then_some(()));
         let mode = surface.full_mode();
         let (grid, offset) = link.snapshot();
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
             master,
@@ -1592,6 +1621,7 @@ mod tests {
             )
             .expect("spawn the shell");
             let (grid, offset) = link.snapshot();
+            link.stop_reader();
             let (master, shell) = link.hand_over().expect("hand the master over");
             hand_over_fd(
                 master,

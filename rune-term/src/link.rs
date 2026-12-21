@@ -590,6 +590,7 @@ mod tests {
         let mut link = PtyLink::spawn(Arc::clone(&surface), &desc, Arc::clone(&shared))
             .expect("spawn the shell");
         std::thread::sleep(std::time::Duration::from_millis(250));
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         let winsize = winsize_of(master.as_raw_fd());
         let adopted =
@@ -650,6 +651,7 @@ mod tests {
         let surface = Arc::new(engine.create_surface(&desc).expect("create surface"));
         let mut link = PtyLink::spawn(Arc::clone(&surface), &desc, Arc::clone(&shared))
             .expect("spawn the shell");
+        link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         assert!(
             link.hand_over().is_none(),
