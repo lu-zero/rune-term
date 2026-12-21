@@ -5,7 +5,7 @@
 //! bundled fallback, then by the macOS cascade. The faces are OFL; see
 //! `LICENSE-OFL.txt` in the `term-font-data-*` crates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use swash::scale::image::Image;
@@ -104,6 +104,15 @@ struct GlyphKey {
     cells: u8,
 }
 
+/// What the cache holds for a key: a rasterized glyph, or warm's decision
+/// to leave the key to `ensure` (color and CoreText glyphs). Skipped
+/// entries clear with `reclaim`, like glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheEntry {
+    Glyph(GlyphRect),
+    Skipped,
+}
+
 /// Metrics a fallback face is rasterized with, relative to the active cell.
 struct FallbackScale {
     ppem: f32,
@@ -118,13 +127,12 @@ const UNDERLINE: u32 = u32::MAX;
 pub struct Atlas {
     pixels: Vec<u8>,
     ascii: [Option<GlyphRect>; 95],
-    extra: HashMap<GlyphKey, GlyphRect>,
+    /// Cached glyphs and warm's skip decisions, one entry per key.
+    extra: HashMap<GlyphKey, CacheEntry>,
     /// Grapheme clusters that span more than one codepoint, keyed by a hash
     /// of the text and the cell count. The text is kept to rule out a hash
     /// collision returning another cluster's glyph.
     clusters: HashMap<u64, (Box<str>, GlyphRect)>,
-    /// Glyphs warm-up leaves to `ensure`: color images and CoreText draws.
-    warm_skipped: HashSet<GlyphKey>,
     /// Scratch buffers reused by cluster rasterization, so a miss does not
     /// allocate a fresh slot bitmap and coordinate list each time.
     cluster_color: Vec<u8>,
@@ -274,7 +282,6 @@ impl Atlas {
             ascii,
             extra: HashMap::new(),
             clusters: HashMap::new(),
-            warm_skipped: HashSet::new(),
             cluster_color: Vec::new(),
             cluster_gray: Vec::new(),
             cluster_coords: Vec::new(),
@@ -319,7 +326,6 @@ impl Atlas {
             ascii,
             extra: HashMap::new(),
             clusters: HashMap::new(),
-            warm_skipped: HashSet::new(),
             cluster_color: Vec::new(),
             cluster_gray: Vec::new(),
             cluster_coords: Vec::new(),
@@ -398,7 +404,7 @@ impl Atlas {
                 continue;
             }
             let key = GlyphKey { code, cells };
-            if self.extra.contains_key(&key) || self.warm_skipped.contains(&key) {
+            if self.extra.contains_key(&key) {
                 continue;
             }
             let face_gid = self
@@ -426,7 +432,7 @@ impl Atlas {
                 };
                 let gid = font.charmap().map(ch);
                 if gid == 0 {
-                    self.warm_skipped.insert(key);
+                    self.extra.insert(key, CacheEntry::Skipped);
                     continue;
                 }
                 if term_font::color::rasterize(
@@ -440,7 +446,7 @@ impl Atlas {
                     || term_font::color::rasterize_bitmap(found.data.data(), found.index, gid, ppem)
                         .is_some()
                 {
-                    self.warm_skipped.insert(key);
+                    self.extra.insert(key, CacheEntry::Skipped);
                     continue;
                 }
                 (found.data.clone(), found.index, gid, false)
@@ -502,7 +508,7 @@ impl Atlas {
         rendered.sort_by_key(|item| item.0);
         for (_, key, ch, image, advance) in rendered {
             if let Some(rect) = self.stamp_outline(ch, key.cells, image, advance) {
-                self.extra.insert(key, rect);
+                self.extra.insert(key, CacheEntry::Glyph(rect));
             }
         }
     }
@@ -517,11 +523,11 @@ impl Atlas {
             return self.ascii[(code - 0x20) as usize];
         }
         let key = GlyphKey { code, cells };
-        if let Some(hit) = self.extra.get(&key) {
-            return Some(*hit);
+        if let Some(CacheEntry::Glyph(rect)) = self.extra.get(&key) {
+            return Some(*rect);
         }
         if let Some(rect) = crate::sprite::raster(self, ch, cells) {
-            self.extra.insert(key, rect);
+            self.extra.insert(key, CacheEntry::Glyph(rect));
             return Some(rect);
         }
         let rect = self.rasterize(ch, cells);
@@ -529,7 +535,7 @@ impl Atlas {
         // collection is still scanning would stay blank forever. Retrying
         // costs one lookup plus a cached discovery answer.
         if let Some(rect) = rect {
-            self.extra.insert(key, rect);
+            self.extra.insert(key, CacheEntry::Glyph(rect));
         }
         rect
     }
@@ -717,8 +723,8 @@ impl Atlas {
             code: UNDERLINE,
             cells,
         };
-        if let Some(hit) = self.extra.get(&key) {
-            return Some(*hit);
+        if let Some(CacheEntry::Glyph(rect)) = self.extra.get(&key) {
+            return Some(*rect);
         }
         let rect = self.alloc(cells).map(|at| {
             let (w, h) = (self.cell.0 * u32::from(cells), self.cell.1);
@@ -729,7 +735,7 @@ impl Atlas {
             self.insert(&bitmap, w, h, at)
         });
         if let Some(rect) = rect {
-            self.extra.insert(key, rect);
+            self.extra.insert(key, CacheEntry::Glyph(rect));
         }
         rect
     }
@@ -1282,9 +1288,6 @@ impl Atlas {
     pub fn reclaim(&mut self) {
         self.extra.clear();
         self.clusters.clear();
-        // A skipped warm is a cached decision too: it must not outlive the
-        // atlas state it was made against.
-        self.warm_skipped.clear();
         self.cursor = self.reset_cursor;
         self.color_cursor = self.reset_color_cursor;
         self.needs_reset = false;
@@ -1741,15 +1744,19 @@ mod tests {
     fn reclaim_clears_caches_and_restarts_packing() {
         let mut atlas = Atlas::with_cell(18, 34);
         let before = atlas.ensure('λ', 1).expect("lambda");
-        atlas.warm_skipped.insert(GlyphKey {
+        let skipped = GlyphKey {
             code: 'x' as u32,
             cells: 1,
-        });
+        };
+        atlas.extra.insert(skipped, CacheEntry::Skipped);
         atlas.reclaim();
         assert!(atlas.take_dirty());
         assert!(atlas.take_color_dirty());
         assert!(!atlas.needs_reset());
-        assert!(atlas.warm_skipped.is_empty(), "no cached skip outlives it");
+        assert!(
+            !atlas.extra.contains_key(&skipped),
+            "no cached skip outlives it"
+        );
         assert_eq!(atlas.ensure('λ', 1), Some(before));
     }
 
