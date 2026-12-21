@@ -1293,7 +1293,15 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
     // The window that owned the pane, before the leaf is detached from it.
     let window = model.window_of_surface(id).unwrap_or(0);
     drop_leaf(model, id);
-    if model.terminal.is_empty() {
+    if model.window(window).is_none_or(|w| w.tabs.is_empty()) {
+        // The window's last tab shell-exited: the window closes, as when its
+        // last tab is closed from the strip, even while other windows stay.
+        model.set_active(window, 0);
+        if let Some(w) = model.window_mut(window) {
+            w.tab_groups.clear();
+        }
+        tx.close_window();
+    } else if model.terminal.is_empty() {
         tx.close_window();
     } else {
         crate::tabs::show_active(model, window);
@@ -2124,6 +2132,48 @@ mod tests {
         assert!(rt.state.terminal.focus_primary().is_none());
         assert!(rt.state.window(0).unwrap().tabs.is_empty());
         assert_eq!(rt.shell_request, Some(Shell::Close));
+    }
+
+    #[test]
+    fn a_shell_exit_closes_the_window_whose_last_tab_it_was() {
+        let mut model = host();
+        let primary = model.terminal.focus_primary().unwrap().surface.id();
+        // A second window with a tab and pane of its own, so the terminal
+        // does not empty when the primary window's shell exits.
+        let (leaf, mark) = crate::tabs::next_ids(&model);
+        let surface = open_bare(&mut model, mark, 80, 24, &term_vt::SurfaceDesc::default());
+        let tab = crate::chrome::Tab {
+            title: String::new(),
+            profile: model.config.default_profile_name().to_owned(),
+            root: Node::Leaf(crate::chrome::Leaf {
+                id: crate::chrome::LeafId(leaf),
+                surface: surface.id(),
+                mark,
+                cols: 80,
+                rows: 24,
+            }),
+            focused: crate::chrome::LeafId(leaf),
+            group: None,
+            window: None,
+            window_name: None,
+            fit: None,
+            status: None,
+            mru: None,
+        };
+        let other = model.open_window(tab, 38.0);
+        model.shared.delegate().close_surface(primary);
+        let rt = latch(model, true);
+        assert_eq!(
+            rt.shell_request,
+            Some(Shell::Close),
+            "the emptied window stayed open"
+        );
+        assert!(rt.state.window(0).unwrap().tabs.is_empty());
+        assert_eq!(
+            rt.state.window(other).unwrap().tabs.len(),
+            1,
+            "the other window lost its tab"
+        );
     }
 
     #[test]
