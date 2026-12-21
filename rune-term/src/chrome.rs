@@ -1107,9 +1107,7 @@ fn tab_el(
             if take_drop(model, at, tx) {
                 return;
             }
-            if crate::tabs::select(model, at, index) {
-                crate::tabs::focus_active(model, at, tx);
-            } else {
+            if !crate::tabs::click_tab(model, at, index, tx) {
                 tx.live_only();
             }
         })
@@ -1425,9 +1423,7 @@ fn group_dots(
                 .fill(hue)
                 .preserve_focus_on_press(true)
                 .on_press(move |model: &mut Model, tx: &mut Tx| {
-                    if crate::tabs::select(model, window, index) {
-                        crate::tabs::focus_active(model, window, tx);
-                    }
+                    crate::tabs::click_tab(model, window, index, tx);
                 })
         })
         .collect();

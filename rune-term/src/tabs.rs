@@ -256,6 +256,19 @@ pub fn select(model: &mut Model, window: crate::model::WindowId, index: usize) -
     true
 }
 
+/// A press on a strip tab: select it and focus its pane. A press on the
+/// active tab keeps the selection and still refocuses, so a click hands
+/// the keyboard back to the pane after an overlay. False when no tab sits
+/// at `index`.
+pub fn click_tab(model: &mut Model, window: crate::model::WindowId, index: usize, tx: &mut Tx) -> bool {
+    if !model.window(window).is_some_and(|w| index < w.tabs.len()) {
+        return false;
+    }
+    select(model, window, index);
+    focus_active(model, window, tx);
+    true
+}
+
 /// A tab's bell is answered by looking at it: clear the dot when selected.
 pub fn clear_bell(model: &mut Model, window: crate::model::WindowId, index: usize) {
     let Some(tab) = model.tab(window, index) else {
@@ -1119,6 +1132,20 @@ mod tests {
         assert!(select(&mut model, 0, 1));
         assert_eq!(shown(&model), s1);
         assert!(!select(&mut model, 0, 99));
+    }
+
+    #[test]
+    fn a_click_on_the_active_tab_keeps_the_selection_and_a_missing_tab_does_nothing() {
+        let mut model = host();
+        open(&mut model, 0);
+        let active = model.active(0);
+        assert!(click_tab(&mut model, 0, active, &mut Tx::default()));
+        assert_eq!(model.active(0), active, "the selection moved");
+        let other = if active == 0 { 1 } else { 0 };
+        assert!(click_tab(&mut model, 0, other, &mut Tx::default()));
+        assert_eq!(model.active(0), other, "the click did not select");
+        assert!(!click_tab(&mut model, 0, 99, &mut Tx::default()));
+        assert_eq!(model.active(0), other);
     }
 
     #[test]
