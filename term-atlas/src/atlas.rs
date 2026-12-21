@@ -389,7 +389,7 @@ impl Atlas {
             return;
         }
         let ppem = self.ppem;
-        let mut work: Vec<(GlyphKey, char, fontique::Blob<u8>, u32, u16)> = Vec::new();
+        let mut work: Vec<(GlyphKey, char, fontique::Blob<u8>, u32, u16, bool)> = Vec::new();
         for (ch, cells) in keys {
             let cells = if cells >= 2 { 2 } else { 1 };
             let code = u32::from(ch);
@@ -405,8 +405,8 @@ impl Atlas {
                 .font()
                 .map(|font| font.charmap().map(ch))
                 .unwrap_or(0);
-            let (blob, index, gid) = if face_gid != 0 {
-                (self.face.data().clone(), self.face.index(), face_gid)
+            let (blob, index, gid, profile) = if face_gid != 0 {
+                (self.face.data().clone(), self.face.index(), face_gid, true)
             } else if let Some((blob, index, gid)) =
                 crate::fallback_bytes().iter().find_map(|blob| {
                     let font = FontRef::from_index(blob.data(), 0)?;
@@ -414,7 +414,7 @@ impl Atlas {
                     (gid != 0).then_some((blob.clone(), 0, gid))
                 })
             {
-                (blob, index, gid)
+                (blob, index, gid, false)
             } else {
                 let Some(found) = term_font::discover(self.face.family(), ch) else {
                     continue;
@@ -442,12 +442,12 @@ impl Atlas {
                     self.warm_skipped.insert(key);
                     continue;
                 }
-                (found.data.clone(), found.index, gid)
+                (found.data.clone(), found.index, gid, false)
             };
-            work.push((key, ch, blob, index, gid));
+            work.push((key, ch, blob, index, gid, profile));
         }
-        work.sort_by_key(|(key, _, _, _, _)| (key.code, key.cells));
-        work.dedup_by_key(|(key, _, _, _, _)| *key);
+        work.sort_by_key(|(key, _, _, _, _, _)| (key.code, key.cells));
+        work.dedup_by_key(|(key, _, _, _, _, _)| *key);
         if work.is_empty() {
             return;
         }
@@ -467,17 +467,20 @@ impl Atlas {
                 handles.push(scope.spawn(move || {
                     let mut context = ScaleContext::new();
                     let mut out = Vec::new();
-                    for (ix, (key, ch, blob, index, gid)) in chunk.iter().enumerate() {
+                    for (ix, (key, ch, blob, index, gid, profile)) in chunk.iter().enumerate() {
                         let Some(font) = FontRef::from_index(blob.data(), *index as usize) else {
                             continue;
                         };
                         let coords = regular_coords(&font);
                         let upem = f32::from(font.metrics(&coords).units_per_em.max(1)).max(1.0);
                         let advance = font.glyph_metrics(&coords).advance_width(*gid) * ppem / upem;
+                        // The profile face hints like `rasterize` does; fallback
+                        // faces follow the fallback setting, as `place_face_glyph`.
+                        let hint = if *profile { !tiles(*ch) } else { hint_fallback };
                         let mut scaler = context
                             .builder(font)
                             .size(ppem)
-                            .hint(hint_fallback)
+                            .hint(hint)
                             .normalized_coords(coords.iter().copied())
                             .build();
                         if let Some(image) =
