@@ -14,6 +14,9 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use libc::{poll, pollfd, POLLERR, POLLHUP, POLLIN};
@@ -115,7 +118,7 @@ fn arg(name: &str) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn serve(
     socket: &Path,
-    mut master: File,
+    master: File,
     shell: u32,
     profile: Option<String>,
     title: String,
@@ -141,23 +144,43 @@ fn serve(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(socket, fs::Permissions::from_mode(0o600));
     }
-    let mut ring: Vec<u8> = Vec::with_capacity(RING);
-    // More than the ring arrived: its tail starts mid-stream, so it is not
-    // replayed at all (the adopter's repaint nudge is the recovery).
-    let mut overflowed = false;
-    let mut fds = [
-        pollfd {
-            fd: master.as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        },
-        pollfd {
-            fd: listener.as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        },
-    ];
-    let mut buf = [0u8; 8 * 1024];
+    // The master is read on a thread of its own: a read that blocks with no
+    // data behind it (another reader took what poll reported) must not stop
+    // the accept loop, or an adoption times out and the kept tabs are lost.
+    let ring = Arc::new(Mutex::new(Ring {
+        buf: Vec::with_capacity(RING),
+        overflowed: false,
+    }));
+    let shell_gone = Arc::new(AtomicBool::new(false));
+    let serving = Arc::new(AtomicBool::new(false));
+    // A pipe wakes the reader when serving starts or ends: while a connection
+    // is served the keeper must not read the master, so the output an
+    // adoption triggers (a SIGWINCH redraw, say) reaches the adopter's own
+    // reader instead of being swallowed into the ring.
+    let mut wake_fds = [0i32; 2];
+    if unsafe { libc::pipe(wake_fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let (wake_read, mut wake_write) = unsafe {
+        (
+            File::from_raw_fd(wake_fds[0]),
+            File::from_raw_fd(wake_fds[1]),
+        )
+    };
+    {
+        let ring = Arc::clone(&ring);
+        let shell_gone = Arc::clone(&shell_gone);
+        let serving = Arc::clone(&serving);
+        // This copy stays open so serve_connection can send its fd; the
+        // reader thread reads from its own duplicate of the description.
+        let reader = master.try_clone()?;
+        thread::spawn(move || read_master(reader, ring, shell_gone, serving, wake_read));
+    }
+    let mut fds = [pollfd {
+        fd: listener.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    }];
     loop {
         if unsafe { poll(fds.as_mut_ptr(), fds.len() as _, POLL_MS) } < 0 {
             let err = std::io::Error::last_os_error();
@@ -166,24 +189,14 @@ fn serve(
             }
             break;
         }
-        if fds[0].revents & (POLLIN | POLLHUP | POLLERR) != 0 {
-            match master.read(&mut buf) {
-                // The shell is gone: nothing to hold.
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if overflowed {
-                        continue;
-                    }
-                    ring.extend_from_slice(&buf[..n]);
-                    if ring.len() > RING {
-                        overflowed = true;
-                        ring.clear();
-                    }
-                }
-            }
+        // The shell is gone: nothing to hold.
+        if shell_gone.load(Ordering::SeqCst) {
+            break;
         }
-        if fds[1].revents & (POLLIN | POLLERR) != 0 {
+        if fds[0].revents & (POLLIN | POLLERR) != 0 {
             if let Ok((mut stream, _)) = listener.accept() {
+                serving.store(true, Ordering::SeqCst);
+                let _ = wake_write.write_all(&[1]);
                 let acked = serve_connection(
                     &mut stream,
                     &master,
@@ -206,11 +219,78 @@ fn serve(
                 if acked {
                     break;
                 }
+                serving.store(false, Ordering::SeqCst);
+                let _ = wake_write.write_all(&[1]);
             }
         }
     }
     let _ = fs::remove_file(socket);
     Ok(())
+}
+
+/// The output the shell produced while nobody read the master. Once the ring
+/// overflows its tail starts mid-stream, so it is not replayed at all (the
+/// adopter's repaint nudge is the recovery) and later output is dropped.
+struct Ring {
+    buf: Vec<u8>,
+    overflowed: bool,
+}
+
+/// Read the master until the shell goes, pausing while a connection is
+/// served. The accept loop never waits on this thread.
+fn read_master(
+    mut master: File,
+    ring: Arc<Mutex<Ring>>,
+    shell_gone: Arc<AtomicBool>,
+    serving: Arc<AtomicBool>,
+    mut wake: File,
+) {
+    let mut buf = [0u8; 8 * 1024];
+    let mut woke = [0u8; 64];
+    loop {
+        let mut fds = [
+            pollfd {
+                fd: master.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            },
+            pollfd {
+                fd: wake.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
+        if unsafe { poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if fds[1].revents != 0 {
+            // The write end closed with the accept loop: nothing left to do.
+            if matches!(wake.read(&mut woke), Ok(0) | Err(_)) {
+                break;
+            }
+        }
+        if fds[0].revents & (POLLIN | POLLHUP | POLLERR) == 0 || serving.load(Ordering::SeqCst) {
+            continue;
+        }
+        match master.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let mut ring = ring.lock().expect("ring");
+                if !ring.overflowed {
+                    ring.buf.extend_from_slice(&buf[..n]);
+                    if ring.buf.len() > RING {
+                        ring.overflowed = true;
+                        ring.buf.clear();
+                    }
+                }
+            }
+        }
+    }
+    shell_gone.store(true, Ordering::SeqCst);
 }
 
 /// Serve the master to one adopter: the master, the ring, the shell and its
@@ -220,7 +300,7 @@ fn serve(
 fn serve_connection(
     stream: &mut UnixStream,
     master: &File,
-    ring: &[u8],
+    ring: &Mutex<Ring>,
     shell: u32,
     profile: &Option<String>,
     title: &str,
@@ -237,8 +317,11 @@ fn serve_connection(
     if send_fd(stream.as_raw_fd(), master.as_raw_fd()).is_err() {
         return false;
     }
-    let _ = stream.write_all(&(ring.len() as u32).to_ne_bytes());
-    let _ = stream.write_all(ring);
+    // Snapshot under the lock, then write unlocked: a slow adopter must not
+    // stop the reader thread appending to the ring.
+    let captured = ring.lock().expect("ring").buf.clone();
+    let _ = stream.write_all(&(captured.len() as u32).to_ne_bytes());
+    let _ = stream.write_all(&captured);
     let _ = stream.write_all(&(scrollback.len() as u32).to_ne_bytes());
     let _ = stream.write_all(scrollback);
     let _ = stream.write_all(
