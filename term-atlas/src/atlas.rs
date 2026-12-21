@@ -1050,10 +1050,12 @@ impl Atlas {
             ch,
             self.ppem.max(self.cell.1 as f32),
         )?;
-        let origin = self.alloc(cells)?;
         let slot_w = u32::from(cells) * self.cell.0;
         let slot_h = self.cell.1;
         if drawn.color {
+            // The color atlas is smaller and packs on its own cursor; a gray
+            // origin can fall outside it and paint nothing.
+            let origin = self.alloc_color(cells)?;
             self.paint_color(origin, slot_w, slot_h, &drawn);
             self.color_dirty = true;
             return Some(GlyphRect {
@@ -1064,6 +1066,7 @@ impl Atlas {
                 atlas: 1,
             });
         }
+        let origin = self.alloc(cells)?;
         self.paint_fallback_gray(origin, slot_w, slot_h, &drawn);
         Some(GlyphRect {
             x: origin.0,
@@ -1758,6 +1761,57 @@ mod tests {
         atlas.reclaim();
         assert!(!atlas.needs_reset());
         assert!(atlas.alloc(1).is_some(), "room again after a reclaim");
+    }
+
+    #[cfg(all(target_os = "macos", feature = "bundled-font"))]
+    fn color_ink(atlas: &Atlas, rect: GlyphRect) -> usize {
+        let Some(pixels) = atlas.color_pixels() else {
+            return 0;
+        };
+        let mut ink = 0;
+        for row in 0..rect.h {
+            for col in 0..rect.w {
+                let (x, y) = (rect.x + col, rect.y + row);
+                if x >= COLOR_ATLAS_SIZE || y >= COLOR_ATLAS_SIZE {
+                    continue;
+                }
+                if pixels[((y * COLOR_ATLAS_SIZE + x) * 4 + 3) as usize] != 0 {
+                    ink += 1;
+                }
+            }
+        }
+        ink
+    }
+
+    #[cfg(all(target_os = "macos", feature = "bundled-font"))]
+    #[test]
+    fn a_coretext_color_glyph_is_visible_at_any_cache_fill() {
+        let face = Face::bundled();
+        let font = face.font().expect("bundled font");
+        let candidates: Vec<char> = (0xA1u32..0x2000)
+            .filter_map(char::from_u32)
+            .filter(|&ch| font.charmap().map(ch) != 0)
+            .collect();
+        for fill in [0usize, 80, 160, 300, 500] {
+            let mut atlas = Atlas::with_cell(18, 34);
+            let mut placed = 0;
+            for &ch in &candidates {
+                if placed >= fill {
+                    break;
+                }
+                if atlas.ensure(ch, 1).is_some() {
+                    placed += 1;
+                }
+            }
+            assert_eq!(placed, fill, "enough covered candidates");
+            let rect = atlas.ensure('\u{1F995}', 2).expect("emoji rect");
+            assert_eq!(rect.atlas, 1);
+            let ink = color_ink(&atlas, rect);
+            assert!(
+                ink > 0,
+                "emoji invisible with {placed} glyphs cached, rect {rect:?}"
+            );
+        }
     }
 
     #[cfg(feature = "bundled-font")]
