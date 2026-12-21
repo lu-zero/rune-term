@@ -1251,9 +1251,32 @@ impl Atlas {
             } else {
                 self.cursor = cursor;
             }
+            self.clear_slot(origin_x, origin_y, need, color);
             return Some((origin_x, origin_y));
         }
         None
+    }
+
+    /// Zero a freshly handed-out slot. The painters max-blend and skip empty
+    /// samples, so a slot reused after a reclaim would otherwise keep its
+    /// previous tenant's ink.
+    fn clear_slot(&mut self, x: u32, y: u32, cols: u32, color: bool) {
+        let (cell_w, cell_h) = self.cell;
+        let w = (cols * cell_w) as usize;
+        if color {
+            if self.color.is_empty() {
+                return;
+            }
+            for row in y..y + cell_h {
+                let start = ((row * COLOR_ATLAS_SIZE + x) * 4) as usize;
+                self.color[start..start + w * 4].fill(0);
+            }
+        } else {
+            for row in y..y + cell_h {
+                let start = (row * ATLAS_SIZE + x) as usize;
+                self.pixels[start..start + w].fill(0);
+            }
+        }
     }
 
     pub(crate) fn alloc(&mut self, cells: u8) -> Option<(u32, u32)> {
@@ -1812,6 +1835,70 @@ mod tests {
                 "emoji invisible with {placed} glyphs cached, rect {rect:?}"
             );
         }
+    }
+
+    fn gray_slot(atlas: &Atlas, rect: GlyphRect) -> Vec<u8> {
+        let mut out = Vec::with_capacity((rect.w * rect.h) as usize);
+        for row in 0..rect.h {
+            for col in 0..rect.w {
+                out.push(atlas.pixels()[((rect.y + row) * ATLAS_SIZE + rect.x + col) as usize]);
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "bundled-font")]
+    #[test]
+    fn a_reclaimed_gray_slot_starts_clean() {
+        let mut atlas = Atlas::with_cell(18, 34);
+        let first = atlas.ensure('λ', 1).expect("lambda");
+        atlas.reclaim();
+        let second = atlas.ensure('Ω', 1).expect("omega");
+        assert_eq!(
+            (first.x, first.y),
+            (second.x, second.y),
+            "same slot reused"
+        );
+        let mut fresh = Atlas::with_cell(18, 34);
+        let clean = fresh.ensure('Ω', 1).expect("omega fresh");
+        assert_eq!(gray_slot(&atlas, second), gray_slot(&fresh, clean));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "bundled-font"))]
+    fn color_slot(atlas: &Atlas, rect: GlyphRect) -> Vec<u8> {
+        let Some(pixels) = atlas.color_pixels() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity((rect.w * rect.h * 4) as usize);
+        for row in 0..rect.h {
+            for col in 0..rect.w {
+                let (x, y) = (rect.x + col, rect.y + row);
+                if x >= COLOR_ATLAS_SIZE || y >= COLOR_ATLAS_SIZE {
+                    out.extend_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                let i = ((y * COLOR_ATLAS_SIZE + x) * 4) as usize;
+                out.extend_from_slice(&pixels[i..i + 4]);
+            }
+        }
+        out
+    }
+
+    #[cfg(all(target_os = "macos", feature = "bundled-font"))]
+    #[test]
+    fn a_reclaimed_color_slot_starts_clean() {
+        let mut atlas = Atlas::with_cell(18, 34);
+        let first = atlas.ensure('\u{1F310}', 2).expect("globe");
+        atlas.reclaim();
+        let second = atlas.ensure('\u{1F995}', 2).expect("sauropod");
+        assert_eq!(
+            (first.x, first.y),
+            (second.x, second.y),
+            "same slot reused"
+        );
+        let mut fresh = Atlas::with_cell(18, 34);
+        let clean = fresh.ensure('\u{1F995}', 2).expect("sauropod fresh");
+        assert_eq!(color_slot(&atlas, second), color_slot(&fresh, clean));
     }
 
     #[cfg(feature = "bundled-font")]
