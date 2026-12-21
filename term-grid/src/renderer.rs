@@ -207,10 +207,10 @@ impl GridRenderer {
                 failed |= !push_glyph(&mut self.text, &mut self.atlas, &sample, col, line);
             }
         }
-        if failed {
+        if failed && !retrying {
             // A miss is not cached, so a later try can succeed: keep the pane
-            // uploading for a few frames instead of leaving the cell blank
-            // until something else forces a full redraw.
+            // uploading for a few frames. Arming only when not already
+            // retrying bounds the tail on a quiet screen.
             self.retry = 3;
         }
         if self.atlas.take_dirty() {

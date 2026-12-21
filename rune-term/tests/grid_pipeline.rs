@@ -393,3 +393,72 @@ fn emoji_pixels_survive_a_replay() {
     );
     assert_eq!(direct, replayed, "pixel for pixel");
 }
+
+/// A one-cell grid whose only glyph never rasterizes, counting the cell
+/// reads: a retry that re-arms itself would keep a quiet screen repacking
+/// forever.
+struct MissingGrid {
+    calls: std::cell::Cell<usize>,
+    dirty: std::cell::Cell<bool>,
+}
+
+impl GridSource for MissingGrid {
+    fn columns(&self) -> usize {
+        1
+    }
+    fn lines(&self) -> usize {
+        1
+    }
+    fn row_dirty(&self, _: usize) -> bool {
+        self.dirty.get()
+    }
+    fn cell(&self, _: usize, _: usize) -> CellSample {
+        self.calls.set(self.calls.get() + 1);
+        CellSample {
+            ch: '\u{0378}',
+            cluster: None,
+            width: 1,
+            fg: [255, 255, 255, 255],
+            bg: [0, 0, 0, 0],
+            underline: false,
+        }
+    }
+    fn cursor(&self) -> CursorSample {
+        CursorSample {
+            col: 0,
+            row: 0,
+            visible: false,
+            color: [0.0; 4],
+            bg: [0.0; 4],
+        }
+    }
+    fn reset_dirty(&mut self) {
+        self.dirty.set(false);
+    }
+}
+
+#[test]
+fn a_glyph_that_never_rasterizes_bounds_the_retry_tail() {
+    let gpu = gpu();
+    let format = gpu::TextureFormat::Rgba8Unorm;
+    let mut grid = scoped(&gpu, || GridRenderer::new(&gpu.device, &gpu.queue, format));
+    let mut source = MissingGrid {
+        calls: std::cell::Cell::new(0),
+        dirty: std::cell::Cell::new(true),
+    };
+    let face = term_grid::Face::bundled();
+    grid.upload(&gpu.device, &gpu.queue, &mut source, &face, (16, 16), true);
+    let after_first = source.calls.get();
+    assert!(after_first > 0, "the first upload packs the cell");
+    for _ in 0..10 {
+        grid.upload(&gpu.device, &gpu.queue, &mut source, &face, (16, 16), false);
+    }
+    // Two reads per packed cell; the retry tail is a few frames, not one
+    // repack per upload forever.
+    assert!(
+        source.calls.get() <= after_first + 8,
+        "repacks did not stop: {} cell reads, {} after the first upload",
+        source.calls.get(),
+        after_first
+    );
+}
