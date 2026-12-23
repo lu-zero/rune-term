@@ -55,9 +55,9 @@ term-mux = { path = "term-mux" }
 term-roam = { path = "term-roam" }
 term-vt = { path = "term-vt", default-features = false }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "be5483d4f996ae89454e2f06410dffff49380879", default-features = false, features = ["menu"] }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "be5483d4f996ae89454e2f06410dffff49380879" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false, features = ["menu"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
 teletypewriter = { git = "https://github.com/raphamorim/rio", branch = "main" }
 rio-graphics = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
 rio-vt = { git = "https://github.com/raphamorim/rio", branch = "main", default-features = false }
