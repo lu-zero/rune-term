@@ -24,7 +24,7 @@ pub use rio_vt::crosswords::pos::Column;
 pub use rio_vt::crosswords::square::{Extras, Square};
 pub use rio_vt::crosswords::style::{Style, StyleFlags};
 pub use rio_vt::event::{
-    BlockedKind, ProgramResume, ProgramState, ProgramStatus, ProgramStatusEvent,
+    BlockedKind, ClipboardRead, ProgramResume, ProgramState, ProgramStatus, ProgramStatusEvent,
 };
 pub use rio_vt::grapheme_lut::cluster_width;
 pub use rio_vt::selection::SelectionRange;
@@ -213,6 +213,8 @@ pub trait SurfaceDelegate: MaybeSendSync + 'static {
     fn action(&self, _surface: SurfaceId, _action: Action) {}
     /// Receive OSC 52 clipboard text for this surface.
     fn clipboard_write(&self, _surface: SurfaceId, _kind: ClipboardType, _text: String) {}
+    /// A program's kitty clipboard read (OSC 5522), after a paste event.
+    fn clipboard_read(&self, _surface: SurfaceId, _read: ClipboardRead) {}
     /// The terminal session for this surface ended.
     fn close_surface(&self, _surface: SurfaceId) {}
     /// Whether this delegate acts on `Action::ProgramStatus` (OSC 7501).
@@ -360,6 +362,9 @@ impl Listener {
             }
             RioEvent::ClipboardStore(kind, text) => {
                 self.delegate.clipboard_write(self.surface_id, kind, text);
+            }
+            RioEvent::ClipboardRead(_, read) => {
+                self.delegate.clipboard_read(self.surface_id, read);
             }
             // A reply the terminal routed through here, behind a query
             // only the owner answers; passed back as an answer so the
@@ -1220,6 +1225,12 @@ impl Surface {
     /// as one paste rather than as keys.
     pub fn bracketed_paste(&self) -> bool {
         self.terminal.lock().mode().contains(Mode::BRACKETED_PASTE)
+    }
+
+    /// Whether the program asked for paste events in the kitty clipboard
+    /// protocol (mode 5522): a paste then announces MIME types, not text.
+    pub fn paste_events(&self) -> bool {
+        self.terminal.lock().mode().contains(Mode::PASTE_EVENTS)
     }
 
     /// Whether the program is inside a synchronized update (DEC 2026), whose

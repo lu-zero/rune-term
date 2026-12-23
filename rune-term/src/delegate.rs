@@ -153,6 +153,11 @@ pub(crate) enum HostEvent {
         kind: ClipboardType,
         text: String,
     },
+    /// A program's kitty clipboard read (OSC 5522), after a paste event.
+    ClipboardRead {
+        surface: SurfaceId,
+        read: term_vt::ClipboardRead,
+    },
     /// A click on a system notification, for the surface that posted it.
     Notification { surface: Option<SurfaceId> },
     Mux {
@@ -673,6 +678,11 @@ impl SurfaceDelegate for Delegate {
 
     fn clipboard_write(&self, _surface: SurfaceId, kind: ClipboardType, text: String) {
         self.shared.push(HostEvent::Clipboard { kind, text });
+    }
+
+    fn clipboard_read(&self, surface: SurfaceId, read: term_vt::ClipboardRead) {
+        self.shared
+            .push(HostEvent::ClipboardRead { surface, read });
     }
 
     fn close_surface(&self, surface: SurfaceId) {
@@ -1277,6 +1287,10 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
             tx.copy(text);
             true
         }
+        HostEvent::ClipboardRead { surface, read } => {
+            crate::selection::on_clipboard_read(model, surface, read);
+            true
+        }
     }
 }
 
@@ -1314,6 +1328,7 @@ pub(crate) fn drop_closed(model: &mut Model, id: SurfaceId, tx: &mut Tx) -> bool
 /// it must not start with the dead pane's records.
 pub(crate) fn forget_pane(model: &mut Model, surface: SurfaceId) {
     model.pane_program.remove(&surface);
+    model.paste_grant.remove(&surface);
     model.cwd_seen.remove(&surface);
 }
 

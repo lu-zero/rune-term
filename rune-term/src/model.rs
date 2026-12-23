@@ -255,6 +255,9 @@ pub struct Model {
     pub(crate) notifications: HashMap<term_vt::SurfaceId, (String, String)>,
     /// What each pane's program reported about itself, keyed by surface.
     pub(crate) pane_program: HashMap<term_vt::SurfaceId, PaneProgram>,
+    /// A paste event's grant, by surface: the password a program may read the
+    /// pasted data with, and that data by MIME type.
+    pub(crate) paste_grant: HashMap<term_vt::SurfaceId, crate::selection::PasteGrant>,
     /// The cwd last shown in a tab's caption, so a change redraws the strip.
     pub(crate) cwd_seen: HashMap<term_vt::SurfaceId, String>,
     /// The settings window. It is the terminal's to open.
@@ -445,6 +448,7 @@ pub fn init() -> Model {
         palette,
         notifications: HashMap::new(),
         pane_program: HashMap::new(),
+        paste_grant: HashMap::new(),
         cwd_seen: HashMap::new(),
         settings: None,
         terminal_handle: None,
