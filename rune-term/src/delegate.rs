@@ -1166,6 +1166,14 @@ pub fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::ZERO);
         chrome = true;
     }
+    // A restore moved the active tab without a tx: bring it into view in the
+    // strip, as selecting it from the vertical tab list does.
+    if let Some(window) = model.window_mut(own) {
+        if window.reveal_active {
+            window.reveal_active = false;
+            tx.scroll_into_view_in("tabs", format!("tab-{}", window.active));
+        }
+    }
     // Terminal damage is a state change too: on a resting wake Rune frames
     // only when poll reports one, so report any undrawn surface.
     chrome || model.shared.any_surface_dirty()
@@ -1526,6 +1534,27 @@ mod tests {
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         model
+    }
+
+    /// A restore that moved the active tab asks the next poll to scroll the
+    /// strip to it, and the poll consumes the request once.
+    #[test]
+    fn poll_reveals_the_active_tab_once_a_restore_asked() {
+        let mut model = host();
+        model.window_mut(0).expect("a window").reveal_active = true;
+        let mut rt = Runtime::new(
+            model,
+            crate::chrome::view,
+            (800.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        rt.update(|model, tx| {
+            poll(model, 0.0, tx);
+            assert!(
+                !model.window(0).expect("a window").reveal_active,
+                "the poll consumed the reveal"
+            );
+        });
     }
 
     fn latch(model: Model, expect_chrome: bool) -> Runtime<Model> {

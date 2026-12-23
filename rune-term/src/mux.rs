@@ -1627,6 +1627,11 @@ fn sync_tabs(model: &mut Model, index: usize) {
         Some(position) => {
             model.muxes[index].saved_active = None;
             model.set_active(at, position);
+            // The strip may have scrolled past the restored tab; the next
+            // poll brings it into view, as a vertical-list selection does.
+            if let Some(window) = model.window_mut(at) {
+                window.reveal_active = true;
+            }
         }
         None => model.set_active(at, found),
     }
@@ -4444,14 +4449,21 @@ mod tests {
             .position(|mux| mux.group == group)
             .expect("the mux");
         model.muxes[index].saved_active = Some(2);
-        push(
+        // Apply without a poll: the poll would consume the reveal request
+        // the restore sets, before the test can see it.
+        apply(
             &mut model,
             group,
             Update::Windows(vec![window(0, 0, false), window(1, 1, false), window(2, 2, true)]),
+            &mut Tx::default(),
         );
         let tab = &model.window(0).expect("a window").tabs[model.active(0)];
         assert_eq!(tab.window, Some(2), "the active window is shown");
         assert!(model.muxes[index].saved_active.is_none(), "taken once");
+        assert!(
+            model.window(0).expect("a window").reveal_active,
+            "the strip reveals the restored tab"
+        );
     }
 
     /// The quit-time refresh must note the active surface before the session

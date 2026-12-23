@@ -461,6 +461,9 @@ pub(crate) fn adopt(model: &mut Model) {
     }
     if let Some(index) = at {
         model.set_active(window, index);
+        if let Some(w) = model.window_mut(window) {
+            w.reveal_active = true;
+        }
         // The active tab's profile decides the font and theme at startup.
         crate::tabs::apply_active_profile(model, window);
         let target = model

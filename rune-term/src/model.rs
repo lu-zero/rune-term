@@ -40,6 +40,10 @@ pub struct Window {
     /// Restored tabs by their first surface, with the index each had before
     /// the restart, until the strip settles.
     pub(crate) restore: Vec<(term_vt::SurfaceId, usize)>,
+    /// Scroll the strip to the active tab on the next poll: set by restore
+    /// paths that move the active tab without a tx, so the tab comes back
+    /// into view as a vertical-list selection would.
+    pub(crate) reveal_active: bool,
     /// The caret's vertical tab panel is open in this window.
     pub vertical_tabs_open: bool,
     /// The panel's search field, filtering its rows by title and caption.
@@ -65,6 +69,7 @@ impl Window {
             menu_shape: None,
             menu_built: None,
             restore: Vec::new(),
+            reveal_active: false,
             vertical_tabs_open: false,
             tab_search: rune::TextEdit::new(""),
         }
