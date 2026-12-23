@@ -3648,6 +3648,33 @@ mod tests {
         assert!(!model.muxes[0].new_window_pending, "the listing answered");
     }
 
+    /// rmux answers new-window with %session-window-changed before
+    /// %window-add, so the client pushes a degraded listing (its cache still
+    /// lacks the new window) before the real one; focus must still land.
+    #[test]
+    fn a_new_window_after_a_degraded_listing_still_takes_focus() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let _ = drain(&rx);
+        assert!(open_window(&mut model, 0));
+        let _ = drain(&rx);
+        // The notification's own listing: the cache knows only the old window.
+        push(&mut model, group, Update::Windows(vec![window(0, 0, false)]));
+        // The listing the window-add asked for.
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, false), window(1, 1, true)]),
+        );
+        let active = model.active(0);
+        assert_eq!(
+            model.window(0).unwrap().tabs[active].window,
+            Some(1),
+            "the new tab did not take focus"
+        );
+    }
+
     /// A listing after a loss clears the greyed flag and the retry count
     /// together: one link state, not two that can drift.
     #[test]
