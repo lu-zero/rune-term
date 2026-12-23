@@ -1168,6 +1168,13 @@ pub(crate) fn refresh_handover_notes(model: &mut Model, own: crate::model::Windo
         .shared
         .handover_refreshes
         .fetch_add(1, Ordering::Relaxed);
+    // The active surface first: the session snapshot below reads it for each
+    // group's saved active window, and the exit hand-over reads it too, so
+    // noting it after the snapshot would save the previous quit's focus.
+    let active_surface = model
+        .active_tab(own)
+        .and_then(|tab| crate::tabs::surface_of(&tab));
+    model.shared.note_active_surface(active_surface);
     let surfaces: Vec<SurfaceId> = model
         .windows
         .values()
@@ -1197,10 +1204,6 @@ pub(crate) fn refresh_handover_notes(model: &mut Model, own: crate::model::Windo
             model.shared.note_mode(surface, host.surface.full_mode());
         }
     }
-    let active_surface = model
-        .active_tab(own)
-        .and_then(|tab| crate::tabs::surface_of(&tab));
-    model.shared.note_active_surface(active_surface);
 }
 
 /// The window `event` is for, when it names one. Quitting, clipboard writes

@@ -4379,6 +4379,34 @@ mod tests {
         assert!(model.muxes[index].saved_active.is_none(), "taken once");
     }
 
+    /// The quit-time refresh must note the active surface before the session
+    /// snapshot reads it: the snapshot names each group's saved active window
+    /// from that surface, so noting it after would save the previous quit's
+    /// focus (or none, at the first quit).
+    #[cfg(feature = "pty")]
+    #[test]
+    fn a_quit_refresh_saves_the_focused_window_not_the_previous_one() {
+        let mut model = model();
+        let (group, _rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Session("work".to_owned()));
+        push(
+            &mut model,
+            group,
+            Update::Windows(vec![window(0, 0, false), window(1, 1, true)]),
+        );
+        // The listing left the second window's tab active, and nothing has
+        // noted the active surface yet, as at a first quit.
+        assert_eq!(model.shared.active_surface(), None);
+        crate::delegate::refresh_handover_notes(&mut model, 0);
+        let sessions = model.shared.sessions();
+        assert_eq!(sessions.len(), 1, "the group was snapshotted");
+        assert_eq!(
+            sessions[0].active,
+            Some(1),
+            "the snapshot names the window focused at this quit"
+        );
+    }
+
 
     /// A host nothing answers on says so where the menu can show it.
     #[test]
