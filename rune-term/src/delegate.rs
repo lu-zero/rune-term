@@ -172,11 +172,6 @@ pub(crate) enum HostEvent {
         running: Vec<String>,
     },
     #[cfg(feature = "pty")]
-    /// A program asked the terminal to upload a file; answer with the clipboard image.
-    RequestUpload {
-        surface: SurfaceId,
-    },
-    #[cfg(feature = "pty")]
     /// A program asked the terminal to open a URL through iTerm2's OpenURL.
     OpenUrl {
         /// The URL to open.
@@ -201,14 +196,6 @@ pub(crate) fn open_url_request(bytes: &[u8]) -> Option<(usize, String)> {
         .decode(payload.as_bytes())
         .ok()?;
     Some((at + PREFIX.len() + end, String::from_utf8(url).ok()?))
-}
-
-#[cfg(feature = "pty")]
-/// iTerm2's request for the terminal to upload a file, which we answer from
-/// the clipboard image.
-pub(crate) fn asks_for_upload(bytes: &[u8]) -> bool {
-    const PREFIX: &[u8] = b"\x1b]1337;RequestUpload";
-    bytes.windows(PREFIX.len()).any(|window| window == PREFIX)
 }
 
 struct Delegate {
@@ -1265,16 +1252,6 @@ fn apply(model: &mut Model, event: HostEvent, tx: &mut Tx) -> bool {
             close,
             running,
         } => crate::closing::answered(model, window, close, running, tx),
-        #[cfg(feature = "pty")]
-        HostEvent::RequestUpload { surface } => {
-            tx.read_clipboard(move |model: &mut Model, content, tx| {
-                if let Some(image) = content.image() {
-                    crate::selection::send_image(model, surface, image.png());
-                    tx.live_only();
-                }
-            });
-            true
-        }
         #[cfg(feature = "pty")]
         HostEvent::OpenUrl { url, .. } => {
             use rune_term_core::hyperlink::{open_decision, OpenDecision};
@@ -2583,12 +2560,6 @@ mod pty_tests {
         let bytes = format!("\x1b]1337;OpenURL=:{encoded}\x07");
         let (_, url) = open_url_request(bytes.as_bytes()).expect("open url");
         assert_eq!(url, "https://example.com/a?b=c");
-    }
-
-    #[test]
-    fn a_request_upload_sequence_is_recognised() {
-        assert!(asks_for_upload(b"\x1b]1337;RequestUpload=image/png\x07"));
-        assert!(!asks_for_upload(b"\x1b]1337;File=inline=1\x07"));
     }
 
     #[test]

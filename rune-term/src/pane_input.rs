@@ -390,33 +390,6 @@ fn deliver(
             }
         }
     }
-    // A remote TUI cannot read the user's clipboard itself. When a program is
-    // in front, inject a clipboard image; every other Ctrl+V stays a key so
-    // the program's own text/image paste handling still runs.
-    if pressed
-        && code == term_input::PhysicalKeyCode::KeyV
-        && mods.ctrl
-        && !mods.alt
-        && !mods.cmd
-        && !mods.logo
-        && !mods.shift
-        && model.shared.is_mux(surface)
-    {
-        let fallback = mapped.clone();
-        tx.read_clipboard(move |model: &mut Model, content, tx| {
-            if let Some(image) = content.image() {
-                crate::selection::send_image(model, surface, image.png());
-                tx.live_only();
-                return;
-            }
-            if let Some(host) = model.terminal.get_mut(surface) {
-                if core_terminal::deliver_mapped_key(host, &fallback) {
-                    tx.wake_after(Duration::ZERO);
-                }
-            }
-        });
-        return true;
-    }
     let Some(host) = host_mut(model, mark) else {
         return false;
     };

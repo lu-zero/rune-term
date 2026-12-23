@@ -75,15 +75,13 @@ The public-item documentation sweep is recorded in
       paste with line breaks asks first only when `confirm_paste` is on (off
       by default); a bracket end always asks. The encoder replaces
       control bytes the tty would act on with spaces. OSC 52 still drops the
-      payload and logs its type and length. An image paste goes to the
-      focused program as iTerm2's multipart `OSC 1337;File` sequence
-      rather than being displayed here, between bracketed-paste markers
-      when the program asked for bracketed paste (where a TUI looks for
-      an image) and as plain keys otherwise. Local panes leave Ctrl+V
-      alone so the program reads the clipboard itself; the tmux/rmux
-      attach sets `allow-passthrough` for output. `OSC 1337;OpenURL` from a program is
-      opened on the terminal's machine, and `RequestUpload` is answered from
-      the clipboard image. The outer-terminal draw is only visible if the
+      payload and logs its type and length. A clipboard image pastes
+      nothing: no program reads an image sequence from its input (iTerm2
+      pastes images as a path, base64 text, or an SSH-integration upload),
+      so Ctrl+V stays a key and the program reads the clipboard itself.
+      The tmux/rmux attach sets `allow-passthrough` for output.
+      `OSC 1337;OpenURL` from a program is opened on the terminal's machine.
+      The outer-terminal draw is only visible if the
       program echoes the sequence. The
       tint swaps the selected cells. Keys, the wheel, and the pointer
       still address the first pane.

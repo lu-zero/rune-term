@@ -336,9 +336,6 @@ fn reader_thread(
                         if let Some((_, url)) = crate::delegate::open_url_request(chunk) {
                             shared.push(crate::delegate::HostEvent::OpenUrl { url });
                         }
-                        if crate::delegate::asks_for_upload(chunk) {
-                            shared.push(crate::delegate::HostEvent::RequestUpload { surface: id });
-                        }
                         surface.inject_output(chunk);
                         snap_to_bottom(&shared, &surface);
                         shared.raise(id);
