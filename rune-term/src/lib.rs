@@ -50,6 +50,7 @@ mod model;
 mod mux;
 mod notify;
 mod pane_input;
+mod reset;
 mod resize;
 mod scheme;
 mod scrollback;

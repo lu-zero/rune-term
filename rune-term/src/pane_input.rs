@@ -206,6 +206,7 @@ pub fn on_secondary_mark(
             rune::PopupItem::new("close-pane", "Close Pane").key_equivalent(shortcut("cmd+w")),
         );
     }
+    menu = menu.item(rune::PopupItem::new("reset-pane", "Reset Pane"));
     menu = crate::mux::menu(model, menu);
     tx.popup_menu(
         menu,
@@ -263,6 +264,14 @@ fn context_action(model: &mut Model, mark: u32, id: &str, tx: &mut Tx) {
         "split-right" => crate::tabs::split(model, window, crate::split::Axis::Horizontal, tx),
         "split-down" => crate::tabs::split(model, window, crate::split::Axis::Vertical, tx),
         "close-pane" => crate::tabs::close_pane(model, window, tx),
+        "reset-pane" => {
+            // Resolve the surface the way the input path resolves marks: the
+            // single-pane view wires the SHOWN_PANE sentinel, not a leaf mark.
+            let surface = host_mut(model, mark).map(|host| host.surface.id());
+            if let Some(surface) = surface {
+                crate::reset::pane(model, surface);
+            }
+        }
         _ if crate::mux::menu_action(model, window, id) => {}
         _ if id.starts_with("show-window:") => {
             if let Some(at) = crate::mux::show(model, &id["show-window:".len()..]) {
@@ -1616,6 +1625,43 @@ mod tests {
         rt.frame(0.0);
         rt.resolve_popup(Some("edit-profile"))
             .expect("Edit Profile item");
+    }
+
+    /// Picking Reset Pane from the pane menu wipes the pane through the whole
+    /// dispatch chain: hit test, popup, callback, context_action.
+    #[test]
+    fn reset_pane_from_the_menu_wipes_the_pane() {
+        let mut rt = Runtime::new(
+            host(),
+            crate::chrome::view,
+            (800.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.update(|model, _tx| {
+            let surface = model.terminal.focus_primary().unwrap().surface.id();
+            model
+                .terminal
+                .get(surface)
+                .unwrap()
+                .surface
+                .inject_output(b"one\r\ntwo\r\nthree");
+        });
+        rt.frame(0.0);
+        let pane = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("pane"))
+            .expect("pane");
+        rt.secondary_down(pane.rect[0] + 2.0, pane.rect[1] + 2.0);
+        rt.secondary_up(pane.rect[0] + 2.0, pane.rect[1] + 2.0);
+        rt.frame(0.0);
+        rt.resolve_popup(Some("reset-pane")).expect("Reset Pane item");
+        rt.frame(0.0);
+        rt.update(|model, _tx| {
+            let dump = model.terminal.focus_primary().unwrap().surface.serialize();
+            assert!(!dump.contains("three"), "the pane was not wiped: {dump:?}");
+        });
     }
 
     #[test]

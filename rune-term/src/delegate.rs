@@ -316,6 +316,18 @@ impl Shared {
         self.links.lock().expect("links").insert(id, link);
     }
 
+    /// Ask the program in front of `id`'s pane to repaint: the winsize nudge
+    /// a hand-over restore uses, so a wiped pane redraws at once.
+    #[cfg(feature = "pty")]
+    pub(crate) fn refresh_link(&self, id: SurfaceId) -> bool {
+        if let Some(link) = self.links.lock().expect("links").get(&id) {
+            link.refresh();
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(feature = "pty")]
     fn note_profile(&self, id: SurfaceId, profile: String) {
         self.profiles.lock().expect("profiles").insert(id, profile);

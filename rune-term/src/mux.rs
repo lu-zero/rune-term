@@ -2138,6 +2138,29 @@ pub(crate) fn pane_close(model: &Model, at: crate::model::WindowId) -> Option<Cl
     Some(Close::SessionPane { group, pane })
 }
 
+/// The mux and pane id a surface mirrors, when it is a session pane.
+pub(crate) fn pane_of(model: &Model, surface: SurfaceId) -> Option<(usize, u32)> {
+    model.muxes.iter().enumerate().find_map(|(index, mux)| {
+        mux.surfaces
+            .iter()
+            .find(|(_, id)| **id == surface)
+            .map(|(pane, _)| (index, *pane))
+    })
+}
+
+/// Reset Pane on a session pane: a same-size refresh-client SIGWINCHes the
+/// program into repainting, and a capture refills the mirror from the
+/// session's own grid — the capture's redraw erases the mirror first.
+pub(crate) fn reset_pane(model: &mut Model, index: usize, pane: u32) {
+    let mux = &mut model.muxes[index];
+    let mut commands = String::new();
+    if let Some((cols, rows)) = mux.reported {
+        commands.push_str(&tmux::refresh_client(cols, rows));
+    }
+    commands.push_str(&tmux::capture(pane));
+    let _ = mux.input.send(commands.into_bytes());
+}
+
 /// Tab `index`'s window, closed in its session.
 pub(crate) fn window_close(
     model: &Model,
@@ -3441,6 +3464,31 @@ mod tests {
             .surface
             .write("x".as_bytes().to_vec());
         assert!(drain(&rx).contains("78"), "typed input still goes through");
+    }
+
+    /// Reset Pane on a session pane goes through the multiplexer: a
+    /// same-size refresh-client repaints the program, and a capture refills
+    /// the mirror, whose own redraw erases it first.
+    #[test]
+    fn reset_pane_on_a_session_pane_repaints_and_recaptures() {
+        let mut model = model();
+        let (group, rx) = attach_by_hand(&mut model);
+        push(&mut model, group, Update::Windows(vec![window(0, 0, true)]));
+        let at = model
+            .window(0)
+            .unwrap()
+            .tabs
+            .iter()
+            .position(|tab| tab.group == Some(group))
+            .unwrap();
+        model.set_active(0, at);
+        let _ = drain(&rx);
+        model.muxes[0].reported = Some((80, 24));
+        let surface = surface_of(&model);
+        assert!(crate::reset::pane(&mut model, surface));
+        let sent = drain(&rx);
+        assert!(sent.contains("refresh-client -C 80x24"), "{sent}");
+        assert!(sent.contains("capture-pane -p -e -N -t %0"), "{sent}");
     }
 
     /// A restored session is not the active tab, so the per-frame report
