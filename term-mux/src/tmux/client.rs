@@ -198,10 +198,15 @@ impl Client {
                 self.change(window, updates, |w| w.active_pane = pane);
             }
             Event::SessionWindowChanged { window, .. } => {
-                for one in &mut self.windows {
-                    one.active = one.id == window;
+                // A window the listing has not brought yet waits for it, as in
+                // `change`: a degraded listing here would eat a pending
+                // new-window and clear the selection report re-asserts.
+                if self.windows.iter().any(|one| one.id == window) {
+                    for one in &mut self.windows {
+                        one.active = one.id == window;
+                    }
+                    updates.push(Update::Windows(self.windows.clone()));
                 }
-                updates.push(Update::Windows(self.windows.clone()));
             }
             Event::Exit(reason) => updates.push(Update::Exit(reason)),
         }
@@ -387,6 +392,45 @@ mod tests {
         );
     }
 
+    /// rmux sends %session-window-changed for a new window before
+    /// %window-add, so the cache still lacks it: the notification must wait
+    /// for the listing instead of pushing a degraded one.
+    #[test]
+    fn a_window_change_for_an_unknown_window_waits_for_the_listing() {
+        let mut client = Client::default();
+        let updates = client.feed(
+            b"%begin 1 271 1\nrune-window @0 0 1 %0 b25d,80x24,0,0,0 win0\n%end 1 271 1\n",
+        );
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        // The new window's notification, before its window-add: no update.
+        assert_eq!(
+            client.feed(b"%session-window-changed $0 @1\n%window-add @1\n"),
+            Vec::new(),
+            "an unknown window must not push a degraded listing"
+        );
+        assert!(
+            client.take_commands().contains("list-windows"),
+            "the window-add still asks for the listing"
+        );
+        // A change for a window the cache knows still flags and pushes.
+        assert_eq!(client.feed(b"%session-window-changed $0 @0\n").len(), 1);
+        // The listing the window-add asked for brings the new window.
+        let updates = client.feed(
+            b"%begin 2 272 1\n\
+              rune-window @0 0 0 %0 b25d,80x24,0,0,0 win0\n\
+              rune-window @1 1 1 %1 b261,80x24,0,0,1 win1\n\
+              %end 2 272 1\n",
+        );
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        match &updates[0] {
+            Update::Windows(windows) => {
+                assert_eq!(windows.len(), 2);
+                assert!(windows.iter().any(|w| w.id == 1 && w.active));
+            }
+            other => panic!("expected a listing, got {other:?}"),
+        }
+    }
+
     #[test]
     fn set_then_show_options_reports_only_the_ask() {
         let mut client = Client::default();
@@ -563,17 +607,12 @@ mod tests {
         let mut client = attached();
         client.feed(b"%begin 1 274 1\nrune-window @0 0 1 %0 a87d,80x24,0,0,0 sh\n%end 1 274 1\n");
         client.take_commands();
-        // No layout is reported for a new window, and a change to it waits too.
+        // No layout is reported for a new window, and a change to it waits
+        // too: the notification names a window the cache lacks, so it waits
+        // for the listing the window-add asks for, not a degraded push.
         assert_eq!(
             client.feed(b"%session-window-changed $0 @1\n%window-add @1\n%window-renamed @1 top\n"),
-            vec![Update::Windows(vec![Window {
-                id: 0,
-                index: 0,
-                name: "sh".to_owned(),
-                active: false,
-                active_pane: 0,
-                layout: pane(0, 80, 24),
-            }])]
+            vec![]
         );
         assert_eq!(client.take_commands(), LIST_WINDOWS);
         // Another session's window is not this one's to drop.
