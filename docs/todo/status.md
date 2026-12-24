@@ -479,16 +479,19 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       seconds, are single-use, refuse a wrong password, and answer in
       4096-byte DATA chunks written in 64KB slices. `term-vt` names the mode
       (`Surface::paste_events`) and forwards `RioEvent::ClipboardRead` from
-      the pinned `for-rune-term-5522` rio. Proven live in four environments:
-      a local native tab, SSH to thalia, and stock tmux 3.8 and rmux
-      control-mode tab groups — control mode pipes pane output back through
-      `%output` and pane input straight to the pty, so no mux passthrough
-      work is needed. Clients: the `paste-events` branch of `lu-zero/maki`,
-      pinned to `lu-zero/crossterm` `for-maki` (OSC input events; upstream
-      PR crossterm-rs/crossterm#1243). Known caveat: a sequence whose ESC
-      and introducer arrive in separate read-drain cycles (high-latency
-      SSH) can still leak payload bytes as keys; local and control-mode
-      writes are covered.
+      the pinned `for-rune-term-5522` rio. Proven live in five environments:
+      a local native tab, SSH to thalia, stock tmux 3.8 and rmux
+      control-mode tab groups, and tern — control mode pipes pane output
+      back through `%output` and pane input straight to the pty, so no mux
+      passthrough work is needed. The maki client is proven against two
+      independent terminal sides (this one and tern's, stencil-hq's, built
+      for oh-my-pi); this terminal side has so far only answered our own
+      client, the oh-my-pi mirror test pending. Clients: the `paste-events`
+      branch of `lu-zero/maki`, pinned to `lu-zero/crossterm` `for-maki`
+      (OSC input events; upstream PR crossterm-rs/crossterm#1243). Known
+      caveat: a sequence whose ESC and introducer arrive in separate
+      read-drain cycles (high-latency SSH) can still leak payload bytes as
+      keys; local and control-mode writes are covered.
 
 ## Outside this repository
 
