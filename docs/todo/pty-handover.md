@@ -1,5 +1,10 @@
 # PTY handover (rune-term)
 
+> **Superseded proposal:** [`pane-daemon.md`](./pane-daemon.md) proposes
+> replacing this keeper design with a daemon that owns each pane's pty *and*
+> screen (attach + mirror, tern-style). Under review as of 2026-12-24; this
+> document remains the record of the keeper design as built.
+
 ## The problem
 
 The user: "iterm2 let you update itself and not lose the open terminals." In

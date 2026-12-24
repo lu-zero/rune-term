@@ -497,6 +497,22 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       caveat: a sequence whose ESC and introducer arrive in separate
       read-drain cycles (high-latency SSH) can still leak payload bytes as
       keys; local and control-mode writes are covered.
+- [ ] **31. Pane daemon for native panes (proposed, under review).** Replace
+      the keeper handover with a daemon that owns each native pane's pty
+      *and* term-vt screen; the app attaches and keeps its mirror surface,
+      the shape mux panes already use. Attach resizes screen+pty to the
+      client's dims in one step, then redraws at those dims, so dump width
+      equals replay width by construction; input bytes go straight to the
+      pty as in control mode today. Deletes the quit-time serialize/replay
+      chain (the source of the restore garbling). Root cause
+      and references (tern's daemon and snapshots, rmux's parity failures,
+      control mode as proven byte pipe) in [`pane-daemon.md`](./pane-daemon.md).
+      Two independent reviews folded into the v2 doc; decisions D1–D6 are
+      answered there (private protocol, ANSI redraw + state block, per-user
+      singleton daemon with launch-agent/TCC constraints, all native panes in
+      the daemon from spawn, image relay deferred, interim winsize cache fix
+      applied). Supersedes the keeper design of
+      [`pty-handover.md`](./pty-handover.md) if confirmed.
 
 ## Outside this repository
 
