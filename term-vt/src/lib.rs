@@ -935,13 +935,8 @@ fn dump_grid(grid: &rio_vt::crosswords::grid::Grid<Square>, history: i32, rows: 
 
             let c = square.c();
             out.push(if c == '\0' { ' ' } else { c });
-            if let Some(extras) = square
-                .extras_id_checked()
-                .and_then(|id| grid.extras_table.get(id))
-            {
-                for z in &extras.zerowidth {
-                    out.push(*z);
-                }
+            for z in row.marks.get(col) {
+                out.push(*z);
             }
         }
 

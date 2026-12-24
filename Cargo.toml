@@ -96,7 +96,7 @@ winnow-args-markdown = "0.6.4"
 winnow-args-spec = "0.6.4"
 
 [patch."https://github.com/raphamorim/rio"]
-teletypewriter = { git = "https://github.com/lu-zero/rio", rev = "21754f12cde5c04b35235659d1f86b295a08574f" }
-rio-graphics = { git = "https://github.com/lu-zero/rio", rev = "21754f12cde5c04b35235659d1f86b295a08574f" }
-rio-vt = { git = "https://github.com/lu-zero/rio", rev = "21754f12cde5c04b35235659d1f86b295a08574f" }
-corcovado = { git = "https://github.com/lu-zero/rio", rev = "21754f12cde5c04b35235659d1f86b295a08574f" }
+teletypewriter = { git = "https://github.com/lu-zero/rio", rev = "411c78db4c7ad14ffa38cd78dd76280e653e6d43" }
+rio-graphics = { git = "https://github.com/lu-zero/rio", rev = "411c78db4c7ad14ffa38cd78dd76280e653e6d43" }
+rio-vt = { git = "https://github.com/lu-zero/rio", rev = "411c78db4c7ad14ffa38cd78dd76280e653e6d43" }
+corcovado = { git = "https://github.com/lu-zero/rio", rev = "411c78db4c7ad14ffa38cd78dd76280e653e6d43" }

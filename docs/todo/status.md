@@ -479,7 +479,8 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       seconds, are single-use, refuse a wrong password, and answer in
       4096-byte DATA chunks written in 64KB slices. `term-vt` names the mode
       (`Surface::paste_events`) and forwards `RioEvent::ClipboardRead` from
-      the pinned `for-rune-term-5522` rio. Proven live in five environments:
+      the pinned `for-rune-term-main` rio (the patchset rebased on current
+      upstream main). Proven live in five environments:
       a local native tab, SSH to thalia, stock tmux 3.8 and rmux
       control-mode tab groups, and tern — control mode pipes pane output
       back through `%output` and pane input straight to the pty, so no mux
