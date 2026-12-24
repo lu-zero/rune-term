@@ -849,7 +849,13 @@ fn mode_kitty_flags(mode: Mode) -> u8 {
 
 /// Appends `grid`'s history and screen rows to `out`, from its first row
 /// with content to its last, styles and links included.
-fn dump_grid(grid: &rio_vt::crosswords::grid::Grid<Square>, history: i32, rows: i32, out: &mut String) {
+fn dump_grid(
+    grid: &rio_vt::crosswords::grid::Grid<Square>,
+    history: i32,
+    rows: i32,
+    cursor_row: i32,
+    out: &mut String,
+) {
     use rio_vt::crosswords::grid::{Dimensions, GridSquare};
     use rio_vt::crosswords::square::{CellFlags, Wide};
 
@@ -858,27 +864,35 @@ fn dump_grid(grid: &rio_vt::crosswords::grid::Grid<Square>, history: i32, rows: 
     let mut style = Style::default();
     let mut link: Option<String> = None;
 
-    // Trim trailing all-empty screen rows, like dump().
-    let mut last = rows - 1;
-    'trim: while last > -history {
-        let row = &grid[Line(last)];
-        for col in 0..cols {
-            if !row[PosColumn(col)].is_empty() {
-                break 'trim;
-            }
-        }
-        last -= 1;
-    }
+    // The first row with content, over the whole grid: blank rows before it
+    // are nothing to restore, so the replay starts at the first line that
+    // has something.
+    let first = (-history..rows).find(|&line| {
+        let row = &grid[Line(line)];
+        (0..cols).any(|col| !row[PosColumn(col)].is_empty())
+    });
 
-    // Blank rows before the first content are nothing to restore - a cleared
-    // screen is all of them - so the replay starts at the first line that has
-    // something.
-    let first = (-history..=last)
-        .find(|&line| {
-            let row = &grid[Line(line)];
-            (0..cols).any(|col| !row[PosColumn(col)].is_empty())
-        })
-        .unwrap_or(last);
+    // Trailing all-empty screen rows are dropped only when the replay can
+    // still place the rows that remain. With history content above, the
+    // replay counts newlines from the top, so each dropped row would shift
+    // the content up by one and pull history rows onto the screen (a cleared
+    // screen would replay its pre-clear rows): the dump then writes down to
+    // the bottom row. Without history content the rows land where they are
+    // written, so trailing blanks are safe to drop - never the row the
+    // cursor rests on, which the final CUP places against the written rows.
+    let mut last = rows - 1;
+    if first.is_none_or(|first| first >= 0) {
+        'trim: while last > -history && last > cursor_row {
+            let row = &grid[Line(last)];
+            for col in 0..cols {
+                if !row[PosColumn(col)].is_empty() {
+                    break 'trim;
+                }
+            }
+            last -= 1;
+        }
+    }
+    let first = first.unwrap_or(last);
     // A screen whose content starts below the top is written from its own
     // row, or the replay would shift it up. With history above it, the rows
     // are written in order and scroll in as they did.
@@ -934,7 +948,9 @@ fn dump_grid(grid: &rio_vt::crosswords::grid::Grid<Square>, history: i32, rows: 
             }
 
             let c = square.c();
-            out.push(if c == '\0' { ' ' } else { c });
+            // A tab stop is stored as '\t' and is a blank in its column, not a
+            // tab for the replay to re-expand.
+            out.push(if c == '\0' || c == '\t' { ' ' } else { c });
             for z in row.marks.get(col) {
                 out.push(*z);
             }
@@ -1700,6 +1716,14 @@ impl Surface {
         self.terminal.lock().history_size()
     }
 
+    /// The grid's columns and screen rows: the dimensions a serialize()
+    /// dump was written at, which the replay must match.
+    pub fn grid_dims(&self) -> (u16, u16) {
+        use rio_vt::crosswords::grid::Dimensions as _;
+        let term = self.terminal.lock();
+        (term.grid.columns() as u16, term.screen_lines() as u16)
+    }
+
     /// Serialize scrollback + screen to a byte stream that reconstructs
     /// content, SGR styling, and OSC 8 hyperlinks when replayed into a
     /// same-width terminal (`inject_output`). The style state machine is
@@ -1719,7 +1743,7 @@ impl Surface {
             // that leaves it later must find its content again.
             let behind = term.inactive_grid();
             let history = behind.history_size() as i32;
-            dump_grid(behind, history, rows, &mut out);
+            dump_grid(behind, history, rows, behind.cursor.pos.row.0, &mut out);
             let cursor = behind.cursor.pos;
             out.push_str(&format!("\x1b[{};{}H", cursor.row.0 + 1, cursor.col.0 + 1));
             out.push_str("\x1b[?1049h");
@@ -1728,7 +1752,13 @@ impl Surface {
         // only the visible screen comes back, so a restored pane has nothing
         // to scroll behind the program's screen.
         let history = if alt { 0 } else { term.history_size() as i32 };
-        dump_grid(&term.grid, history, rows, &mut out);
+        dump_grid(
+            &term.grid,
+            history,
+            rows,
+            term.grid.cursor.pos.row.0,
+            &mut out,
+        );
 
         // State the rows do not carry.
         use rio_vt::crosswords::pos::{CharsetIndex, StandardCharset};
@@ -2173,5 +2203,169 @@ mod tests {
                 "{sequence:?} does not set {bit:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod serialize_round_trip {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Quiet;
+
+    impl SurfaceDelegate for Quiet {
+        fn wakeup(&self, _: SurfaceId) {}
+    }
+
+    fn shown(surface: &Surface) -> (Vec<String>, (usize, usize)) {
+        let mut render = RenderState::new(surface);
+        render.update();
+        let rows: Vec<String> = (0..render.lines()).map(|line| render.text_row(line)).collect();
+        (rows, render.cursor())
+    }
+
+    /// Prompt lines plus columnar rows, some longer than the width so they
+    /// wrap, enough rounds to build history. `trailing_newline` leaves the
+    /// cursor on an empty row below the last content, the shape every
+    /// command prompt has.
+    fn columnar_input(rounds: usize, trailing_newline: bool) -> String {
+        let mut input = String::new();
+        for i in 0..rounds {
+            input.push_str(
+                "lu_zero in mneme in rune-term on master is \u{1f4e6} v0.1.0 via \u{1f980} v1.100.1\r\n",
+            );
+            for row in 0..8 {
+                for col in 0..6 {
+                    input.push_str(&format!("{:<30}", format!("entry-{}-{}.md", i, col * 8 + row)));
+                }
+                if row == 3 {
+                    input.push_str(&"x".repeat(120));
+                }
+                input.push_str("\r\n");
+            }
+        }
+        if !trailing_newline {
+            input.truncate(input.len() - 2);
+        }
+        input
+    }
+
+    fn round_trip(trailing_newline: bool) {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 200,
+            rows: 40,
+            ..SurfaceDesc::default()
+        };
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(columnar_input(60, trailing_newline).as_bytes());
+        let was = shown(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        assert_eq!(
+            shown(&b),
+            was,
+            "replay at the dump width (trailing_newline={trailing_newline})"
+        );
+    }
+
+    #[test]
+    fn replay_keeps_cursor_on_content_row() {
+        round_trip(false);
+    }
+
+    #[test]
+    fn replay_keeps_cursor_on_empty_row_below_content() {
+        round_trip(true);
+    }
+
+    /// `ls` separates its columns with tabs: the grid stores a tab stop as a
+    /// '\t' cell and leaves the cells after it empty. The dump must write both
+    /// as blanks in their own columns, or the replay re-expands the tab and the
+    /// columns drift a different amount on every row.
+    #[test]
+    fn replay_keeps_tabbed_columns_in_place() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 120,
+            rows: 10,
+            ..SurfaceDesc::default()
+        };
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(
+            b"AGENTS.md\t\tfont-picker\t\trune-term\t\tsite\r\nCargo.lock\t\tjustfile\t\trune-term-agent\t\ttarget\r\n",
+        );
+        let was = shown(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        let blank = |shown: (Vec<String>, (usize, usize))| {
+            (
+                shown
+                    .0
+                    .into_iter()
+                    .map(|row| row.replace('\t', " "))
+                    .collect::<Vec<_>>(),
+                shown.1,
+            )
+        };
+        assert_eq!(
+            blank(shown(&b)),
+            blank(was),
+            "tab-separated columns survive the replay"
+        );
+    }
+
+    /// A window that changes width between quit and relaunch reflows the
+    /// replayed grid. The reflow must land where a fresh feed at the new
+    /// width would, history included, or every restore after a resize
+    /// garbles and the garbled grid then persists across handovers.
+    #[test]
+    fn reflow_after_replay_matches_a_fresh_feed() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = |cols: u16| SurfaceDesc {
+            cols,
+            rows: 40,
+            ..SurfaceDesc::default()
+        };
+        let input = columnar_input(60, true);
+        for (from, to) in [(200u16, 170u16), (170, 200)] {
+            let src = engine.create_surface(&desc(from)).expect("surface");
+            src.inject_output(input.as_bytes());
+            let blob = src.serialize();
+            // Replay at the dump width, then reflow to the new width.
+            let replayed = engine.create_surface(&desc(from)).expect("surface");
+            replayed.inject_output(blob.as_bytes());
+            replayed.resize(to, 40, to * 8, 40 * 16);
+            // The same bytes fed at the new width directly.
+            let fresh = engine.create_surface(&desc(to)).expect("surface");
+            fresh.inject_output(input.as_bytes());
+            assert_eq!(
+                replayed.serialize(),
+                fresh.serialize(),
+                "reflow {from} -> {to} matches a fresh feed"
+            );
+        }
+    }
+
+    /// A cleared screen: `clear` homes the cursor and rio scrolls the
+    /// viewport into history, so the grid is history above a blank screen
+    /// with the cursor on its top row. The dump must replay that shape
+    /// rather than pull the pre-clear rows back onto the screen.
+    #[test]
+    fn replay_keeps_a_cleared_screen_cleared() {
+        let engine = Engine::new(Arc::new(Quiet));
+        let desc = SurfaceDesc {
+            cols: 200,
+            rows: 40,
+            ..SurfaceDesc::default()
+        };
+        let a = engine.create_surface(&desc).expect("surface");
+        a.inject_output(columnar_input(60, true).as_bytes());
+        a.inject_output(b"\x1b[H\x1b[2J");
+        a.inject_output(b"prompt> ");
+        let was = shown(&a);
+        let b = engine.create_surface(&desc).expect("surface");
+        b.inject_output(a.serialize().as_bytes());
+        assert_eq!(shown(&b), was, "a cleared screen replays cleared");
     }
 }
