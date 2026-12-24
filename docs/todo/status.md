@@ -470,6 +470,25 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       `IconButton`, glyphs `CHEVRON_DOWN`/`CLOSE`), so no Rune ask; `List`
       is not used because its items carry no description or trailing slot.
       Design: [`vertical-tabs.md`](./vertical-tabs.md).
+- [x] **30. Kitty clipboard paste events (mode 5522).** A program that sets
+      `CSI ? 5522 h` gets a paste as an OSC 5522 listing of MIME types under
+      a single-use password instead of injected keystrokes, and reads the
+      data back with `OSC 5522;type=read` echoing the password; text goes
+      through `deliver_text`, text+image through `on_paste_content` (an image
+      alone pastes nothing to a program without the mode). Grants hold 5
+      seconds, are single-use, refuse a wrong password, and answer in
+      4096-byte DATA chunks written in 64KB slices. `term-vt` names the mode
+      (`Surface::paste_events`) and forwards `RioEvent::ClipboardRead` from
+      the pinned `for-rune-term-5522` rio. Proven live in four environments:
+      a local native tab, SSH to thalia, and stock tmux 3.8 and rmux
+      control-mode tab groups — control mode pipes pane output back through
+      `%output` and pane input straight to the pty, so no mux passthrough
+      work is needed. Clients: the `paste-events` branch of `lu-zero/maki`,
+      pinned to `lu-zero/crossterm` `for-maki` (OSC input events; upstream
+      PR crossterm-rs/crossterm#1243). Known caveat: a sequence whose ESC
+      and introducer arrive in separate read-drain cycles (high-latency
+      SSH) can still leak payload bytes as keys; local and control-mode
+      writes are covered.
 
 ## Outside this repository
 
