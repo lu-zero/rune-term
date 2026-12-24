@@ -52,6 +52,14 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
     let tree = arg("--tree").unwrap_or_default();
+    // The dimensions the handed-over dump was written at, when the app
+    // sent them; an older app sends none.
+    let cols = arg("--cols")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let rows = arg("--rows")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
     let master =
         unsafe { File::from_raw_fd(recv_master(0).expect("the master on standard input")) };
     let (scrollback, offset) = read_grid();
@@ -68,6 +76,8 @@ fn main() {
         window,
         leaf,
         &tree,
+        cols,
+        rows,
         &scrollback,
         offset,
     ) {
@@ -129,6 +139,8 @@ fn serve(
     window: usize,
     leaf: u32,
     tree: &str,
+    cols: u16,
+    rows: u16,
     scrollback: &[u8],
     offset: usize,
 ) -> std::io::Result<()> {
@@ -211,6 +223,8 @@ fn serve(
                     window,
                     leaf,
                     tree,
+                    cols,
+                    rows,
                     scrollback,
                     offset,
                 );
@@ -311,6 +325,8 @@ fn serve_connection(
     window: usize,
     leaf: u32,
     tree: &str,
+    cols: u16,
+    rows: u16,
     scrollback: &[u8],
     offset: usize,
 ) -> bool {
@@ -324,14 +340,18 @@ fn serve_connection(
     let _ = stream.write_all(&captured);
     let _ = stream.write_all(&(scrollback.len() as u32).to_ne_bytes());
     let _ = stream.write_all(scrollback);
-    let _ = stream.write_all(
-        format!(
-            "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\nwindow={window}\noffset={offset}\nleaf={leaf}\ntree={tree}\n\n",
-            profile.clone().unwrap_or_default(),
-            u8::from(active)
-        )
-        .as_bytes(),
+    // The dump's dimensions travel as fields, so an adopter replays at the
+    // width the dump was written at rather than at the pty's winsize.
+    let mut fields = format!(
+        "shell={shell}\nprofile={}\ntitle={title}\nsubtitle={subtitle}\nmode={mode}\nactive={}\nindex={index}\nwindow={window}\noffset={offset}\nleaf={leaf}\ntree={tree}\n",
+        profile.clone().unwrap_or_default(),
+        u8::from(active)
     );
+    if cols > 0 && rows > 0 {
+        fields.push_str(&format!("cols={cols}\nrows={rows}\n"));
+    }
+    fields.push('\n');
+    let _ = stream.write_all(fields.as_bytes());
     let _ = stream.set_read_timeout(Some(ACK_TIMEOUT));
     let mut ack = [0u8; 1];
     stream.read_exact(&mut ack).is_ok()

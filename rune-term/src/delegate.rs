@@ -913,7 +913,11 @@ pub(crate) fn open_adopted(
     mark: u32,
     ad: crate::handover::Adopted,
 ) -> SurfaceId {
-    let (cols, rows, ..) = ad.winsize;
+    // The dump was written at its own dimensions, so the replay surface
+    // is created at those, not at the pty's winsize: wrapped rows and the
+    // newline-counted row positions then replay exactly, and the layout
+    // reflows the grid to the window afterwards.
+    let (cols, rows) = ad.grid;
     let desc = SurfaceDesc {
         cols,
         rows,
@@ -922,6 +926,8 @@ pub(crate) fn open_adopted(
     };
     let surface = open_bare(model, mark, cols, rows, &desc);
     let id = surface.id();
+    // The link's cached winsize must match the pty, not the dump: `resize`
+    // skips the write when the layout asks for the cached size.
     let link = crate::link::PtyLink::adopted(
         surface.clone(),
         Arc::clone(&model.shared),
@@ -1032,6 +1038,13 @@ pub(crate) fn handover_all() {
         link.stop_reader();
     }
     for (id, mut link) in links {
+        // The dump is width-sensitive (wrapped rows rely on the cursor
+        // wrapping at the dump width), so its own dimensions travel with
+        // it and the next instance replays at exactly those; the pty is
+        // flushed to the grid's dimensions so output the keeper captures
+        // meanwhile is formatted at the same width.
+        link.flush_size();
+        let dims = link.grid_dims();
         let (grid, offset) = link.snapshot();
         let Some((master, shell)) = link.hand_over() else {
             continue;
@@ -1052,6 +1065,7 @@ pub(crate) fn handover_all() {
             &tree,
             grid.as_bytes(),
             offset,
+            dims,
             &dir,
         );
     }
@@ -2380,6 +2394,7 @@ mod tests {
 #[cfg(all(test, feature = "pty"))]
 mod pty_tests {
     use super::*;
+    use std::os::fd::{AsRawFd, FromRawFd};
 
     /// The quit event, one of the places the handover notes are made.
     fn quit(model: &mut Model) {
@@ -2566,6 +2581,54 @@ mod pty_tests {
             within(5, || shared.running(busy.id()).as_deref() == Some("sleep")),
             "{:?}",
             shared.running(busy.id())
+        );
+    }
+
+    /// The adopted link's cached winsize is the pty's, not the dump's: the
+    /// dump dimensions belong to the replay surface only.
+    #[test]
+    fn adopting_does_not_resize_the_pty_to_the_dump_dimensions() {
+        let mut model = model::init();
+        let desc = SurfaceDesc {
+            shell: Some("/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), "sleep 5".to_owned()],
+            cols: 60,
+            rows: 30,
+            ..SurfaceDesc::default()
+        };
+        let scratch = Arc::new(model.engine.create_surface(&desc).expect("scratch surface"));
+        let mut link =
+            crate::link::PtyLink::spawn(Arc::clone(&scratch), &desc, Arc::clone(&model.shared))
+                .expect("spawn the shell");
+        link.stop_reader();
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        let pty = (60, 30, 840, 900);
+        crate::link::set_winsize(master.as_raw_fd(), pty);
+        let probe = unsafe { std::fs::File::from_raw_fd(libc::dup(master.as_raw_fd())) };
+        let adopted = crate::handover::Adopted {
+            fd: master,
+            shell,
+            profile: None,
+            title: String::new(),
+            status: None,
+            mode: 0,
+            active: false,
+            index: 0,
+            window: 0,
+            leaf: 0,
+            tree: String::new(),
+            scrollback: b"prompt> ".to_vec(),
+            offset: 0,
+            winsize: pty,
+            grid: (100, 30),
+            blob: Vec::new(),
+            ack: None,
+        };
+        open_adopted(&mut model, PANE_MARK, adopted);
+        assert!(
+            within(3, || crate::link::winsize_of(probe.as_raw_fd()) == pty),
+            "the adopt moved the pty off its own winsize: {:?}",
+            crate::link::winsize_of(probe.as_raw_fd())
         );
     }
 

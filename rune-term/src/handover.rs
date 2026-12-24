@@ -51,6 +51,9 @@ pub(crate) struct Adopted {
     /// How far the viewport was scrolled back when the app handed over.
     pub(crate) offset: usize,
     pub(crate) winsize: Winsize,
+    /// The dimensions the dump was written at; the replay surface is
+    /// created at these, not at the pty's winsize.
+    pub(crate) grid: (u16, u16),
     pub(crate) blob: Vec<u8>,
     /// The keeper's side of the connection, acked once the surface is
     /// restored: until then the keeper still owns the shell and may serve
@@ -724,6 +727,14 @@ impl Fields {
             .unwrap_or_default()
     }
 
+    fn cols(&self) -> Option<u16> {
+        self.get("cols")?.trim().parse().ok()
+    }
+
+    fn rows(&self) -> Option<u16> {
+        self.get("rows")?.trim().parse().ok()
+    }
+
     fn leaf(&self) -> u32 {
         self.get("leaf")
             .and_then(|value| value.trim().parse().ok())
@@ -772,6 +783,13 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         eprintln!("rune-term: the keeper's answer has no shell field; not adopting it");
         return None;
     };
+    let winsize = crate::link::winsize_of(fd);
+    // The dump's own dimensions, which the replay must match; a keeper
+    // from before they were sent falls back to the pty's winsize.
+    let grid = match (fields.cols(), fields.rows()) {
+        (Some(cols), Some(rows)) if cols > 0 && rows > 0 => (cols, rows),
+        _ => (winsize.0, winsize.1),
+    };
     Some(Adopted {
         fd: master,
         shell,
@@ -786,7 +804,8 @@ fn connect_and_adopt(sock: &Path) -> Option<Adopted> {
         tree: fields.tree(),
         scrollback,
         offset: fields.offset(),
-        winsize: crate::link::winsize_of(fd),
+        winsize,
+        grid,
         blob,
         ack: Some(reader.into_inner()),
     })
@@ -824,6 +843,7 @@ pub(crate) fn hand_over_fd(
     tree: &str,
     scrollback: &[u8],
     offset: usize,
+    grid: (u16, u16),
     dir: &Path,
 ) {
     if fs::create_dir_all(dir).is_err() {
@@ -859,6 +879,10 @@ pub(crate) fn hand_over_fd(
     }
     command.arg("--index").arg(index.to_string());
     command.arg("--window").arg(window.to_string());
+    if grid.0 > 0 && grid.1 > 0 {
+        command.arg("--cols").arg(grid.0.to_string());
+        command.arg("--rows").arg(grid.1.to_string());
+    }
     if leaf != 0 {
         command.arg("--leaf").arg(leaf.to_string());
         command.arg("--tree").arg(tree);
@@ -1127,6 +1151,7 @@ mod tests {
         )
         .expect("spawn the shell");
         let (grid, offset) = link.snapshot();
+        let dims = link.grid_dims();
         link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
@@ -1143,6 +1168,7 @@ mod tests {
             "1",
             grid.as_bytes(),
             offset,
+            dims,
             &dir,
         );
         let sock = fs::read_dir(&dir)
@@ -1186,6 +1212,7 @@ mod tests {
             surface.inject_output(format!("line-{line:05}-{}\r\n", "x".repeat(40)).as_bytes());
         }
         let (grid, offset) = link.snapshot();
+        let dims = link.grid_dims();
         assert!(
             grid.len() > 64 * 1024,
             "the payload exceeds a socket buffer"
@@ -1206,6 +1233,7 @@ mod tests {
             "1",
             grid.as_bytes(),
             offset,
+            dims,
             &dir,
         );
         let adopted = within(5, || adopt_all(&dir).pop());
@@ -1307,6 +1335,7 @@ mod tests {
         }
         surface.scroll(10);
         let (grid, offset) = link.snapshot();
+        let dims = link.grid_dims();
         link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
@@ -1323,6 +1352,7 @@ mod tests {
             "1",
             grid.as_bytes(),
             offset,
+            dims,
             &dir,
         );
         let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
@@ -1395,6 +1425,94 @@ mod tests {
         }
     }
 
+    /// The dump's dimensions travel with it: a pty whose winsize disagrees
+    /// with the grid at handover must not move the replay off the dump's
+    /// width, or wrapped rows replay at the wrong columns.
+    #[test]
+    fn adopt_replays_at_the_dump_dimensions_not_the_ptys() {
+        let dir =
+            std::env::temp_dir().join(format!("rune-term-keepers-{}-dims", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _drain = Drain::dir(dir.clone());
+        let shared = delegate::Shared::new();
+        let engine = term_vt::Engine::new(shared.delegate());
+        let desc = term_vt::SurfaceDesc {
+            cols: 100,
+            rows: 30,
+            shell: Some("/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), "sleep 30".to_owned()],
+            ..term_vt::SurfaceDesc::default()
+        };
+        let surface = std::sync::Arc::new(engine.create_surface(&desc).expect("create surface"));
+        let mut link = crate::link::PtyLink::spawn(
+            std::sync::Arc::clone(&surface),
+            &desc,
+            std::sync::Arc::clone(&shared),
+        )
+        .expect("spawn the shell");
+        // Lines longer than the width, so the grid wraps them.
+        let wide: String = (0..40)
+            .map(|n| format!("row-{n:02}-{}\r\n", "x".repeat(150)))
+            .collect();
+        surface.inject_output(wide.as_bytes());
+        let shown = |surface: &term_vt::Surface| {
+            let mut render = term_vt::RenderState::new(surface);
+            render.update();
+            let rows: Vec<String> = (0..render.lines())
+                .map(|line| render.text_row(line))
+                .collect();
+            (rows, render.cursor())
+        };
+        let was = shown(&surface);
+        let (grid, offset) = link.snapshot();
+        let dims = link.grid_dims();
+        assert_eq!(dims, (100, 30));
+        link.stop_reader();
+        let (master, shell) = link.hand_over().expect("hand the master over");
+        // The pty disagrees with the grid: the shape that used to garble.
+        crate::link::set_winsize(master.as_raw_fd(), (60, 30, 0, 0));
+        hand_over_fd(
+            master,
+            shell,
+            None,
+            String::new(),
+            String::new(),
+            0,
+            false,
+            0,
+            0,
+            0,
+            "",
+            grid.as_bytes(),
+            offset,
+            dims,
+            &dir,
+        );
+        let Some(mut adopted) = within(5, || adopt_all(&dir).pop()) else {
+            panic!("the keeper never answered");
+        };
+        assert_eq!(adopted.grid, (100, 30), "the dump's dimensions came back");
+        assert_eq!(adopted.winsize.0, 60, "the pty kept its own winsize");
+        // Replay at the dump's dimensions, as open_adopted now does.
+        let restored = engine
+            .create_surface(&term_vt::SurfaceDesc {
+                cols: adopted.grid.0,
+                rows: adopted.grid.1,
+                ..term_vt::SurfaceDesc::default()
+            })
+            .expect("restore surface");
+        restored.inject_output(&adopted.scrollback);
+        restored.scroll(adopted.offset as i32);
+        assert_eq!(
+            shown(&restored),
+            was,
+            "the replay matches at the dump width"
+        );
+        if let Some(mut ack) = adopted.ack.take() {
+            let _ = ack.write_all(&[1]);
+        }
+    }
+
     /// Each kept shell remembers the window it came from, so a restart
     /// brings two windows back as two, not as one strip.
     #[test]
@@ -1420,6 +1538,7 @@ mod tests {
             )
             .expect("spawn the shell");
             let (grid, offset) = link.snapshot();
+            let dims = link.grid_dims();
             link.stop_reader();
             let (master, shell) = link.hand_over().expect("hand the master over");
             hand_over_fd(
@@ -1436,6 +1555,7 @@ mod tests {
                 "1",
                 grid.as_bytes(),
                 offset,
+                dims,
                 &dir,
             );
         }
@@ -1482,6 +1602,7 @@ mod tests {
         within(5, || (surface.full_mode() & want == want).then_some(()));
         let mode = surface.full_mode();
         let (grid, offset) = link.snapshot();
+        let dims = link.grid_dims();
         link.stop_reader();
         let (master, shell) = link.hand_over().expect("hand the master over");
         hand_over_fd(
@@ -1498,6 +1619,7 @@ mod tests {
             "1",
             grid.as_bytes(),
             offset,
+            dims,
             &dir,
         );
         within(5, || {
@@ -1624,6 +1746,7 @@ mod tests {
             )
             .expect("spawn the shell");
             let (grid, offset) = link.snapshot();
+            let dims = link.grid_dims();
             link.stop_reader();
             let (master, shell) = link.hand_over().expect("hand the master over");
             hand_over_fd(
@@ -1640,6 +1763,7 @@ mod tests {
                 "H(1,2)",
                 grid.as_bytes(),
                 offset,
+                dims,
                 &dir,
             );
         }

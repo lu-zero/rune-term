@@ -155,7 +155,7 @@ impl PtyLink {
                 // A real resize landed meanwhile and already told the
                 // program; only the wider nudge is ours to undo.
                 if winsize_of(file.as_raw_fd()) == (cols + 1, rows, width, height) {
-                    set_winsize(&file, size);
+                    set_winsize(file.as_raw_fd(), size);
                 }
             });
         }
@@ -247,6 +247,26 @@ impl PtyLink {
         }
         self.winsize = winsize;
         let _ = self.sizes.send(winsize);
+    }
+
+    /// Write the current winsize to the pty now rather than after the
+    /// resize settle. A handover snapshots the grid at its own dimensions
+    /// and the next instance replays the dump into a surface created at
+    /// those dimensions, so the pty must agree with the grid, not with
+    /// this link's cached copy of it.
+    pub(crate) fn flush_size(&self) {
+        let fd = match &self.core {
+            Core::Spawned(Some(pty)) => *pty.child.id,
+            Core::Adopted { fd: Some(fd), .. } => fd.as_raw_fd(),
+            _ => return,
+        };
+        let (cols, rows) = self.surface.grid_dims();
+        set_winsize(fd, (cols, rows, self.winsize.2, self.winsize.3));
+    }
+
+    /// The grid's dimensions, which a handover dump is written at.
+    pub(crate) fn grid_dims(&self) -> (u16, u16) {
+        self.surface.grid_dims()
     }
 }
 
@@ -375,7 +395,7 @@ fn size_thread(sized: File, id: SurfaceId, pending: mpsc::Receiver<Winsize>) -> 
         .name(format!("pty-size-{id}"))
         .spawn(move || {
             while let Ok(first) = pending.recv() {
-                set_winsize(&sized, settle(&pending, first, RESIZE_SETTLE));
+                set_winsize(sized.as_raw_fd(), settle(&pending, first, RESIZE_SETTLE));
             }
         })
         .map(|_| ())
@@ -402,7 +422,7 @@ pub(crate) fn winsize_of(fd: libc::c_int) -> Winsize {
     }
 }
 
-fn set_winsize(pty: &File, (cols, rows, width, height): Winsize) {
+pub(crate) fn set_winsize(fd: libc::c_int, (cols, rows, width, height): Winsize) {
     let size = libc::winsize {
         ws_row: rows,
         ws_col: cols,
@@ -410,7 +430,7 @@ fn set_winsize(pty: &File, (cols, rows, width, height): Winsize) {
         ws_ypixel: height,
     };
     unsafe {
-        libc::ioctl(pty.as_raw_fd(), libc::TIOCSWINSZ, &size);
+        libc::ioctl(fd, libc::TIOCSWINSZ, &size);
     }
 }
 

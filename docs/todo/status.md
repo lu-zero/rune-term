@@ -357,7 +357,11 @@ These items extend [`rune-term.md`](./rune-term.md). Each links its design.
       line, with an older keeper's plain text read back as just a subtitle),
       so a kept shell comes back with its state, colour and detail; the
       snapshot is overwritten when a tab clears its text, so a restart does
-      not bring back what was dropped. Deployment:
+      not bring back what was dropped. The grid dump carries its own
+      dimensions (`cols`/`rows` on the keeper's answer), and the replay
+      surface is created at those rather than at the pty's winsize, so a
+      winsize trailing the grid cannot garble a restore; the layout reflows
+      the grid to the window afterwards. Deployment:
       [`../agent.md`](../agent.md), `just agent-install`. Design:
       [`agent.md`](./agent.md).
 
