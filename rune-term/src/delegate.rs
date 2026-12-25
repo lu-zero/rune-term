@@ -1665,6 +1665,9 @@ mod tests {
 
     #[test]
     fn osc9_and_777_post_notifications_for_the_owning_tab() {
+        let _guard = crate::notify::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         let surface = model.terminal.focus_primary().unwrap().surface.id();
@@ -2146,6 +2149,9 @@ mod tests {
 
     #[test]
     fn notification_settings_gate_both_surfaces() {
+        let _guard = crate::notify::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut model = model::init();
         setup(&mut model, std::sync::Arc::new(|| {}));
         model.config.settings.in_app_notifications = false;

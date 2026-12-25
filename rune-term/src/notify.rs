@@ -6,8 +6,13 @@ use term_vt::SurfaceId;
 
 use crate::model::Model;
 
+/// Serialize tests that use POSTED: separately initialized models reuse
+/// surface ids, so the capture is not isolated by surface alone.
+#[cfg(all(test, not(feature = "pty")))]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The title, body and originating tab of the last notification posted in
-/// tests, per surface: two tests run at once, and each reads only its pane's.
+/// tests, per surface.
 #[cfg(all(test, not(feature = "pty")))]
 static POSTED: std::sync::Mutex<
     Option<std::collections::HashMap<SurfaceId, (String, String, String)>>,
